@@ -309,9 +309,6 @@ public:
    */
   void markSvgParseCallbackBuiltIn() { svgParseCallbackIsBuiltIn_ = true; }
 
-  /// Whether this thread runs the SVG parse callback of any document, which parses an image.
-  static bool IsInSvgParseCallback();
-
   /// Tell the document whose SVG parse callback this thread runs that a limit stops the parse. If
   /// the callback gives no document, the image then counts as refused and not as broken. Does
   /// nothing outside such a callback.

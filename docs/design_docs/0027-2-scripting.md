@@ -216,10 +216,8 @@ options.runScripts = false;            // <script> elements stay in the document
   created only there, and only if the file has a `<script>` or an event attribute. An event attribute
   that a C++ program sets on any other document stays an attribute and never runs.
 - **Which never do.** The secure modes that Donner uses for images, as
-  [SVG Integration](https://www.w3.org/TR/svg-integration/) requires. An application can supply its
-  own `svgParseCallback` for images, which might parse with the default options. While Donner calls it,
-  neither function runs scripts on that thread. An application that parses images on another
-  thread has to set `runScripts` to false, which the documentation of the callback says.
+  [SVG Integration](https://www.w3.org/TR/svg-integration/) requires. Donner parses each SVG file that
+  a document refers to in `ProcessingMode::SecureStatic`.
 - **Time.** Timers and `requestAnimationFrame` run only in `setTime`, on the document's clock. Donner
   starts no thread and no timer of its own. One call of `setTime` runs each function at most once,
   however far the time moved, and functions that are added meanwhile wait for the next call. Timers

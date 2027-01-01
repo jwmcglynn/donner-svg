@@ -25094,35 +25094,37 @@ private:
 
 using SvgFiles = std::vector<std::pair<std::string, std::string>>;
 
-/// Settings of a document that can use \p files, which can also use each other.
-SVGDocument::Settings SettingsWithFiles(
-    const SvgFiles& files,
-    const std::shared_ptr<components::DocumentResourceFamilyBudget>& family) {
+/// Parses \p source, which can use \p files. The files can also use each other. Calls \p onFile
+/// with the document of each file.
+ParseResult<SVGDocument> ParseSvgWithFiles(
+    std::string_view source, ParseWarningSink& warnings, const SvgFiles& files,
+    const std::shared_ptr<components::DocumentResourceFamilyBudget>& family,
+    const std::function<void(SVGDocument&)>& onFile = [](SVGDocument&) {}) {
   SVGDocument::Settings settings;
   settings.processingMode = ProcessingMode::DynamicInteractive;
   settings.resourceFamilyBudget = family;
   settings.resourceLoader = std::make_unique<MapSvgResourceLoader>(files);
-  settings.svgParseCallback = [files, family](
-                                  const std::vector<uint8_t>& bytes,
-                                  ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
-    auto parsed = parser::SVGParser::ParseSVG(
-        std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()), warnings,
-        parser::SVGParser::Options(), SettingsWithFiles(files, family));
-    if (parsed.hasError()) {
-      return std::nullopt;
-    }
-    return parsed.result().handle();
-  };
-  return settings;
+  return ParseSvgWithFileParser(
+      source, warnings, std::move(settings),
+      [files, family, onFile](const std::vector<uint8_t>& bytes,
+                              ParseWarningSink& fileWarnings) -> std::optional<SVGDocumentHandle> {
+        auto parsed = ParseSvgWithFiles(
+            std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()),
+            fileWarnings, files, family, onFile);
+        if (parsed.hasError()) {
+          return std::nullopt;
+        }
+        onFile(parsed.result());
+        return parsed.result().handle();
+      });
 }
 
 /// Parses \p source, which can use \p files. All of them share \p limits.
 SVGDocument ParseSvgWithFiles(std::string_view source, const SvgFiles& files,
                               const components::DocumentResourceFamilyBudget::Limits& limits = {}) {
   ParseWarningSink warnings;
-  auto parsed = parser::SVGParser::ParseSVG(
-      source, warnings, parser::SVGParser::Options(),
-      SettingsWithFiles(files, std::make_shared<components::DocumentResourceFamilyBudget>(limits)));
+  auto parsed = ParseSvgWithFiles(
+      source, warnings, files, std::make_shared<components::DocumentResourceFamilyBudget>(limits));
   if (parsed.hasError()) {
     ADD_FAILURE() << parsed.error();
     return SVGDocument();
@@ -25162,25 +25164,14 @@ TEST_F(RendererRegressionTests, MaskWithAClipAroundAFileWithoutItsPathDoesNotSho
   }
 }
 
-/// Settings of a document that can use \p files, which can also use each other. Each file prepares
-/// at most \ref kPreparedPathBytes of paths.
-SVGDocument::Settings SettingsWithFilesOfFewPathBytes(
-    const SvgFiles& files,
-    const std::shared_ptr<components::DocumentResourceFamilyBudget>& family) {
-  SVGDocument::Settings settings = SettingsWithFiles(files, family);
-  settings.svgParseCallback = [files, family](
-                                  const std::vector<uint8_t>& bytes,
-                                  ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
-    auto parsed = parser::SVGParser::ParseSVG(
-        std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()), warnings,
-        parser::SVGParser::Options(), SettingsWithFilesOfFewPathBytes(files, family));
-    if (parsed.hasError()) {
-      return std::nullopt;
-    }
-    LimitPreparedPaths(parsed.result(), kPreparedPathBytes);
-    return parsed.result().handle();
-  };
-  return settings;
+/// Parses \p source, which can use \p files. Each file prepares at most \ref kPreparedPathBytes of
+/// paths.
+ParseResult<SVGDocument> ParseSvgWithFilesOfFewPathBytes(std::string_view source,
+                                                         ParseWarningSink& warnings,
+                                                         const SvgFiles& files) {
+  return ParseSvgWithFiles(source, warnings, files,
+                           std::make_shared<components::DocumentResourceFamilyBudget>(),
+                           [](SVGDocument& file) { LimitPreparedPaths(file, kPreparedPathBytes); });
 }
 
 /// A mask shows its content again when a style rule for dark colors gives a path in a file a shape
@@ -25200,10 +25191,7 @@ TEST_F(RendererRegressionTests, MaskShowsItsContentAgainWhenAPathOfANestedFileFi
   for (const bool drawnBefore : {false, true}) {
     SCOPED_TRACE(testing::Message() << "drawnBefore=" << drawnBefore);
     ParseWarningSink warnings;
-    auto parsed = parser::SVGParser::ParseSVG(
-        source, warnings, parser::SVGParser::Options(),
-        SettingsWithFilesOfFewPathBytes(
-            files, std::make_shared<components::DocumentResourceFamilyBudget>()));
+    auto parsed = ParseSvgWithFilesOfFewPathBytes(source, warnings, files);
     ASSERT_THAT(parsed, NoParseError());
     SVGDocument& document = parsed.result();
     if (drawnBefore) {
@@ -25244,11 +25232,8 @@ TEST_F(RendererRegressionTests, ExternalUseWithAClipPathOnItsBoxIsHiddenWithoutI
     for (const bool drawnBefore : {false, true}) {
       SCOPED_TRACE(testing::Message() << content << ", drawnBefore=" << drawnBefore);
       ParseWarningSink warnings;
-      auto parsed = parser::SVGParser::ParseSVG(
-          file(std::string(kResourcesOfPaths) + std::string(content)), warnings,
-          parser::SVGParser::Options(),
-          SettingsWithFilesOfFewPathBytes(
-              files, std::make_shared<components::DocumentResourceFamilyBudget>()));
+      auto parsed = ParseSvgWithFilesOfFewPathBytes(
+          file(std::string(kResourcesOfPaths) + std::string(content)), warnings, files);
       ASSERT_THAT(parsed, NoParseError());
       SVGDocument& document = parsed.result();
       if (drawnBefore) {
@@ -25271,10 +25256,9 @@ TEST_F(RendererRegressionTests, ExternalUseWithAClipPathOnItsBoxIsHiddenWithoutI
 TEST_F(RendererRegressionTests, MaskWithAPathFromALostStyleDoesNotShowWhatItHides) {
   const auto family = std::make_shared<components::DocumentResourceFamilyBudget>();
   ParseWarningSink warnings;
-  auto parsed = parser::SVGParser::ParseSVG(
-      SourceWithMask(R"svg(<rect width="64" height="64" fill="white"/>
+  auto parsed = ParseSvgWithFiles(SourceWithMask(R"svg(<rect width="64" height="64" fill="white"/>
           <path id="box" fill="#000000" style="d: path('M40 0H64V64H40Z')"/>)svg"),
-      warnings, parser::SVGParser::Options(), SettingsWithFiles({}, family));
+                                  warnings, SvgFiles(), family);
   ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   const std::unique_ptr<RendererInterface> renderer =
@@ -25323,14 +25307,14 @@ TEST_F(RendererRegressionTests, ElementWithoutItsMaskOrClipPathFromALostStyleIsN
     SCOPED_TRACE(element);
     const auto family = std::make_shared<components::DocumentResourceFamilyBudget>();
     ParseWarningSink warnings;
-    auto parsed = parser::SVGParser::ParseSVG(
+    auto parsed = ParseSvgWithFiles(
         R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
               <mask id="n" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
                 <rect width="40" height="64" fill="white"/></mask>
               <clipPath id="c"><rect width="40" height="64"/></clipPath>
               <rect width="8" height="64" fill="#008000"/>)svg" +
             std::string(element) + "</svg>",
-        warnings, parser::SVGParser::Options(), SettingsWithFiles({}, family));
+        warnings, SvgFiles(), family);
     ASSERT_THAT(parsed, NoParseError());
     SVGDocument& document = parsed.result();
     for (const RendererBitmap& frame : DrawThreeFrames(document)) {
@@ -25736,13 +25720,13 @@ TEST_F(RendererRegressionTests, TextPartWithoutItsMaskFromALostStyleIsNotDrawn) 
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const auto family = std::make_shared<components::DocumentResourceFamilyBudget>();
   ParseWarningSink warnings;
-  auto parsed = parser::SVGParser::ParseSVG(
+  auto parsed = ParseSvgWithFiles(
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
               <mask id="n" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64"/>
               <rect width="8" height="64" fill="#008000"/>
               <text x="12" y="56" font-size="56">
                 <tspan id="e" fill="#008000" mask="url(#n)">M</tspan></text></svg>)svg",
-      warnings, parser::SVGParser::Options(), SettingsWithFiles({}, family));
+      warnings, SvgFiles(), family);
   ASSERT_THAT(parsed, NoParseError());
   SVGDocument& document = parsed.result();
   for (const RendererBitmap& frame : DrawThreeFrames(document)) {
@@ -26565,13 +26549,11 @@ TEST_F(RendererRegressionTests, MaskShowsItsContentAgainWhenAPathOfANestedFileIs
                                              PathOverTheLimit(R"svg(id="p")svg"))},
                           {"nested.svg", file(R"svg(<g id="n"><use href="icons.svg#p"/></g>)svg")}};
   ParseWarningSink warnings;
-  auto parsed = parser::SVGParser::ParseSVG(
+  auto parsed = ParseSvgWithFilesOfFewPathBytes(
       SourceWithMask(std::string(kResourcesOfPaths) +
                      R"svg(<rect width="64" height="64" fill="white"/>
                            <use href="nested.svg#n" clip-path="url(#whole)"/>)svg"),
-      warnings, parser::SVGParser::Options(),
-      SettingsWithFilesOfFewPathBytes(
-          files, std::make_shared<components::DocumentResourceFamilyBudget>()));
+      warnings, files);
   ASSERT_THAT(parsed, NoParseError());
   SVGDocument& document = parsed.result();
   for (const RendererBitmap& frame : DrawThreeFrames(document)) {
@@ -26774,21 +26756,8 @@ TEST_F(RendererRegressionTests, MaskWithAClipAroundAFileWithoutItsPathStaysHidde
   for (const std::string_view useBefore : {"", R"svg(<use href="icons.svg#p" fill="blue"/>)svg"}) {
     for (const bool refused : {false, true}) {
       SCOPED_TRACE(testing::Message() << "useBefore=" << useBefore << ", refused=" << refused);
-      SVGDocument::Settings settings =
-          SettingsWithFiles(files, std::make_shared<components::DocumentResourceFamilyBudget>());
-      // Only the file has the limit, so the edited document can prepare everything again.
-      settings.svgParseCallback = [parse = settings.svgParseCallback, refused](
-                                      const std::vector<uint8_t>& bytes,
-                                      ParseWarningSink& warnings) {
-        std::optional<SVGDocumentHandle> handle = parse(bytes, warnings);
-        if (handle && refused) {
-          SVGDocument file = SVGDocument::CreateFromHandle(*handle);
-          LimitPreparedPaths(file, kPreparedPathBytes);
-        }
-        return handle;
-      };
       ParseWarningSink warnings;
-      auto parsed = parser::SVGParser::ParseSVG(
+      auto parsed = ParseSvgWithFiles(
           R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" +
               std::string(useBefore) + R"svg(
             <clipPath id="whole" clipPathUnits="objectBoundingBox"><rect width="1" height="1"/>
@@ -26798,7 +26767,13 @@ TEST_F(RendererRegressionTests, MaskWithAClipAroundAFileWithoutItsPathStaysHidde
               <use href="icons.svg#p" transform="translate(-10)" clip-path="url(#whole)"/></mask>
             <rect width="64" height="64" fill="#008000" mask="url(#m)"/>
             <rect id="other" width="1" height="1"/></svg>)svg",
-          warnings, parser::SVGParser::Options(), std::move(settings));
+          warnings, files, std::make_shared<components::DocumentResourceFamilyBudget>(),
+          // Only the file has the limit, so the edited document can prepare everything again.
+          [refused](SVGDocument& file) {
+            if (refused) {
+              LimitPreparedPaths(file, kPreparedPathBytes);
+            }
+          });
       ASSERT_THAT(parsed, NoParseError());
       SVGDocument document = std::move(parsed.result());
       const std::unique_ptr<RendererInterface> renderer =

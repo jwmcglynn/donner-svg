@@ -582,7 +582,7 @@ void LoadSvgImage(Registry& registry, Entity entity, const ImageTarget& target,
     return;
   }
   if (!svgParseCallback) {
-    warningSink.add(ParseDiagnostic::Error("SVG image references require an SVG parse callback",
+    warningSink.add(ParseDiagnostic::Error("SVG images cannot be loaded into this document",
                                            FileOffset::Offset(0)));
     failures.remember(target.url, /*isRefused=*/false);
     AttachNoImage(registry, entity, /*isRefused=*/false);
@@ -1160,10 +1160,6 @@ void MapImportWarnings(ParseWarningSink& warnings, Registry& registry, Entity en
 }
 
 }  // namespace
-
-bool ResourceManagerContext::IsInSvgParseCallback() {
-  return currentSvgParseCallback != nullptr;
-}
 
 void ResourceManagerContext::NoteLimitInSvgParseCallback() {
   if (currentSvgParseCallback != nullptr) {
@@ -1783,7 +1779,7 @@ std::optional<SVGDocumentHandle> ResourceManagerContext::loadExternalSVG(
 
   if (!*svgParseCallback_) {
     ParseDiagnostic err;
-    err.reason = "External SVG references require an SVG parse callback";
+    err.reason = "External SVG files cannot be loaded into this document";
     warningSink.add(std::move(err));
     return std::nullopt;
   }

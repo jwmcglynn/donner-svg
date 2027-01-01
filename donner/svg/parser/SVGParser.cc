@@ -1082,52 +1082,53 @@ SVGDocument::Settings PrepareDocumentSettings(const SVGParser::Options& options,
             .parsedPayloadBytes = options.maximumParsedPayloadSize,
         });
   }
-  if (settings.svgParseCallback) {
-    return settings;
-  }
+  return settings;
+}
 
-  const std::shared_ptr<components::DocumentResourceFamilyBudget> resourceFamily =
-      settings.resourceFamilyBudget;
+/// Let the document of \p registry parse the SVG files that it refers to with \p options. They
+/// share the limits of \p resourceFamily.
+void InstallImageParser(Registry& registry, const SVGParser::Options& options,
+                        std::shared_ptr<components::DocumentResourceFamilyBudget> resourceFamily) {
   SVGParser::Options subOptions = options;
   // INVARIANT: An image is an independent document, so it needs its own namespace declaration even
   // if the parent was parsed inline.
   subOptions.parseAsInlineSVG = false;
-  settings.svgParseCallback = [resourceFamily, subOptions](
-                                  const std::vector<uint8_t>& svgContent,
-                                  ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
-    SVGDocument::Settings subSettings;
-    subSettings.processingMode = ProcessingMode::SecureStatic;
-    subSettings.resourceFamilyBudget = resourceFamily;
+  auto& resources = registry.ctx().get<components::ResourceManagerContext>();
+  resources.setSvgParseCallback(
+      [resourceFamily = std::move(resourceFamily), subOptions](
+          const std::vector<uint8_t>& svgContent,
+          ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
+        SVGDocument::Settings subSettings;
+        // SPEC: SVG Integration, section 2: images never run scripts.
+        subSettings.processingMode = ProcessingMode::SecureStatic;
+        subSettings.resourceFamilyBudget = resourceFamily;
 
-    const std::string_view subSource(reinterpret_cast<const char*>(svgContent.data()),
-                                     svgContent.size());
-    auto result = SVGParser::ParseSVG(subSource, warnings, subOptions, std::move(subSettings));
-    if (result.hasError()) {
-      if (IsLimit(result.error().kind)) {
-        components::ResourceManagerContext::NoteLimitInSvgParseCallback();
-      }
-      warnings.add(ParseDiagnostic(result.error()));
-      return std::nullopt;
-    }
-    SVGDocumentHandle document = result.result().handle();
+        const std::string_view subSource(reinterpret_cast<const char*>(svgContent.data()),
+                                         svgContent.size());
+        auto result = SVGParser::ParseSVG(subSource, warnings, subOptions, std::move(subSettings));
+        if (result.hasError()) {
+          if (IsLimit(result.error().kind)) {
+            components::ResourceManagerContext::NoteLimitInSvgParseCallback();
+          }
+          warnings.add(ParseDiagnostic(result.error()));
+          return std::nullopt;
+        }
+        SVGDocumentHandle document = result.result().handle();
 #if DONNER_THREADING_ENABLED
-    // INVARIANT: Always use the concurrent mode. The parent can change its mode after its images
-    // load, and then any thread with access to the parent uses them.
-    document->setThreadingMode(ThreadingMode::ConcurrentDom);
+        // INVARIANT: Always use the concurrent mode. The parent can change its mode after its
+        // images load, and then any thread with access to the parent uses them.
+        document->setThreadingMode(ThreadingMode::ConcurrentDom);
 #endif
-    return document;
-  };
-  return settings;
+        return document;
+      });
+  resources.markSvgParseCallbackBuiltIn();
 }
 
 /// Run the scripts of a document that was just parsed, if they are enabled.
 void RunScripts(SVGDocument& document, const SVGParserContext& context,
                 ProcessingMode processingMode, ParseWarningSink& warningSink) {
-  // SPEC: SVG Integration, section 2: images never run scripts, also those that an application
-  // parses itself.
   if (context.hasScripts() && context.options().runScripts &&
-      processingMode == ProcessingMode::DynamicInteractive &&
-      !components::ResourceManagerContext::IsInSvgParseCallback()) {
+      processingMode == ProcessingMode::DynamicInteractive) {
     script::RunDocumentScripts(
         document, context.options().scriptLimits,
         [&context](SourceRange range) { return context.documentSourceRange(range); }, warningSink);
@@ -1209,8 +1210,8 @@ ParseResult<SVGDocument> SVGParser::ParseSVG(std::string_view source, ParseWarni
                                   DiagnosticKind::SourceSizeLimit);
   }
 
-  const bool usesBuiltInImageParser = !settings.svgParseCallback;
   settings = PrepareDocumentSettings(options, std::move(settings));
+  auto resourceFamily = settings.resourceFamilyBudget;
   const ProcessingMode processingMode = settings.processingMode;
   std::vector<uint8_t> decompressedData;
   std::string utf8Source;
@@ -1230,9 +1231,7 @@ ParseResult<SVGDocument> SVGParser::ParseSVG(std::string_view source, ParseWarni
   if (auto maybeDocument = parser.finishDocument()) {
     Registry& registry = *xmlDocument.sharedRegistry();
     ForgetParsedIdEdits(registry);
-    if (usesBuiltInImageParser) {
-      registry.ctx().get<components::ResourceManagerContext>().markSvgParseCallbackBuiltIn();
-    }
+    InstallImageParser(registry, options, std::move(resourceFamily));
 #ifdef DONNER_LOTTIE_ENABLED
     InstallBuiltInLottieParser(registry);
 #endif
@@ -1250,8 +1249,8 @@ ParseResult<SVGDocument> SVGParser::ParseXMLDocument(xml::XMLDocument&& xmlDocum
                                                      ParseWarningSink& warningSink,
                                                      SVGParser::Options options,
                                                      SVGDocument::Settings settings) noexcept {
-  const bool usesBuiltInImageParser = !settings.svgParseCallback;
   settings = PrepareDocumentSettings(options, std::move(settings));
+  auto resourceFamily = settings.resourceFamilyBudget;
   xmlDocument.setSourceEditTreeLimits(options.maximumTreeNodes, options.maximumTreeDepth);
   const ProcessingMode processingMode = settings.processingMode;
   SVGParserContext context(std::string_view(), warningSink, options);
@@ -1264,9 +1263,7 @@ ParseResult<SVGDocument> SVGParser::ParseXMLDocument(xml::XMLDocument&& xmlDocum
   if (auto maybeDocument = parser.finishDocument()) {
     Registry& registry = *xmlDocument.sharedRegistry();
     ForgetParsedIdEdits(registry);
-    if (usesBuiltInImageParser) {
-      registry.ctx().get<components::ResourceManagerContext>().markSvgParseCallbackBuiltIn();
-    }
+    InstallImageParser(registry, options, std::move(resourceFamily));
 #ifdef DONNER_LOTTIE_ENABLED
     InstallBuiltInLottieParser(registry);
 #endif

@@ -199,53 +199,53 @@ void registerFontsFromDirectory(SVGDocument& document, const std::filesystem::pa
 }
 
 /**
- * Returns the parse callback for SVG image sub-documents: it parses them as the parser does by
- * default, then registers the test fonts in \p fontsDir on each one. resvg renders every document
- * of a test, images included, with one process-wide font database holding the suite's fonts, much
- * as a browser renders an SVG image with the fonts installed on the system. The test fonts stand in
- * for those system fonts; nothing of the host document, such as its own `@font-face` rules, is
- * shared with the image.
+ * Lets \p document parse SVG images as Donner's own parser does, and registers the test fonts in
+ * \p fontDirs on each one, also on images inside images. resvg renders every document of a test,
+ * images included, with one process-wide font database holding the suite's fonts, much as a browser
+ * renders an SVG image with the fonts installed on the system. The test fonts stand in for those
+ * system fonts; nothing of the host document, such as its own `@font-face` rules, is shared with
+ * the image.
  *
+ * @param document Host document.
  * @param options Parser options of the host document.
  * @param resourceFamily Resource budget the host document shares with its sub-documents.
  * @param fontDirs Ordered directories of the test fonts.
  */
-SVGDocument::SvgParseCallback SvgParseCallbackWithTestFonts(
-    const parser::SVGParser::Options& options,
+void UseTestFontsInImages(
+    SVGDocument& document, const parser::SVGParser::Options& options,
     const std::shared_ptr<components::DocumentResourceFamilyBudget>& resourceFamily,
     const std::vector<std::filesystem::path>& fontDirs) {
   parser::SVGParser::Options subOptions = options;
   // Image resources are independent documents, even when the parent was parsed inline.
   subOptions.parseAsInlineSVG = false;
-  return [subOptions, resourceFamily, fontDirs](
-             const std::vector<uint8_t>& svgContent,
-             ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
-    SVGDocument::Settings subSettings;
-    subSettings.processingMode = ProcessingMode::SecureStatic;
-    subSettings.resourceFamilyBudget = resourceFamily;
-    subSettings.svgParseCallback =
-        SvgParseCallbackWithTestFonts(subOptions, resourceFamily, fontDirs);
-    const std::string_view source(reinterpret_cast<const char*>(svgContent.data()),
-                                  svgContent.size());
-    auto result = parser::SVGParser::ParseSVG(source, warnings, subOptions, std::move(subSettings));
-    if (result.hasError()) {
-      warnings.add(ParseDiagnostic(result.error()));
-      return std::nullopt;
-    }
-    SVGDocument document = std::move(result.result());
-    for (const auto& dir : fontDirs) {
-      registerFontsFromDirectory(document, dir);
-    }
-    // This callback runs no application code.
-    document.registry()
-        .ctx()
-        .get<components::ResourceManagerContext>()
-        .markSvgParseCallbackBuiltIn();
-    if constexpr (kThreadingEnabled) {
-      document.setThreadingMode(ThreadingMode::ConcurrentDom);
-    }
-    return document.handle();
-  };
+  auto& resources = document.registry().ctx().get<components::ResourceManagerContext>();
+  resources.setSvgParseCallback(
+      [subOptions, resourceFamily, fontDirs](
+          const std::vector<uint8_t>& svgContent,
+          ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
+        SVGDocument::Settings subSettings;
+        subSettings.processingMode = ProcessingMode::SecureStatic;
+        subSettings.resourceFamilyBudget = resourceFamily;
+        const std::string_view source(reinterpret_cast<const char*>(svgContent.data()),
+                                      svgContent.size());
+        auto result =
+            parser::SVGParser::ParseSVG(source, warnings, subOptions, std::move(subSettings));
+        if (result.hasError()) {
+          warnings.add(ParseDiagnostic(result.error()));
+          return std::nullopt;
+        }
+        SVGDocument image = std::move(result.result());
+        for (const auto& dir : fontDirs) {
+          registerFontsFromDirectory(image, dir);
+        }
+        UseTestFontsInImages(image, subOptions, resourceFamily, fontDirs);
+        if constexpr (kThreadingEnabled) {
+          image.setThreadingMode(ThreadingMode::ConcurrentDom);
+        }
+        return image.handle();
+      });
+  // INVARIANT: The callback runs no application code.
+  resources.markSvgParseCallbackBuiltIn();
 }
 
 bool isEnabledFromEnv(const char* name, bool defaultValue) {
@@ -1097,10 +1097,9 @@ SVGDocument ImageComparisonTestFixture::loadSVG(
         components::DocumentResourceFamilyBudget::Limits{
             .parsedPayloadBytes = options.maximumParsedPayloadSize,
         });
-    settings.svgParseCallback =
-        SvgParseCallbackWithTestFonts(options, settings.resourceFamilyBudget, fontDirs);
   }
 
+  const auto resourceFamily = settings.resourceFamilyBudget;
   ParseWarningSink disabled = ParseWarningSink::Disabled();
   auto maybeResult = parser::SVGParser::ParseSVG(fileData, disabled, options, std::move(settings));
   EXPECT_FALSE(maybeResult.hasError()) << "Parse Error: " << maybeResult.error();
@@ -1110,6 +1109,9 @@ SVGDocument ImageComparisonTestFixture::loadSVG(
 
   SVGDocument document = std::move(maybeResult.result());
   TrustDocumentFontFacesForTesting(document);
+  if (!fontDirs.empty()) {
+    UseTestFontsInImages(document, options, resourceFamily, fontDirs);
+  }
 
   // If a resource directory is provided, load any fonts from its fonts/ subdirectory.
   for (const auto& dir : fontDirs) {

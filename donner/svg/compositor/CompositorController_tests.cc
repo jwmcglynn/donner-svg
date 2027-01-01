@@ -151,8 +151,9 @@ SVGDocument MakeStyleAdmissionDocument() {
   source += "</svg>";
   SVGDocument::Settings settings;
   settings.resourceLoader = std::make_unique<StyleAdmissionResourceLoader>();
-  settings.svgParseCallback = [](const std::vector<uint8_t>& bytes,
-                                 ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
+  const SvgFileParser parseFile =
+      [](const std::vector<uint8_t>& bytes,
+         ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
     SVGDocument::Settings nested;
     nested.resourceLoader = std::make_unique<StyleAdmissionResourceLoader>();
     const std::string_view source(reinterpret_cast<const char*>(bytes.data()), bytes.size());
@@ -164,8 +165,7 @@ SVGDocument MakeStyleAdmissionDocument() {
     return parsed.result().handle();
   };
   ParseWarningSink warnings;
-  auto parsed = parser::SVGParser::ParseSVG(source, warnings, parser::SVGParser::Options(),
-                                            std::move(settings));
+  auto parsed = ParseSvgWithFileParser(source, warnings, std::move(settings), parseFile);
   EXPECT_FALSE(parsed.hasError());
   return std::move(parsed.result());
 }

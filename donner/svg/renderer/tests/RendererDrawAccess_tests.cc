@@ -934,9 +934,10 @@ SVGDocument ParseWithOwnSvgParser(std::string_view fragment, ThreadingMode mode,
   };
   SVGDocument::Settings settings;
   settings.resourceLoader = std::make_unique<MapResourceLoader>(files, [](std::string_view) {});
-  settings.svgParseCallback = [mode, onParse = std::move(onParse)](
-                                  const std::vector<uint8_t>& bytes,
-                                  ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
+  const SvgFileParser parseFile =
+      [mode, onParse = std::move(onParse)](
+          const std::vector<uint8_t>& bytes,
+          ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
     onParse();
     auto parsed = parser::SVGParser::ParseSVG(
         std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()), warnings);
@@ -948,10 +949,10 @@ SVGDocument ParseWithOwnSvgParser(std::string_view fragment, ThreadingMode mode,
     return parsed.result().handle();
   };
   ParseWarningSink warnings = ParseWarningSink::Disabled();
-  auto parsed = parser::SVGParser::ParseSVG(
+  auto parsed = ParseSvgWithFileParser(
       std::string(R"(<svg xmlns="http://www.w3.org/2000/svg" width="60" height="20">)") +
           std::string(fragment) + "</svg>",
-      warnings, parser::SVGParser::Options(), std::move(settings));
+      warnings, std::move(settings), parseFile);
   EXPECT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   document.setThreadingMode(mode);
@@ -1170,15 +1171,14 @@ public:
     settings.resourceFamilyBudget = family_;
     settings.resourceLoader = std::make_unique<MapResourceLoader>(
         files_, [this](std::string_view) { checkAccess("loader"); });
-    settings.svgParseCallback = [this](const std::vector<uint8_t>& bytes, ParseWarningSink&) {
+    const SvgFileParser parseFile = [this](const std::vector<uint8_t>& bytes, ParseWarningSink&) {
       checkAccess("parser");
       ++parses_;
       return std::optional(
           parse(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()))
               .handle());
     };
-    auto parsed = parser::SVGParser::ParseSVG(source, warnings, parser::SVGParser::Options(),
-                                              std::move(settings));
+    auto parsed = ParseSvgWithFileParser(source, warnings, std::move(settings), parseFile);
     EXPECT_THAT(parsed, NoParseError());
     SVGDocument document = std::move(parsed.result());
     document.setThreadingMode(mode_);
