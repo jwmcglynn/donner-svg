@@ -941,19 +941,20 @@ ParseResult<ProjectedStyleContents> ReadStyleWithinLimits(EntityHandle handle,
                                                           const xml::XMLNode& node) {
   auto& context = handle.registry()->ctx();
   auto& budget = context.get<components::ParsedPayloadResourceBudget>();
+  constexpr auto kStylesheet = components::ParsedPayloadResourceBudget::Category::Stylesheet;
   const auto counts = CountStyleProjection(
       node, context.get<components::SVGDocumentContext>().maximumContentProjectionChunks);
   if (counts.hasError()) {
+    budget.recordRefusal(handle.entity(), kStylesheet);
     return counts.error();
   }
   const auto [contentBytes, chunkCount] = counts.result();
   const std::optional<std::size_t> projectedSourceBytes =
       ProjectedContentBytes(contentBytes, chunkCount);
   if (!projectedSourceBytes.has_value() ||
-      !budget.reserve(handle.entity(), *projectedSourceBytes,
-                      components::ParsedPayloadResourceBudget::Category::Stylesheet)) {
+      !budget.reserve(handle.entity(), *projectedSourceBytes, kStylesheet)) {
     if (!projectedSourceBytes.has_value()) {
-      budget.recordRejection();
+      budget.recordRefusal(handle.entity(), kStylesheet);
     }
     return StylesheetBudgetError(node);
   }
@@ -961,10 +962,8 @@ ParseResult<ProjectedStyleContents> ReadStyleWithinLimits(EntityHandle handle,
       components::ParsedPayloadResourceBudget::estimateStylesheetPreflightBytes(
           contentBytes, *projectedSourceBytes);
   if (!preflightBytes.has_value() ||
-      !budget.canReserve(handle.entity(), *preflightBytes,
-                         components::ParsedPayloadResourceBudget::Category::Stylesheet)) {
-    budget.recordRefusal(handle.entity(),
-                         components::ParsedPayloadResourceBudget::Category::Stylesheet);
+      !budget.canReserve(handle.entity(), *preflightBytes, kStylesheet)) {
+    budget.recordRefusal(handle.entity(), kStylesheet);
     return StylesheetBudgetError(node);
   }
 
@@ -983,7 +982,8 @@ std::optional<ParseDiagnostic> ReserveStylesheet(EntityHandle handle, const xml:
   const std::optional<std::size_t> retainedBytes = StylesheetPayloadBytes(
       sourceBytes, projected.stylesheet.securityStats(), projected.selectorCacheBytes());
   if (!retainedBytes.has_value()) {
-    budget.recordRejection();
+    budget.recordRefusal(handle.entity(),
+                         components::ParsedPayloadResourceBudget::Category::Stylesheet);
     return StylesheetBudgetError(node);
   }
   if (!budget.reserve(handle.entity(), *retainedBytes,
@@ -3558,21 +3558,6 @@ void SVGDocument::ensureTreeModelHooks(Registry& registry) {
 
 namespace {
 
-/// Whether an element in the document has no room for its attributes or its contents, and could
-/// have room now.
-bool NeedsBudgetDivision(Registry& registry) {
-  const auto* budget = registry.ctx().find<components::ParsedPayloadResourceBudget>();
-  if (budget == nullptr || !budget->hasChanged()) {
-    return false;
-  }
-  const auto isAttached = [&registry](Entity entity) {
-    return components::IsEntityAttachedToDocument(registry, entity);
-  };
-  const auto marked = registry.view<components::NoAttributeRoomComponent>();
-  return std::any_of(marked.begin(), marked.end(), isAttached) ||
-         std::ranges::any_of(budget->refusedContents(), isAttached);
-}
-
 /// The category of the contents of \p element, or `std::nullopt` if they get no bytes. That is a
 /// `<style>` with another type than CSS, see \ref ReleaseTextOfOtherStyleType.
 std::optional<components::ParsedPayloadResourceBudget::Category> DividedContentsCategory(
@@ -3584,6 +3569,25 @@ std::optional<components::ParsedPayloadResourceBudget::Category> DividedContents
   const auto* stylesheet = element.try_get<components::StylesheetComponent>();
   return stylesheet == nullptr || stylesheet->isCssType() ? std::optional(Category::Stylesheet)
                                                           : std::nullopt;
+}
+
+/// Whether an element in the document has no room for its attributes or its contents, and could
+/// have room now.
+bool NeedsBudgetDivision(Registry& registry) {
+  const auto* budget = registry.ctx().find<components::ParsedPayloadResourceBudget>();
+  if (budget == nullptr || !budget->hasChanged()) {
+    return false;
+  }
+  // INVARIANT: Leave out contents that free bytes cannot help, or one style sheet with too many
+  // parts makes each change as slow as the whole document. A `<style>` whose type is no longer CSS
+  // only gives up its mark.
+  const auto canBeDivided = [&registry, budget](Entity entity) {
+    return components::IsEntityAttachedToDocument(registry, entity) &&
+           (!budget->areContentsOverOtherLimit(entity) ||
+            !DividedContentsCategory(EntityHandle(registry, entity)).has_value());
+  };
+  return components::HasElementWithoutAttributes(registry) ||
+         std::ranges::any_of(budget->refusedContents(), canBeDivided);
 }
 
 /// Release the bytes and the copy of the text of \p element, a `<style>` with another type than
@@ -3667,7 +3671,9 @@ void DivideContents(EntityHandle element, std::size_t bytesBefore) {
   const Entity entity = element.entity();
   const std::optional<std::size_t> bytesToRead = BytesToReadContents(element);
   if (budget.refusedContents().contains(entity)) {
-    if (bytesToRead.has_value() && budget.canReserve(entity, *bytesToRead, *category)) {
+    if (!bytesToRead.has_value()) {
+      budget.noteContentsOverOtherLimit(entity);
+    } else if (budget.canReserve(entity, *bytesToRead, *category)) {
       budget.forgetRefusedContents(entity);
       components::AcceptSelectorTextValueProjection(element);
       ApplySvgModelContents(element);
@@ -3717,6 +3723,10 @@ void SVGDocument::divideParsedPayloadBudget(Registry& registry) {
     components::AcceptSelectorTextValueProjection(element);
     UpdateAttributeValues(SVGElement(element), /*hasValues=*/true);
     element.remove<components::NoAttributeRoomComponent>();
+    components::UpdateAttributeRoomTag(element);
+    // INVARIANT: The mark decides for each reference that finds nothing whether it is a loss, so
+    // resolve all of them again.
+    components::RenderingContext(registry).invalidateRenderTree();
     ReconcileElementNamespaceHref(element);
     if (!xml::XMLNode::TryCast(element).has_value()) {
       xml::XMLDocument xmlDocument = document.xmlDocument();

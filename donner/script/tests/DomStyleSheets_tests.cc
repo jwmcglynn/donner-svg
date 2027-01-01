@@ -218,6 +218,17 @@ INSTANTIATE_TEST_SUITE_P(
                        "     .join('|'); })(sheet.cssRules[1])",
                        "rect(0px, 1px, auto, 2px)|preserve-breaks|rect { clip: rect(0px, 1px, auto,"
                        " 2px); white-space-collapse: preserve-breaks; }"},
+        ExpressionCase{"UrlInARule",
+                       "((rule) => { rule.style.fill = 'url( #a )';"
+                       " return [rule.style.fill, rule.cssText].join('|'); })(sheet.cssRules[1])",
+                       R"(url("#a")|rect { fill: url("#a"); stroke: blue; })"},
+        ExpressionCase{"ShorthandInARule",
+                       "((rule) => { rule.style = 'font-size: 5px; fill: red';"
+                       " rule.style.font = '20px serif'; const text = rule.cssText;"
+                       " rule.style.fontSize = '10px'; return [text, rule.cssText].join('|'); })"
+                       "(sheet.cssRules[1])",
+                       "rect { fill: red; font: 20px serif; }|"
+                       "rect { fill: red; font: 20px serif; font-size: 10px; }"},
         ExpressionCase{"StyleText",
                        "((rule) => { rule.style = 'fill: green; width: 5'; return rule.cssText; })"
                        "(sheet.cssRules[1])",
@@ -307,27 +318,28 @@ TEST_F(StyleSheetTest, SheetOfARemovedElementHasNoOwner) {
       Eq("false,rect { fill: red; }"));
 }
 
-/// Four of the long rules fit into the limit of the parser for a sheet, and five do not.
+/// The parser has a limit for the selector of a nested rule together with the ones around it. It
+/// drops such a rule and all rules after it.
 TEST_F(StyleSheetTest, ChangeThatIsOverALimitIsRefused) {
   loadSheet("rect { fill: red }");
   const std::string red = fill();
-  EXPECT_THAT(evaluate("nameOfError(() => { for (let i = 0; i < 5; ++i)"
-                       "  sheet.insertRule('a { --x: ' + '1 '.repeat(7000) + '}', 0); })"),
+  EXPECT_THAT(evaluate("(sheet.insertRule('a { }', 0), nameOfError(() => sheet.insertRule("
+                       "    'a' + ', a'.repeat(99) + ' { b' + ', b'.repeat(99) + ' { } }', 0)))"),
               Eq("OperationError"));
   EXPECT_THAT(fill(), Eq(red));
   EXPECT_THAT(evaluate("[sheet.cssRules.length, sheet.cssRules.at(-1).cssText]"),
-              Eq("5,rect { fill: red; }"));
+              Eq("2,rect { fill: red; }"));
 }
 
-/// The rules are nearly as many as the parser allows, and written again without more spaces.
+/// One more space in each declaration would put the long rule over the limit of the parser.
 TEST_F(StyleSheetTest, LargeSheetCanChange) {
-  std::string css;
-  for (int i = 0; i < 2800; ++i) {
-    css += ".c" + std::to_string(i) + "{fill:red;stroke:blue;r:1px}";
+  std::string css = ".a{}.b{";
+  for (int i = 0; i < 3300; ++i) {
+    css += "r:1px;";
   }
-  loadSheet(css);
-  EXPECT_THAT(run("sheet.deleteRule(0); sheet.cssRules[0].selectorText = '.x';"), Eq(std::nullopt));
-  EXPECT_THAT(evaluate("sheet.cssRules.length"), Eq("2799"));
+  loadSheet(css + "}.c{}");
+  EXPECT_THAT(run("sheet.deleteRule(0); sheet.cssRules[1].selectorText = '.x';"), Eq(std::nullopt));
+  EXPECT_THAT(evaluate("[sheet.cssRules.length, sheet.cssRules[1].selectorText]"), Eq("2,.x"));
 }
 
 TEST_F(StyleSheetTest, InsertedRuleDoesNotChangeTheNextOne) {

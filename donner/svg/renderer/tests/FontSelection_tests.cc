@@ -1084,7 +1084,7 @@ TEST(FontSelection, RepeatedColrV1GlyphStopsAtGeometryWorkBudget) {
 
   // Build a COLR v1 font where glyph 'A' has 255 layers: layers 0..253 at dx=0, layer 254 at
   // dx=2000 (40px at 40px/2000upem). 20 repeated 'A's require 5100 layer decodes > 4096 cap, so
-  // the final occurrences stop before decoding layer 254.
+  // the final occurrences stop before decoding layer 254, and their extent is the box of the font.
   constexpr std::uint32_t kLayers = 255u;
   constexpr std::uint32_t kLayerListOff = 44u;
   const std::uint32_t kPayloadStart = kLayerListOff + 4u + kLayers * 4u;
@@ -1177,10 +1177,16 @@ TEST(FontSelection, RepeatedColrV1GlyphStopsAtGeometryWorkBudget) {
 
   // With 16 'A's (4080 <= 4096 decodes), the 16th glyph still decodes its dx=2000 layer (40px
   // right). With 20 'A's (5100 > 4096), the budget stops before the 17th-20th glyphs reach layer
-  // 254, so bottomRight.x does not grow past the 16th glyph's shifted edge.
-  const Box2d sixteenBounds = measureRepeated("AAAAAAAAAAAAAAAA");
-  const Box2d twentyBounds = measureRepeated("AAAAAAAAAAAAAAAAAAAA");
-  EXPECT_NEAR(twentyBounds.bottomRight.x, sixteenBounds.bottomRight.x, 1e-3);
+  // 254. The bounds must still hold that layer. The box of the font is wider than the glyph, so
+  // they are larger than the exact bounds, which shows that the budget has stopped the decoding.
+  const double fifteenRight = measureRepeated(std::string(15, 'A')).bottomRight.x;
+  const double sixteenRight = measureRepeated(std::string(16, 'A')).bottomRight.x;
+  const double advance = sixteenRight - fifteenRight;
+  ASSERT_THAT(advance, testing::Gt(1.0));
+  const double exactTwentyRight = sixteenRight + 4.0 * advance;
+  EXPECT_THAT(measureRepeated(std::string(20, 'A')).bottomRight.x,
+              testing::AllOf(testing::Gt(exactTwentyRight + 1.0),
+                             testing::Lt(exactTwentyRight + 2.0 * advance)));
 }
 
 TEST(FontSelection, RestrictedOnlyFamilyFallsBackToEmbeddedFont) {

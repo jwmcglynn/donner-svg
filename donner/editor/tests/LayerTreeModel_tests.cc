@@ -100,15 +100,13 @@ constexpr std::string_view kAncestorEyeStateSvg =
 
 // Eye-state contract coverage. Each row pairs a `display` source (local
 // attribute, `style`, stylesheet rule, or none of them) with a `visibility`
-// source, so the two axes can be asserted independently. `contents` hides a
-// shape, but not a group.
+// source, so the two axes can be asserted independently.
 constexpr std::string_view kEyeStateSvg =
     R"(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
   <style>
     .cssVisibilityHidden { visibility: hidden; }
     .cssDisplayNone { display: none; }
     .cssDisplayInline { display: inline; }
-    .cssDisplayContents { display: contents; }
   </style>
   <rect id="attrVisibilityHidden" display="inline" visibility="hidden"
         x="0" y="0" width="10" height="10"/>
@@ -128,12 +126,6 @@ constexpr std::string_view kEyeStateSvg =
         x="200" y="0" width="10" height="10"/>
   <rect id="styleInlineLocalNone" style="display: inline" display="none"
         x="220" y="0" width="10" height="10"/>
-  <rect id="attrContentsShape" display="contents" x="240" y="0" width="10" height="10"/>
-  <g id="attrContentsGroup" display="contents"/>
-  <rect id="styleContentsShape" style="display: contents" x="260" y="0" width="10" height="10"/>
-  <g id="styleContentsGroup" style="display: contents"/>
-  <rect id="cssContentsShape" class="cssDisplayContents" x="280" y="0" width="10" height="10"/>
-  <g id="cssContentsGroup" class="cssDisplayContents"/>
   <rect id="plain" x="140" y="0" width="10" height="10"/>
 </svg>)";
 
@@ -503,10 +495,7 @@ TEST(LayerTreeModelTest, EyeStateCombinesComputedDisplayAndVisibility) {
                            "attrDisplayNoneUppercase: hidden", "attrDisplayNonePadded: hidden",
                            "cssDisplayNone: hidden", "cssDisplayNoneLocalInline: hidden",
                            "cssDisplayInlineLocalNone: visible", "styleNoneLocalInline: hidden",
-                           "styleInlineLocalNone: visible", "attrContentsShape: hidden",
-                           "attrContentsGroup: visible", "styleContentsShape: hidden",
-                           "styleContentsGroup: visible", "cssContentsShape: hidden",
-                           "cssContentsGroup: visible", "plain: visible"));
+                           "styleInlineLocalNone: visible", "plain: visible"));
 }
 
 // The two axes are asymmetric about ancestors because CSS inheritance is.
@@ -627,8 +616,37 @@ TEST(LayerTreeModelTest, EyeStaysClosedWhenStylesheetDisplayOutranksLocalAttribu
   EXPECT_EQ(target->getAttribute("display"), "inline");
 }
 
-// A shape with `display="contents"` is not drawn, so its eye is closed and the first click shows
-// it.
+// `contents` hides a shape, but a group with it still shows its content. So a `display` attribute
+// with this value does not decide the eye by itself. The computed style does.
+TEST(LayerTreeModelTest, EyeStateOfDisplayContentsFollowsComputedDisplay) {
+  constexpr std::string_view kContentsSvg = R"(<svg xmlns="http://www.w3.org/2000/svg">
+  <style>
+    .contents { display: contents; }
+    .none { display: none; }
+  </style>
+  <rect id="attrShape" display="contents" width="10" height="10"/>
+  <g id="attrGroup" display="contents"/>
+  <rect id="styleShape" style="display: contents" width="10" height="10"/>
+  <g id="styleGroup" style="display: contents"/>
+  <rect id="ruleShape" class="contents" width="10" height="10"/>
+  <g id="ruleGroup" class="contents"/>
+  <rect id="attrShapeStyleInline" display="contents" style="display: inline" width="10"
+        height="10"/>
+  <g id="attrGroupRuleNone" display="contents" class="none"/>
+</svg>)";
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kContentsSvg));
+
+  LayerTreeModel model;
+  model.refresh(app);
+
+  EXPECT_THAT(EyeStates(model),
+              testing::ElementsAre("attrShape: hidden", "attrGroup: visible", "styleShape: hidden",
+                                   "styleGroup: visible", "ruleShape: hidden", "ruleGroup: visible",
+                                   "attrShapeStyleInline: visible", "attrGroupRuleNone: hidden"));
+}
+
+// The first click on the closed eye of a shape with `display="contents"` shows the shape.
 TEST(LayerTreeModelTest, ShowOpensTheEyeOfAShapeWithDisplayContents) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(R"(<svg xmlns="http://www.w3.org/2000/svg">

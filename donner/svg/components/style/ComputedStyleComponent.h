@@ -187,7 +187,9 @@ struct ComputedStyle {
       : properties(other.properties),
         resourceOpacities(other.resourceOpacities),
         customProperties(other.customProperties),
-        unresolvedAnimationBases(other.unresolvedAnimationBases) {}
+        unresolvedAnimationBases(other.unresolvedAnimationBases),
+        isRefused(other.isRefused),
+        hasOnlyInitialValues(other.hasOnlyInitialValues) {}
   ComputedStyle& operator=(const ComputedStyle&) = delete;
   ComputedStyle(ComputedStyle&&) = delete;
   ComputedStyle& operator=(ComputedStyle&&) = delete;
@@ -203,6 +205,15 @@ struct ComputedStyle {
   std::shared_ptr<const CustomPropertyMap> customProperties;
   /// Null unless this record declared local font-relative stroke or spacing lengths.
   std::shared_ptr<const UnresolvedStrokeAndSpacing> unresolvedAnimationBases;
+  /// Whether a limit was reached before this record was complete, so that it can lack values. The
+  /// element is still drawn, without the mask, the clip path, the opacity, the filter or the
+  /// `display: none` of the declarations that it lost. Two things take that into account and hide
+  /// their elements: the masks around it, and a `<clipPath>` or `<mask>` that is placed by a box
+  /// with this element in it.
+  bool isRefused = false;
+  /// Whether a limit refused the whole record. It then lost the mask, the clip path and the opacity
+  /// of the element too, so do not draw the element or its content.
+  bool hasOnlyInitialValues = false;
 
 private:
   friend class StyleResourceBudget;
@@ -240,6 +251,9 @@ struct ComputedStyleComponent {
   [[nodiscard]] const PropertyRegistry* properties() const {
     return style ? &style->properties : nullptr;
   }
+
+  /// Whether the style is computed and lacks a value because of a limit.
+  [[nodiscard]] bool isRefused() const { return style && style->isRefused; }
 
   /// Final resource opacities, or null while the style is not computed or for a manually
   /// constructed style without them.

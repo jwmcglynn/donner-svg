@@ -157,9 +157,11 @@ All decisions use deterministic scene geometry, effect flags, canvas size, and
 - **Working-set accounting and eviction:** `EffectiveCompositorWorkingSetBudget` caps retained
   compositor bytes at `min(EffectiveCompositorMemoryBudget() / 2, 128 MiB)` on native builds and
   `min(EffectiveCompositorHeapBitmapBudget(), 64 MiB)` on Emscripten. When `totalBitmapMemory()`
-  exceeds the cap, `evictForWorkingSetBudget` releases payloads and marks slots
-  `budgetImmediate = true` in three passes: complexity-bucket-only layers, filter-free non-active
-  layers, and largest immediate-safe static segments.
+  exceeds the cap while no element is promoted for an interaction, or reaches a hard limit
+  (`retainedMemoryBudgetBytes()`, `heapBitmapBudgetBytes()`) during one, `evictForWorkingSetBudget`
+  releases payloads and marks slots `budgetImmediate = true` in three passes:
+  complexity-bucket-only layers, filter-free non-active layers, and largest immediate-safe static
+  segments.
 - **Presentation safety:** `canSkipMainCompose` refuses to skip main-target composition whenever
   `hasPayloadlessImmediateSlot()` is true, and `composedFrameStandsInForTiles()` accepts
   direct-mode frames and payloadless immediate-span frames under `DirectFirst` so `RenderWorker`

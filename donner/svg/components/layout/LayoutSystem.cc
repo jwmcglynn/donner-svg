@@ -18,6 +18,7 @@
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
+#include "donner/svg/components/ReferenceQueries.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/layout/RootSizeResolution.h"
@@ -1666,6 +1667,28 @@ void LayoutSystem::invalidateAbsoluteTransforms(EntityHandle entity) {
   }
 }
 
+namespace {
+
+/// Drop the cached absolute transforms of the ancestors of \p entity whose own transform depends on
+/// the bounds of their content, and of everything in them.
+void DropTransformsOfBoxDependentAncestors(EntityHandle entity) {
+  Registry& registry = *entity.registry();
+  Entity outermost = entt::null;
+  for (Entity ancestor = ParentOf(registry, entity); ancestor != entt::null;
+       ancestor = ParentOf(registry, ancestor)) {
+    // INVARIANT: An ancestor without a cached transform has no cached transform below it that
+    // depends on it, because a query caches the transforms of the ancestors too.
+    if (registry.all_of<BoxDependentTransformTag, ComputedAbsoluteTransformComponent>(ancestor)) {
+      outermost = ancestor;
+    }
+  }
+  if (outermost != entt::null) {
+    LayoutSystem().invalidateAbsoluteTransforms(EntityHandle(registry, outermost));
+  }
+}
+
+}  // namespace
+
 void LayoutSystem::invalidate(EntityHandle entity, bool viewportChanged) {
   entity.remove<components::ComputedLocalTransformComponent>();
   entity.remove<components::ComputedAbsoluteTransformComponent>();
@@ -1673,20 +1696,9 @@ void LayoutSystem::invalidate(EntityHandle entity, bool viewportChanged) {
   entity.remove<components::ComputedShadowSizedElementComponent>();
   entity.remove<components::ComputedViewBoxComponent>();
 
-  // `ComputedAbsoluteTransformComponent` is a cascaded value - parent
-  // transform × local transform. When this entity's local transform
-  // changes, every descendant's cached absolute is stale. Walk the DOM
-  // subtree and clear them too.
-  //
-  // `getAbsoluteTransformComponent` early-returns any cached value (see
-  // the first branch in that function) before walking up to find a
-  // fresher parent, so a stale descendant cache hides the fresh parent
-  // unless we drop it here. The symptom was: dragging a plain `<g>` by
-  // +Δ moved the group's own RIC transform but left its children
-  // painting at their pre-drag positions on the first post-demote
-  // render. See compositor golden
-  // `TwoPhaseDragOfPlainGroupMovesChildren`.
   Registry& registry = *entity.registry();
+  // INVARIANT: A cached absolute transform includes those of the ancestors, and a query returns it
+  // without a look at them. Drop it in the whole subtree.
   std::vector<Entity> descendantStack;
   if (const auto* tree = entity.try_get<donner::components::TreeComponent>()) {
     for (Entity child = tree->firstChild(); child != entt::null;
@@ -1713,10 +1725,8 @@ void LayoutSystem::invalidate(EntityHandle entity, bool viewportChanged) {
     }
   }
 
-  // Mark the entity as dirty so that the render tree is rebuilt on the next
-  // prepareDocumentForRendering call.  Without this, the render tree fast-path
-  // check in instantiateRenderTree skips recomputation because nothing sets
-  // DirtyFlagsComponent or needsFullRebuild after the compositor clears them.
+  DropTransformsOfBoxDependentAncestors(entity);
+
   entity.get_or_emplace<components::DirtyFlagsComponent>().mark(
       components::DirtyFlagsComponent::Layout | components::DirtyFlagsComponent::Transform |
       components::DirtyFlagsComponent::WorldTransform);
@@ -2068,30 +2078,31 @@ const ComputedLocalTransformComponent& LayoutSystem::createComputedLocalTransfor
   const Property<CssTransform> effectiveTransform =
       resolveCssTransform(lightEntity, style, warningSink);
 
+  bool dependsOnBounds = false;
   auto& computedTransform = handle.get_or_emplace<ComputedLocalTransformComponent>();
   if (const auto* raw = effectiveTransform.getStoredValue()) {
     computedTransform.rawCssTransform = *raw;
     const TransformOrigin originValue = style.properties()->transformOrigin.get().value();
     const TransformBox transformBox = style.properties()->transformBox.get().value();
 
-    // Resolve the reference box per CSS Transforms 1 section 4.
     Box2d bounds;
     if (UsesCssLayoutBoxForTransform(handle)) {
-      // The outermost <svg> has a CSS layout box; compute its bounds.
+      // SPEC: CSS Transforms 1, section 6: an element with a CSS layout box uses that box. Only the
+      // outermost `<svg>` has one.
       const ComputedSizedElementComponent& sizedElement =
           createComputedSizedElementComponentWithStyle(handle, style, fontMetrics, warningSink);
       bounds = sizedElement.bounds;
     } else if (transformBox == TransformBox::ViewBox) {
-      // For non-root SVG elements (including <use> and nested <svg>), the view-box reference box
-      // sits at user-space (0, 0) with the size of the nearest SVG viewport (or the host `<use>`
-      // viewport for an externally instanced root).
+      // SPEC: CSS Transforms 1, section 6: `view-box` starts at the origin of the user space and
+      // has the size of the nearest SVG viewport. For the root of an external `<use>` instance,
+      // that is the viewport of the `<use>`.
       bounds = Box2d::WithSize(TransformViewBoxSize(*this, handle));
     } else {
+      dependsOnBounds = true;
       bounds =
           ResolveProviderTransformReferenceBox(*handle.registry(), handle.entity(), transformBox);
     }
 
-    // Percentages are resolved against the size of the bounding box.
     const Box2d percentageBox = Box2d::WithSize(bounds.size());
 
     Vector2d originOffset(ClampLayoutScalarToFinite(originValue.x.toPixels(
@@ -2099,14 +2110,12 @@ const ComputedLocalTransformComponent& LayoutSystem::createComputedLocalTransfor
                           ClampLayoutScalarToFinite(originValue.y.toPixels(
                               percentageBox, fontMetrics, Lengthd::Extent::Y)));
 
-    // The final origin is the top-left of the bounds plus the computed offset.
     const Vector2d absoluteOrigin(ClampLayoutScalarToFinite(bounds.topLeft.x + originOffset.x),
                                   ClampLayoutScalarToFinite(bounds.topLeft.y + originOffset.y));
     computedTransform.transformOrigin = absoluteOrigin;
     computedTransform.usesViewBox =
         transformBox == TransformBox::ViewBox && TransformUsesViewBox(*raw, originValue);
 
-    // The transform itself is also computed relative to the element's bounding box.
     if (const std::optional<Transform2d> maybeParentFromEntity =
             raw->tryCompute(percentageBox, fontMetrics)) {
       computedTransform.parentFromEntity = *maybeParentFromEntity;
@@ -2119,6 +2128,11 @@ const ComputedLocalTransformComponent& LayoutSystem::createComputedLocalTransfor
     computedTransform = {};
   }
 
+  if (dependsOnBounds) {
+    handle.emplace_or_replace<BoxDependentTransformTag>();
+  } else {
+    handle.remove<BoxDependentTransformTag>();
+  }
   return computedTransform;
 }
 

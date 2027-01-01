@@ -369,8 +369,10 @@ std::optional<std::string> SerializeValue(const T& value, const AnimationValueCo
     }
     const auto& paint = value.template get<PaintServer::ElementReference>();
     auto result = SerializeReference(paint.reference, budget);
-    if (result && paint.fallback) {
-      *result += " " + paint.fallback->resolve(context.currentColor, 1).toHexString();
+    if (result) {
+      *result += paint.fallbackText([&context](const css::Color& color) {
+        return color.resolve(context.currentColor, 1).toHexString();
+      });
     }
     return result;
   } else if constexpr (std::is_same_v<T, Reference>) {
@@ -896,6 +898,10 @@ template <typename PropertyType>
     if constexpr (std::is_same_v<Value, StrokeDasharray> || std::is_same_v<Value, Reference> ||
                   std::is_same_v<Value, std::vector<TextShadow>>) {
       result = "none";
+    } else if constexpr (std::is_same_v<Value, Lengthd>) {
+      if (property.name == "inline-size") {
+        result = "auto";
+      }
     }
   }
 }

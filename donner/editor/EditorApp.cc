@@ -90,11 +90,10 @@ std::string AuthoringPaintValue(const svg::PaintServer& paint, const css::RGBA& 
     return "context-stroke";
   }
   const auto& reference = paint.get<svg::PaintServer::ElementReference>();
-  std::string result = EscapedPaintReference(reference.reference.href);
-  if (reference.fallback.has_value()) {
-    result += " " + reference.fallback->resolve(currentColor, 1.0f).toHexString();
-  }
-  return result;
+  return EscapedPaintReference(reference.reference.href) +
+         reference.fallbackText([&currentColor](const css::Color& color) {
+           return color.resolve(currentColor, 1.0f).toHexString();
+         });
 }
 
 /// AABB-vs-AABB intersection test. Returns true if the two boxes

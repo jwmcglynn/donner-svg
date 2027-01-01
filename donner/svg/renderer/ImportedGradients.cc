@@ -10,6 +10,7 @@
 
 #include "donner/svg/SVGDocumentHandle.h"
 #include "donner/svg/components/AttachedIdLookup.h"
+#include "donner/svg/components/AttributePayload.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/DocumentMedia.h"
 #include "donner/svg/components/NodeLifetimeComponent.h"
@@ -42,9 +43,11 @@ struct ImportedGradient {
 /// A document in a `data:` URL, and the gradients that are copied from it.
 struct ImportedDocument {
   std::optional<SVGDocumentHandle> document;  //!< Empty if the URL cannot be used.
+  bool refused = false;                       //!< Whether a limit is the reason for that.
   std::uint64_t pass = 0;                     //!< Pass that last acquired it.
   std::uint64_t version = 0;                  //!< Rises when a gradient in it may have changed.
   std::uint64_t preparations = 0;             //!< See \ref PreparationCount, for \ref version.
+  bool lostStylesheet = false;                //!< See \ref HasLostStylesheet, for \ref version.
   std::unordered_map<RcString, ImportedGradient> gradients;  //!< By decoded fragment ID.
 };
 
@@ -122,6 +125,15 @@ void PrepareDocument(const Registry& host, Registry& document) {
   context.ensureComputedComponents(disabledSink);
 }
 
+/// Whether \p document lost a style sheet to a limit.
+bool HasLostStylesheetIn(const std::optional<SVGDocumentHandle>& document) {
+  if (!document) {
+    return false;
+  }
+  const DocumentWriteAccess access = (*document)->write();
+  return HasLostStylesheet(access.registry());
+}
+
 /// Load and prepare the document in the `data:` URL of \p reference, once in each pass.
 void UpdateDocument(Registry& registry, const Reference& reference, ImportedDocument& imported,
                     ParseWarningSink& warningSink) {
@@ -135,10 +147,15 @@ void UpdateDocument(Registry& registry, const Reference& reference, ImportedDocu
     PrepareDocument(registry, access.registry());
     preparations = PreparationCount(access.registry());
   }
-  if (document != imported.document || preparations != imported.preparations) {
+  const bool refused =
+      !document && resources != nullptr && resources->isPaintServerDocumentRefused(reference);
+  if (document != imported.document || preparations != imported.preparations ||
+      refused != imported.refused) {
     ++imported.version;
+    imported.refused = refused;
     imported.document = std::move(document);
     imported.preparations = preparations;
+    imported.lostStylesheet = HasLostStylesheetIn(imported.document);
   }
 }
 
@@ -150,20 +167,8 @@ void DestroyCopy(Registry& registry, ImportedGradient& gradient) {
   gradient.transform.reset();
 }
 
-/// Copy the gradient \p id of \p document to the entity of \p gradient, creating that entity if
-/// there is none. Destroys it if the document has no such gradient.
-void CopyGradient(Registry& registry, const std::optional<SVGDocumentHandle>& document,
-                  const RcString& id, const RcString& href, ImportedGradient& gradient) {
-  if (!document) {
-    DestroyCopy(registry, gradient);
-    return;
-  }
-  const DocumentWriteAccess access = (*document)->write();
-  const EntityHandle source(access.registry(), FindAttachedEntityById(access.registry(), id));
-  if (!source || !source.all_of<ComputedGradientComponent>()) {
-    DestroyCopy(registry, gradient);
-    return;
-  }
+/// The entity of \p gradient, created if there is none.
+EntityHandle EnsureCopy(Registry& registry, const RcString& href, ImportedGradient& gradient) {
   if (gradient.copy == entt::null) {
     gradient.copy = registry.create();
     // INVARIANT: The copy counts as attached, so a lease on it never collects it as a detached
@@ -171,8 +176,43 @@ void CopyGradient(Registry& registry, const std::optional<SVGDocumentHandle>& do
     registry.emplace<NodeLifetimeComponent>(gradient.copy).markAttached();
     registry.emplace<ImportedGradientComponent>(gradient.copy, href);
   }
-  const EntityHandle target(registry, gradient.copy);
+  return EntityHandle(registry, gradient.copy);
+}
+
+/// Make \p gradient the stand-in for a gradient that is not known, because a limit refused its
+/// document or its id.
+void SetRefused(Registry& registry, const RcString& href, ImportedGradient& gradient) {
+  DestroyCopy(registry, gradient);
+  auto& computed = EnsureCopy(registry, href, gradient).emplace<ComputedGradientComponent>();
+  computed.initialized = true;
+  computed.contentRefused = true;
+}
+
+/// Copy the gradient \p id of \p imported to the entity of \p gradient, creating that entity if
+/// there is none. Destroys it if the document has no such gradient, or makes it a stand-in if an
+/// element there lost its id.
+void CopyGradient(Registry& registry, const ImportedDocument& imported, const RcString& id,
+                  const RcString& href, ImportedGradient& gradient) {
+  const std::optional<SVGDocumentHandle>& document = imported.document;
+  if (!document) {
+    DestroyCopy(registry, gradient);
+    return;
+  }
+  const DocumentWriteAccess access = (*document)->write();
+  const EntityHandle source(access.registry(), FindAttachedEntityById(access.registry(), id));
+  if (!source || !source.all_of<ComputedGradientComponent>()) {
+    if (IsIdLost(access.registry(), id)) {
+      SetRefused(registry, href, gradient);
+    } else {
+      DestroyCopy(registry, gradient);
+    }
+    return;
+  }
+  const EntityHandle target = EnsureCopy(registry, href, gradient);
   CopyComponent<ComputedGradientComponent>(source, target);
+  if (imported.lostStylesheet) {
+    target.get<ComputedGradientComponent>().lacksRefusedValues = true;
+  }
   CopyComponent<ComputedLinearGradientComponent>(source, target);
   CopyComponent<ComputedRadialGradientComponent>(source, target);
   const auto* transform = source.try_get<ComputedLocalTransformComponent>();
@@ -183,7 +223,11 @@ void CopyGradient(Registry& registry, const std::optional<SVGDocumentHandle>& do
 void UpdateGradient(Registry& registry, const ImportedDocument& document, const RcString& id,
                     const RcString& href, ImportedGradient& gradient) {
   if (gradient.version != document.version) {
-    CopyGradient(registry, document.document, id, href, gradient);
+    if (document.refused) {
+      SetRefused(registry, href, gradient);
+    } else {
+      CopyGradient(registry, document, id, href, gradient);
+    }
     gradient.version = document.version;
   }
   if (gradient.copy == entt::null) {

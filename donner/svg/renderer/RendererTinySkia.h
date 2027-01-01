@@ -15,6 +15,7 @@
 #include "donner/svg/renderer/RendererInterface.h"
 #include "donner/svg/renderer/RendererOptions.h"
 #include "donner/svg/renderer/RetainedSpans.h"
+#include "donner/svg/resources/FontManager.h"
 #include "tiny_skia/LinearPathBudget.h"
 #include "tiny_skia/Mask.h"
 #include "tiny_skia/Paint.h"
@@ -24,7 +25,6 @@
 
 namespace donner::svg {
 
-class FontManager;
 class FontHandle;
 class FontVariationSettings;
 class SVGDocument;
@@ -648,8 +648,8 @@ private:
   tiny_skia::Pixmap extractFilterViewport(const SurfaceFrame& frame, int width, int height);
   bool admitTextGlyphBatch(const std::vector<TextRun>& runs,
                            std::span<const std::uint8_t> spanDrawMask, bool stroked);
-  bool admitGlyphPredecode(const TextEngine& textEngine, const FontManager& fontManager,
-                           FontHandle font, int glyphIndex, const FontVariationSettings& variations,
+  bool admitGlyphPredecode(const FontManager& fontManager, FontHandle font,
+                           const std::optional<FontManager::GlyphOutlineComplexity>& complexity,
                            bool warped, bool& hasComplexity);
   bool admitPlacedGlyph(bool hasPredecodeComplexity, const Path& path);
   /// Shader of the gradient that \p ref names for a shape with \p bounds. A gradient whose numbers

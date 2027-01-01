@@ -36,6 +36,7 @@
 #include "donner/svg/DocumentState.h"
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGTextElement.h"
+#include "donner/svg/core/Display.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 
 namespace donner::editor {
@@ -117,6 +118,30 @@ const std::string* FindInspectorValue(std::span<const std::pair<std::string, std
   }
 
   return nullptr;
+}
+
+/// The text that the inspector shows for `display`, for a group with each of \p values.
+std::vector<std::string> InspectorDisplayTexts(std::span<const std::string> values) {
+  std::string source = R"(<svg xmlns="http://www.w3.org/2000/svg">)";
+  for (const std::string& value : values) {
+    source += "<g display=\"" + value + "\"/>";
+  }
+  source += "</svg>";
+  EditorApp app;
+  EXPECT_TRUE(app.loadFromString(source));
+  app.setCleanSourceText(source);
+
+  SidebarPresenter presenter;
+  std::vector<std::string> texts;
+  for (auto group = app.document().document().svgElement().firstChild(); group.has_value();
+       group = group->nextSibling()) {
+    app.setSelection(*group);
+    presenter.refreshSnapshot(app);
+    const std::string* text =
+        FindInspectorValue(presenter.inspectorComputedStyleForTesting(), "display");
+    texts.push_back(text != nullptr ? *text : "no entry");
+  }
+  return texts;
 }
 
 /// Builds a transform from its six raw matrix components (a b c d e f).
@@ -789,6 +814,26 @@ TEST(SidebarTransformEditTest, RotationUnderNonUniformOrMirroredParentKeepsTyped
   }
 }
 
+TEST(SidebarPresenterTest, InspectorShowsLayoutKeywordsOfDisplay) {
+  const std::vector<std::string> values = {"flex", "grid", "contents",
+                                           "inline flow-root list-item"};
+  EXPECT_THAT(InspectorDisplayTexts(values),
+              ElementsAre("flex (set)", "grid (set)", "contents (set)",
+                          "inline flow-root list-item (set)"));
+}
+
+TEST(SidebarPresenterTest, InspectorShowsEveryDisplayValueAsItself) {
+  std::vector<std::string> values;
+  std::vector<std::string> expected;
+  for (int i = 0; i <= static_cast<int>(svg::Display::WebkitInlineBox); ++i) {
+    values.push_back(::testing::PrintToString(static_cast<svg::Display>(i)));
+    expected.push_back(values.back() + " (set)");
+  }
+  const std::vector<std::string> texts = InspectorDisplayTexts(values);
+  EXPECT_THAT(texts, ::testing::ElementsAreArray(expected));
+  EXPECT_THAT(texts, ::testing::Contains("inline (set)").Times(1));
+}
+
 TEST(SidebarPresenterTest, RefreshSnapshotCapturesXmlAttributesAndComputedStyle) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kInspectorSvg));
@@ -838,6 +883,23 @@ TEST(SidebarPresenterTest, RefreshSnapshotCapturesXmlAttributesAndComputedStyle)
   EXPECT_EQ(swatches[3], std::optional<ImU32>(IM_COL32(255, 0, 0, 255)));
   EXPECT_EQ(swatches[5], std::nullopt);
   EXPECT_EQ(swatches[8], std::optional<ImU32>(IM_COL32(0, 0, 0, 255)));
+}
+
+TEST(SidebarPresenterTest, InspectorShowsTheFallbackNoneOfAPaint) {
+  constexpr std::string_view kSource =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg"><rect fill="url(#a) none" stroke="url(#a)"/></svg>)svg";
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kSource));
+  app.setCleanSourceText(kSource);
+  app.setSelection(app.document().document().querySelector("rect").value());
+
+  SidebarPresenter presenter;
+  presenter.refreshSnapshot(app);
+  const auto style = presenter.inspectorComputedStyleForTesting();
+  EXPECT_THAT(FindInspectorValue(style, "fill"),
+              ::testing::Pointee(std::string("PaintServer(url(#a) none) (set)")));
+  EXPECT_THAT(FindInspectorValue(style, "stroke"),
+              ::testing::Pointee(std::string("PaintServer(url(#a)) (set)")));
 }
 
 TEST(SidebarPresenterTest, FormatsComputedStyleValuesAsCssWithSeparateProvenance) {

@@ -69,8 +69,8 @@ inline void RetireSlabHandles(const std::weak_ptr<GeodeHandleRetirement>& owner,
                               std::vector<gpu::Buffer> buffers,
                               std::vector<gpu::BindGroup> bindGroups) {
   if (const std::shared_ptr<GeodeHandleRetirement> retirement = owner.lock()) {
-    // A slab only ever holds its own device's handles. One of another device's would be released
-    // here, on a thread that device may not be using, so stop rather than corrupt its tables.
+    // INVARIANT: Stop on a handle of another device. It would be released here, on a thread that is
+    // not that device's own, and corrupt the device's tables.
     UTILS_RELEASE_ASSERT_MSG(retirement->retire(buffers, bindGroups) == 0,
                              "a resident slab held another device's GPU handle");
   }
@@ -154,8 +154,8 @@ public:
     }
     lastMergedFrame_ = frameIndex;
     retiredBindGroups_.clear();
-    // Drop the prefix allocations consumed, then merge the sorted frees in: linear in the list
-    // plus k log k for k frees, where inserting each free in place was quadratic in k.
+    // INVARIANT: Merge the sorted frees in one pass. Inserting each one in place is quadratic in
+    // the number of frees, which grows with the document.
     freeIndices_.erase(freeIndices_.begin(),
                        freeIndices_.begin() + static_cast<std::ptrdiff_t>(freeHead_));
     freeHead_ = 0;
@@ -163,9 +163,9 @@ public:
     const auto merged = static_cast<std::ptrdiff_t>(freeIndices_.size());
     freeIndices_.insert(freeIndices_.end(), pendingFrees_.begin(), pendingFrees_.end());
     std::inplace_merge(freeIndices_.begin(), freeIndices_.begin() + merged, freeIndices_.end());
-    // A slot freed more than once before this merge, or freed again while still on the free list,
-    // is listed once, so it is handed out once. This cannot catch a stale free of a slot that has
-    // already been handed out again: that slot would be listed free while it is live.
+    // INVARIANT: List a slot once, even if it was freed twice, or two owners would get it. This
+    // does not catch a stale free of a slot that was already handed out again: that slot would be
+    // listed as free while it is live.
     freeIndices_.erase(std::unique(freeIndices_.begin(), freeIndices_.end()), freeIndices_.end());
     freeListSteps_ += freeIndices_.size();
     pendingFrees_.clear();
@@ -190,17 +190,16 @@ public:
     }
   }
 
-  /// Allocate the next record slot (free-list first, then bump in the
-  /// newest buffer). Returns false when the device cannot create a buffer.
+  /// Allocate the next record slot (free-list first, then bump in the newest buffer). Returns false
+  /// when the budget or the device refuses a new buffer, or when a free index no longer resolves to
+  /// a buffer; such an index is not put back on the free list.
   bool allocateSlot(GeodeDevice& device, Slot& out) {
     if (freeHead_ < freeIndices_.size()) {
-      // Lowest free index first, so slots handed out in draw order stay consecutive. The cursor
-      // consumes the sorted list from the front in constant time; the next merge drops the prefix.
+      // INVARIANT: Hand out the lowest free index first. Slots allocated in draw order then stay
+      // consecutive, and a batch can cover only consecutive slots.
       const uint32_t index = freeIndices_[freeHead_++];
       ++freeListSteps_;
       out = slotAt(index);
-      // A stale index that no longer resolves stays out of the free list, but never silently
-      // consumes the allocation attempt.
       return out.buffer.isValid();
     }
     if (chunks_.empty() || usedBytes_ + sizeof(InstanceRecord) > chunks_.back().size) {
@@ -230,10 +229,8 @@ public:
     out.buffer = chunks_.back().buffer;
     out.bufferId = chunks_.back().bufferId;
     out.offset = usedBytes_;
-    // Indices are GLOBAL across chunks (slotAt walks cumulative chunk
-    // capacities): a per-chunk index would collide with the previous
-    // chunk after growth, and a free of the collided index would hand
-    // the same storage to two live slots.
+    // INVARIANT: Count indices across all chunks, as slotAt does. Indices that start again in each
+    // chunk would collide, and freeing one would hand the same storage to two live slots.
     uint32_t baseIndex = 0;
     for (size_t i = 0; i + 1 < chunks_.size(); ++i) {
       baseIndex += static_cast<uint32_t>(chunks_[i].size / sizeof(InstanceRecord));
@@ -419,7 +416,6 @@ private:
   }
 
   Slot slotAt(uint32_t index) const {
-    // Slots are never moved; walk the chunk sizes to find the owner.
     uint64_t offset = static_cast<uint64_t>(index) * sizeof(InstanceRecord);
     for (const Chunk& chunk : chunks_) {
       if (offset < chunk.size) {
@@ -576,11 +572,9 @@ struct GeodeOccurrenceRecords {
   /// @return This component after the transfer.
   GeodeOccurrenceRecords& operator=(GeodeOccurrenceRecords&& other) noexcept {
     if (this != &other) {
-      // Release ours first, then take the source's slots and clear the
-      // source's view of them: entt's swap-and-pop removal move-assigns the
-      // surviving component over the removed one, and a source that kept its
-      // slots would free the SURVIVOR's records from its own destructor,
-      // handing live batch bindings to whatever allocates next.
+      // INVARIANT: Free the current slots first, then leave the source without any. Its destructor
+      // frees the slots that it still lists, and live batches would then read records that the next
+      // allocation overwrites.
       freeRecordSlots();
       occurrences = std::move(other.occurrences);
       recordSlab = std::move(other.recordSlab);
@@ -890,12 +884,11 @@ public:
 
   /// One sub-range of a slab chunk.
   struct Allocation {
-    gpu::BufferRef buffer;  // Borrowed identity; the slab chunk owns the buffer.
+    gpu::BufferRef buffer;  ///< Borrowed identity; the slab chunk owns the buffer.
     uint64_t offset = 0;
     uint64_t size = 0;
     /// Stable identity of `buffer` (see `GeodeDevice::AllocateBufferId`).
-    /// Only allocation results carry it; `free` matches on the handle,
-    /// which is unambiguous while the slab that owns the chunk is alive.
+    /// \ref free finds the chunk by it, and 0 matches no chunk.
     uint64_t bufferId = 0;
   };
 
@@ -998,8 +991,6 @@ public:
       return false;
     }
 
-    // First-fit from the free list (ranges carry their chunk index and
-    // stay sorted by chunk then offset).
     for (auto it = freeRanges_.begin(); it != freeRanges_.end(); ++it) {
       const uint64_t start = alignUp(it->offset, alignment);
       if (start + size <= it->offset + it->size) {
@@ -1024,7 +1015,6 @@ public:
       }
     }
 
-    // Bump-allocate from the newest chunk, growing when it does not fit.
     if (chunks_.empty() || alignUp(chunks_.back().cursor, alignment) + size > chunks_.back().size) {
       uint64_t newSize = chunks_.empty() ? kInitialChunkBytes : chunks_.back().size * 2u;
       while (newSize < alignUp(size, alignment)) {
@@ -1067,15 +1057,14 @@ public:
   }
 
   /// Return an allocation for reuse at the NEXT frame boundary. The
-  /// range is not reusable within the current frame: see beginFrame().
+  /// range is not reusable within the current frame: see beginFrame(). An
+  /// allocation that names no chunk of this slab is ignored.
   void free(const Allocation& alloc) {
     if (alloc.size == 0) {
       return;
     }
-    // Locate the owning chunk by identity rather than by handle address, so
-    // the match means "the chunk this range was carved out of" and cannot be
-    // confused by a recycled handle. A default-constructed allocation carries
-    // id 0 and matches nothing, since ids start at 1.
+    // INVARIANT: Find the chunk by its id, which is never reused. A recycled handle could match a
+    // chunk that this range did not come from.
     size_t chunkIndex = 0;
     for (; chunkIndex < chunks_.size(); ++chunkIndex) {
       if (chunks_[chunkIndex].bufferId == alloc.bufferId) {
@@ -1083,7 +1072,7 @@ public:
       }
     }
     if (chunkIndex == chunks_.size()) {
-      return;  // Stale allocation (chunk no longer live); ignore.
+      return;
     }
     pendingFrees_.push_back(FreeRange{chunkIndex, alloc.offset, alloc.size});
   }
@@ -1129,7 +1118,7 @@ private:
   /// Image textures dropped by entities this frame, released at the next \ref beginFrame.
   std::vector<std::shared_ptr<const GeodeResidentImage>> retiredImages_;
 
-  static constexpr uint64_t kInitialChunkBytes = 1u << 20;  // 1 MiB.
+  static constexpr uint64_t kInitialChunkBytes = 1u << 20;
 
   static uint64_t alignUp(uint64_t value, uint64_t alignment) {
     return (value + alignment - 1u) & ~(alignment - 1u);
@@ -1153,6 +1142,8 @@ private:
   /// beginFrame().
   uint64_t lastMergedFrame_ = ~uint64_t{0};
   std::vector<Chunk> chunks_;
+  /// Reusable ranges, sorted by chunk and then by offset, so that \ref beginFrame finds the
+  /// neighbors of a freed range.
   std::vector<FreeRange> freeRanges_;
   std::vector<FreeRange> pendingFrees_;
   std::shared_ptr<std::atomic<int64_t>> gauge_;
@@ -1205,7 +1196,8 @@ struct GeodeResidentSlot {
   /// alignment requirement):
   ///   [ bands | curves | vBands | vCurves | hGrid | vGrid | hRefs | vRefs | uniform ]
   /// The four grid classes are placed adjacently on purpose: they share one
-  /// storage binding, whose range spans them. The slot is padded out to the
+  /// storage binding, whose range spans them, and the uniform and the record
+  /// carry the element base of each. The slot is padded out to the
   /// slab's allocation alignment so consecutive slots leave no unwritten
   /// bytes between them.
   gpu::BufferRef buffer;
@@ -1253,10 +1245,8 @@ struct GeodeResidentSlot {
     uint64_t size = 0;
   };
 
-  Region bands;   ///< Horizontal band SSBO (binding 1).
-  Region curves;  ///< Horizontal curve SSBO (binding 2).
-  // The four grid classes below share binding 10, whose range covers all of
-  // them; each one is reached through an element base in the uniform.
+  Region bands;    ///< Horizontal band SSBO (binding 1).
+  Region curves;   ///< Horizontal curve SSBO (binding 2).
   Region hRefs;    ///< Horizontal curve-reference SSBO (binding 10).
   Region vBands;   ///< Vertical band SSBO (binding 8).
   Region vCurves;  ///< Vertical curve SSBO (binding 9).
@@ -1413,12 +1403,9 @@ struct GeodeResidentSlot {
       allocationSize = other.allocationSize;
       other.allocationOffset = 0;
       other.allocationSize = 0;
-      // The record slot and its owning slab move too: entt's swap-and-pop
-      // removal move-assigns the surviving component over the removed one,
-      // and a move that left the source's recordSlab set would let the
-      // source's destructor free the SURVIVOR's record slot while its
-      // cached bind group still binds it (rendering another entity's paint
-      // once the slot is reused).
+      // INVARIANT: Leave the source without its record slot and slab. Its destructor frees the slot
+      // that it still has, while the bind group moved here still binds it, and this slot would draw
+      // another entity's paint once the record is reused.
       recordSlot = other.recordSlot;
       recordSlab = std::move(other.recordSlab);
       other.recordSlot = GeodeRecordSlab::Slot{};
@@ -1479,16 +1466,9 @@ struct GeodeResidentSlot {
       GeodeResidentSlab::Allocation alloc{buffer, allocationOffset, allocationSize, bufferId};
       slab->free(alloc);
     }
-    // The record slot survives geometry re-uploads: its painter-ordered
-    // index is allocation-order data, not geometry data, and keeping it
-    // preserves cross-entity batch contiguity across unchanged frames.
-    // It is only freed by the destructor (component removal or the device's
-    // entry being dropped), or replaced by the renderer's record-slab wiring
-    // when the slot has no record in this device's slab yet.
-    // The slab pointers themselves are intentionally kept: they outlive
-    // any one residence (this device's residence for the document, in the
-    // registry context, owns them), and the re-upload path needs them right
-    // after reset().
+    // INVARIANT: Keep the record slot, which the destructor frees. Its index follows draw order,
+    // and a new one would break up the runs of consecutive slots that batches need. Keep the slab
+    // pointers too, because a re-upload allocates from them right after this call.
     allocationOffset = 0;
     allocationSize = 0;
     buffer = gpu::BufferRef();
@@ -1707,10 +1687,8 @@ struct GeodeResidentGradientSlot {
       GeodeResidentSlab::Allocation alloc{buffer, allocationOffset, allocationSize, bufferId};
       slab->free(alloc);
     }
-    // The slab pointers themselves are intentionally kept: they outlive
-    // any one residence (this device's residence for the document, in the
-    // registry context, owns them), and the re-upload path needs them right
-    // after reset().
+    // INVARIANT: Keep the slab pointer, because a re-upload allocates from it right after this
+    // call.
     allocationOffset = 0;
     allocationSize = 0;
     buffer = gpu::BufferRef();

@@ -400,6 +400,11 @@ public:
   std::optional<SVGDocumentHandle> loadPaintServerDocument(const Reference& reference,
                                                            ParseWarningSink& warningSink);
 
+  /// Whether a limit is the reason that \ref loadPaintServerDocument gave no document. Data that
+  /// cannot be decoded or parsed is not a limit. Ask directly after the request.
+  /// @param reference Reference whose last request failed.
+  bool isPaintServerDocumentRefused(const Reference& reference) const;
+
   /**
    * Resolve and load the `@import` rules of every author stylesheet in the document, storing the
    * imported stylesheets on each \ref StylesheetComponent in cascade order.

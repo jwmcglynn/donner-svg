@@ -1,10 +1,21 @@
-// File handles stay on the browser thread; only bounded SVG text or .ai bytes cross into the editor.
+// File handles stay on the browser thread; only bounded SVG text or the
+// bytes of a binary format cross into the editor.
 (function(host) {
   const maximumBytes = 8 * 1024 * 1024;
   const openTypes = [{
-    description: "SVG and Adobe Illustrator files",
-    accept: { "image/svg+xml": [".svg"], "application/postscript": [".ai"] },
+    description: "SVG, Adobe Illustrator and Adobe Photoshop files",
+    accept: {
+      "image/svg+xml": [".svg"],
+      "application/postscript": [".ai"],
+      "image/vnd.adobe.photoshop": [".psd"],
+    },
   }];
+  const binaryFormats = [
+    { extension: ".ai", product: "Adobe Illustrator" },
+    { extension: ".psd", product: "Adobe Photoshop" },
+    { extension: ".psb", product: "Adobe Photoshop" },
+  ];
+  const unsupportedLargeDocument = "PSB (version 2) large document format is not supported";
   const saveTypes = [{ description: "SVG image", accept: { "image/svg+xml": [".svg"] } }];
 
   class BrowserFileDialogs {
@@ -27,7 +38,7 @@
     async pickInputFile() {
       const input = this.host.document.createElement("input");
       input.type = "file";
-      input.accept = ".svg,.ai,image/svg+xml";
+      input.accept = ".svg,.ai,.psd,image/svg+xml";
       input.hidden = true;
       this.host.document.body.append(input);
       try {
@@ -55,15 +66,15 @@
         file = await this.pickInputFile();
       }
       if (!file) return { status: 1 };
-      const isAi = typeof file.name === "string" && file.name.toLowerCase().endsWith(".ai");
-      if (isAi) {
-        if (file.size > maximumBytes) {
-          throw new Error("Adobe Illustrator files must be no larger than 8 MiB.");
-        }
+      const fileName = typeof file.name === "string" ? file.name.toLowerCase() : "";
+      const binaryFormat = binaryFormats.find(({ extension }) => fileName.endsWith(extension));
+      if (binaryFormat) {
+        const tooLarge = binaryFormat.extension === ".psb"
+          ? unsupportedLargeDocument
+          : `${binaryFormat.product} files must be no larger than 8 MiB.`;
+        if (file.size > maximumBytes) throw new Error(tooLarge);
         const sourceBytes = new Uint8Array(await file.arrayBuffer());
-        if (sourceBytes.length > maximumBytes) {
-          throw new Error("Adobe Illustrator files must be no larger than 8 MiB.");
-        }
+        if (sourceBytes.length > maximumBytes) throw new Error(tooLarge);
         session.pendingOpen = null;
         session.target = null;
         return { status: 0, name: file.name, sourceBytes };

@@ -2,11 +2,13 @@
 
 #include <algorithm>
 #include <map>
+#include <span>
 #include <utility>
 
 #include "donner/base/RcString.h"
 #include "donner/css/CSS.h"
 #include "donner/css/Serialize.h"
+#include "donner/css/VariableSubstitution.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/properties/PropertySerialization.h"
 
@@ -26,6 +28,18 @@ struct NameOrder {
     return a < b;
   }
 };
+
+/// Get the properties that \p shorthand sets. This reads the whole name, and counts as one
+/// comparison.
+std::span<const std::string_view> LonghandsOf(std::string_view shorthand) {
+  ++NameComparisons();
+  return svg::PropertyRegistry::longhandsOf(shorthand);
+}
+
+/// Whether \p longhands contains \p name.
+bool ContainsName(std::span<const std::string_view> longhands, std::string_view name) {
+  return std::ranges::find(longhands, name) != longhands.end();
+}
 
 /// Whether \p value cannot be in a declaration of any property, not even inside a function or
 /// block.
@@ -51,6 +65,20 @@ bool IsSupported(const css::Declaration& declaration) {
   return (canBeEmpty || !declaration.values.empty()) &&
          std::ranges::none_of(declaration.values, IsInvalidEverywhere) &&
          svg::PropertyRegistry::supportsDeclaration(declaration);
+}
+
+/// Whether \p value cannot be in a declaration, except inside a function or block.
+bool IsInvalidAtTopLevel(const css::ComponentValue& value) {
+  // SPEC: CSS Syntax 3, section 8.2, `<declaration-value>`.
+  const auto* delim = value.tryGetToken<css::Token::Delim>();
+  return value.isToken<css::Token::Semicolon>() || (delim != nullptr && delim->value == '!');
+}
+
+/// Whether `CSS.supports()` is true for the declaration. PropertyRegistry keeps a custom property
+/// without looking at its value, so this function does.
+bool IsSupportedForScripts(const css::Declaration& declaration) {
+  return declaration.variableReferences != css::VariableReferences::Invalid &&
+         std::ranges::none_of(declaration.values, IsInvalidAtTopLevel) && IsSupported(declaration);
 }
 
 /// Whether a declaration counts. A property that Donner does not know stays, because it can matter
@@ -121,19 +149,34 @@ bool InlineStyle::set(std::string_view name, std::string_view value, bool isImpo
   }
   css::Declaration declaration = std::move(parsed.front());
   declaration.important = isImportant;
+  // SPEC: CSSOM, section 6.6.1, setProperty(): a shorthand sets each of its longhands, and the new
+  // value applies.
+  // INVARIANT: Here and in remove(), look up the name only once and not for each declaration. A
+  // script chooses it, and the time limit cannot interrupt these functions.
+  const std::span<const std::string_view> longhands = LonghandsOf(normalized);
+  std::erase_if(declarations_, [longhands](const css::Declaration& other) {
+    return ContainsName(longhands, other.name);
+  });
   const auto it = std::ranges::find(declarations_, normalized, &css::Declaration::name);
-  if (it != declarations_.end()) {
+  const bool isReset = std::any_of(it, declarations_.end(), [&normalized](const auto& later) {
+    return ContainsName(LonghandsOf(later.name), normalized);
+  });
+  if (it != declarations_.end() && !isReset) {
     *it = std::move(declaration);
-  } else {
-    declarations_.push_back(std::move(declaration));
+    return true;
   }
+  if (it != declarations_.end()) {
+    declarations_.erase(it);
+  }
+  declarations_.push_back(std::move(declaration));
   return true;
 }
 
 bool InlineStyle::remove(std::string_view name) {
   const RcString normalized = css::NormalizePropertyName(RcString(name));
-  return std::erase_if(declarations_, [&normalized](const css::Declaration& declaration) {
-           return declaration.name == normalized;
+  const std::span<const std::string_view> longhands = LonghandsOf(normalized);
+  return std::erase_if(declarations_, [&normalized, longhands](const css::Declaration& other) {
+           return other.name == normalized || ContainsName(longhands, other.name);
          }) != 0;
 }
 
@@ -152,6 +195,25 @@ std::string InlineStyle::toText() const {
     result += declaration.important ? " !important;" : ";";
   }
   return result;
+}
+
+bool SupportsProperty(std::string_view name, std::string_view value) {
+  std::optional<std::vector<css::ComponentValue>> values = css::CSS::ParseValue(value);
+  if (!values) {
+    return false;
+  }
+  css::Declaration declaration(css::NormalizePropertyName(RcString(name)), std::move(*values));
+  declaration.variableReferences = css::InspectVariableReferences(declaration.values);
+  return IsSupportedForScripts(declaration);
+}
+
+bool SupportsCondition(std::string_view condition) {
+  // SPEC: CSS Conditional Rules 3, section 7.5, supports(conditionText): if the text is not true,
+  // it can still be true in parentheses. Then it can be a declaration.
+  return css::CSS::EvaluateSupportsCondition(condition, &IsSupportedForScripts).value_or(false) ||
+         css::CSS::EvaluateSupportsCondition("(" + std::string(condition) + ")",
+                                             &IsSupportedForScripts)
+             .value_or(false);
 }
 
 std::string ScriptNameOfProperty(std::string_view name) {

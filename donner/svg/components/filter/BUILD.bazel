@@ -91,6 +91,7 @@ donner_cc_library(
         ":filter_system",
         "//donner/base",
         "//donner/base/parser",
+        "//donner/svg/components:components_core",
         "//donner/svg/components:element_type_component",
         "//donner/svg/components:reference_queries",
     ],

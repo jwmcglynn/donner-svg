@@ -659,6 +659,15 @@ or when one of these changes could reach a computed component:
 - a moved element establishes a viewport (`ViewBoxComponent`), whose change reaches descendants'
   lengths.
 
+An element whose `transform-box` is the box of its content (`fill-box`, `stroke-box` and the values
+that map to them) moves when something inside it moves or grows. `LayoutSystem` tags such an element
+with `BoxDependentTransformTag` when it computes the local transform. `InvalidateReferenceDependents()`
+then marks each tagged ancestor of a changed element, or of a `<use>` copy of it, as moved and as
+redrawn, and drops the absolute transforms below it. This happens before the update is planned and
+before the compositor reads the dirty set, so the frame can stay retained. In a document without such
+an element, the cost is one check for an empty set for each frame, and one removal of a missing tag
+for each local transform that is computed.
+
 External documents are admitted to the resource family at most once per full rebuild,
 however many uses reference them (`ResourceManagerContext::loadAdmittedExternalSVG()`). A use
 retargeted between rebuilds reuses that admission only while the loader generation and

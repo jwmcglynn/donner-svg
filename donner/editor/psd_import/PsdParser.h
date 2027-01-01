@@ -79,6 +79,8 @@ struct PsdLayer {
   std::optional<PsdLayerEffects> layerEffects;
   bool hasAdjustmentLayer = false;
   bool hasPatternFill = false;
+  /// Whether the pixels or the user mask of the layer were left out because they are too large.
+  bool isMissingPixels = false;
 };
 
 /// Named vector path from 8BIM Image Resources (`2000-2997`).
@@ -97,9 +99,14 @@ struct PsdDocument {
   PsdColorMode colorMode = PsdColorMode::Rgb;
   double resolutionDpiX = 72.0;
   bool hasIccProfile = false;
-  bool hasMergedAlpha = false;
+  /// Whether the flat picture has transparency. Empty if damage hides it.
+  std::optional<bool> hasMergedAlpha = false;
+  /// Whether the flat picture shows the document. Photoshop can save a placeholder instead.
+  bool hasRealMergedData = true;
   std::vector<PsdPathResource> pathResources;
   std::vector<PsdLayer> layers;
+  /// Why the layers could not be read.
+  std::optional<PsdImportError> layerError;
   std::optional<PsdRasterImage> mergedImage;
   std::vector<PsdImportWarning> warnings;
 };
@@ -115,14 +122,24 @@ struct PsdDocument {
 void AddWarning(std::vector<PsdImportWarning>* warnings, const PsdImportLimits& limits,
                 std::string code, std::string message);
 
+/// Whether to read the layers or the flat picture of a file that has both.
+enum class LayerMode : uint8_t {
+  /// Read the layers. If that fails, read the flat picture and add a warning. If that fails too,
+  /// return the error of the layers.
+  Read,
+  Skip,  ///< Read only the flat picture.
+};
+
 /**
  * Parse an untrusted `.psd` byte buffer into a \ref PsdDocument.
  *
  * @param bytes Complete `.psd` file bytes.
  * @param options Parsing options and resource limits.
+ * @param layerMode Whether to read the layers or the flat picture.
  * @return Parsed document on success, or a structured error on failure.
  */
 [[nodiscard]] Expected<PsdDocument, PsdImportError> ParsePsdDocument(
-    std::span<const uint8_t> bytes, const PsdImportOptions& options);
+    std::span<const uint8_t> bytes, const PsdImportOptions& options,
+    LayerMode layerMode = LayerMode::Read);
 
 }  // namespace donner::editor::psd_import
