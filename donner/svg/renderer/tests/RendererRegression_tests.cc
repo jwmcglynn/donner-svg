@@ -26220,15 +26220,17 @@ TEST_F(RendererRegressionTests, StyleSheetOverALimitCountsOnlyForItsOwnDocument)
     };
     for (const Case& testCase : cases) {
       SCOPED_TRACE(testing::Message() << content.label << ", " << testCase.label);
-      SVGDocument document = ParseSvgWithFiles(
+      const std::string source =
           R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
             <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
               <rect width="64" height="64" fill="white"/>)svg" +
-              testCase.inMask + R"svg(</mask>
+          testCase.inMask + R"svg(</mask>
             <g transform="translate(-40)">)svg" +
-              testCase.behind + R"svg(</g>
-            <rect width="64" height="64" fill="#008000" mask="url(#m)"/></svg>)svg",
-          files);
+          testCase.behind + R"svg(</g>
+            <rect width="64" height="64" fill="#008000" mask="url(#m)"/></svg>)svg";
+      // The parser of the files makes interactive documents, which a paint must not use.
+      SVGDocument document =
+          content.label == "file" ? ParseSvgWithFiles(source, files) : ParseSvg(source);
       for (const RendererBitmap& frame : DrawThreeFrames(document)) {
         editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(testCase.width), testCase.label,
                                              editor::tests::PixelmatchIdentityParams());
@@ -27029,20 +27031,23 @@ TEST_F(RendererRegressionTests, MaskWithAnAnimatedLengthPastTheWorkLimitHidesIts
   SVGDocument document = DocumentWithMask(
       R"svg(<rect width="64" height="64" fill="white"/><rect x="-100" width="24" height="64">
             <set attributeName="x" to="40"/></rect>)svg");
-  const auto work = std::make_shared<components::AnimationContextualWorkBudget>();
-  document.registry().ctx().emplace<components::AnimationContextualWorkContext>(
-      components::AnimationContextualWorkContext{work});
+  const auto styles = std::make_shared<components::StyleResourceBudget>();
+  // Each outermost scope starts with all of the work. Within this one, the frames keep what is
+  // used here.
+  const components::StyleResourceBudget::OwnerScope scope(*styles);
+  const std::unique_ptr<RendererInterface> renderer =
+      CreateRendererInstance(ActiveRendererBackend());
+  RendererDriver driver(*renderer, /*verbose=*/false, /*securityStats=*/nullptr, styles);
   for (const bool refused : {true, false}) {
-    SCOPED_TRACE(testing::Message() << "refused=" << refused);
-    work->reset();
-    if (refused) {
-      ASSERT_THAT(work->reserve(components::AnimationContextualWorkBudget::kMaximumWork),
-                  testing::IsTrue());
-    }
+    styles->restoreFrameUsage(
+        {.contextualAnimationWork =
+             refused ? components::AnimationContextualWorkBudget::kMaximumWork : 0});
     document.setTime(refused ? 1.0 : 2.0);
-    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
-      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(refused ? 0 : 40),
-                                           "animated_length",
+    for (int frame = 0; frame < 3; ++frame) {
+      SCOPED_TRACE(testing::Message() << "refused=" << refused << ", frame=" << frame);
+      driver.draw(document);
+      editor::tests::CompareBitmapToBitmap(renderer->takeSnapshot(),
+                                           ImageOfTheLeft(refused ? 0 : 40), "animated_length",
                                            editor::tests::PixelmatchIdentityParams());
     }
   }
