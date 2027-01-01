@@ -1864,6 +1864,18 @@ TEST(SVGAnimateElement, DependentOutranksSyncbaseWithEqualBegin) {
            "<set id='a' begin='c.begin;b.begin' TO='10'/><set id='b' begin='a.begin' TO='20'/>"
            "<set id='c' begin='1s' TO='15'/>",
            "<set id='b' begin='a.begin' TO='20'/><set id='a' begin='1s;b.begin' TO='10'/>",
+           // `c` starts `a`, which starts `b`. That `b` could also start `a` does not count.
+           "<set id='b' begin='a.begin' TO='20'/><set id='a' begin='c.begin;b.begin' TO='10'/>"
+           "<set id='c' begin='1s' TO='15'/>",
+           // `d` comes after the cycle of `a` and `b`, although it is first in the document.
+           "<set id='d' begin='b.begin' TO='20'/><set id='a' begin='c.begin;b.begin' TO='10'/>"
+           "<set id='b' begin='a.begin' TO='12'/><set id='c' begin='1s' TO='15'/>",
+           "<set id='d' begin='b.begin;c.begin' TO='20'/>"
+           "<set id='a' begin='c.begin;b.begin' TO='10'/><set id='b' begin='a.begin' TO='12'/>"
+           "<set id='c' begin='1s' TO='15'/>",
+           // The cycle starts half a second after `c`, and `d` still comes after it.
+           "<set id='d' begin='b.begin' TO='20'/><set id='a' begin='c.begin+.5s;b.begin' TO='10'/>"
+           "<set id='b' begin='a.begin' TO='12'/><set id='c' begin='.5s' TO='15'/>",
        }) {
     SCOPED_TRACE(animations);
     auto document =

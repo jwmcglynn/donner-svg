@@ -777,10 +777,66 @@ std::vector<std::vector<std::size_t>> SimultaneousDependents(const Registry& reg
   return result;
 }
 
+/// A node on the current path of \ref RemoveCycles.
+struct CycleSearchStep {
+  std::size_t node = 0;  //!< Index of the node.
+  std::size_t next = 0;  //!< Index of the edge to look at.
+  std::size_t kept = 0;  //!< Number of edges before \ref next that stay.
+};
+
+/// Removes each edge of \p dependents that closes a cycle. A cycle that is reached from a node
+/// without a source keeps the order in which its nodes start each other. In any other cycle, the
+/// first node in the document counts as the start.
+void RemoveCycles(std::vector<std::vector<std::size_t>>& dependents) {
+  enum class Visit { New, Open, Done };
+  std::vector<Visit> visits(dependents.size(), Visit::New);
+  std::vector<CycleSearchStep> path;
+  const auto open = [&](std::size_t node) {
+    if (visits[node] == Visit::New) {
+      visits[node] = Visit::Open;
+      path.push_back({.node = node});
+    }
+  };
+  const auto visitFrom = [&](std::size_t start) {
+    open(start);
+    while (!path.empty()) {
+      CycleSearchStep& step = path.back();
+      std::vector<std::size_t>& edges = dependents[step.node];
+      if (step.next == edges.size()) {
+        edges.resize(step.kept);
+        visits[step.node] = Visit::Done;
+        path.pop_back();
+        continue;
+      }
+      const std::size_t dependent = edges[step.next++];
+      if (visits[dependent] != Visit::Open) {
+        edges[step.kept++] = dependent;
+        open(dependent);
+      }
+    }
+  };
+
+  std::vector<bool> hasSource(dependents.size());
+  for (const auto& nodes : dependents) {
+    for (const std::size_t node : nodes) {
+      hasSource[node] = true;
+    }
+  }
+  // INVARIANT: Visit the nodes without a source first. They start the cycles that they lead to.
+  for (const bool visitWithSource : {false, true}) {
+    for (std::size_t node = 0; node < dependents.size(); ++node) {
+      if (hasSource[node] == visitWithSource) {
+        visitFrom(node);
+      }
+    }
+  }
+}
+
 /// Orders the nodes of \p dependents, so that each one comes after those that it depends on, and in
-/// document order otherwise. In a cycle, the first one in the document comes first.
+/// document order otherwise. For cycles, see \ref RemoveCycles.
 /// @return The position of each node in that order.
-std::vector<std::size_t> ActivationRanks(const std::vector<std::vector<std::size_t>>& dependents) {
+std::vector<std::size_t> ActivationRanks(std::vector<std::vector<std::size_t>> dependents) {
+  RemoveCycles(dependents);
   std::vector<std::size_t> sourceCount(dependents.size());
   for (const auto& nodes : dependents) {
     for (const std::size_t node : nodes) {
@@ -793,21 +849,13 @@ std::vector<std::size_t> ActivationRanks(const std::vector<std::vector<std::size
       ready.push(i);
     }
   }
-  const std::size_t unranked = dependents.size();
-  std::vector<std::size_t> ranks(dependents.size(), unranked);
-  std::size_t firstInCycle = 0;
-  for (std::size_t rank = 0; rank < ranks.size(); ++rank) {
-    if (ready.empty()) {
-      while (ranks[firstInCycle] != unranked) {
-        ++firstInCycle;
-      }
-      ready.push(firstInCycle);
-    }
+  std::vector<std::size_t> ranks(dependents.size());
+  for (std::size_t rank = 0; !ready.empty(); ++rank) {
     const std::size_t node = ready.top();
     ready.pop();
     ranks[node] = rank;
     for (const std::size_t dependent : dependents[node]) {
-      if (--sourceCount[dependent] == 0 && ranks[dependent] == unranked) {
+      if (--sourceCount[dependent] == 0) {
         ready.push(dependent);
       }
     }
