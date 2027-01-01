@@ -2070,8 +2070,9 @@ std::optional<PsdImportResult> ImportFlatPicture(std::span<const uint8_t> bytes,
     return std::nullopt;
   }
   AddWarning(&doc->warnings, options.limits, std::move(warning.code), std::move(warning.message));
-  auto result = ConvertPsdDocumentToSvg(*doc, options);
-  return result ? std::optional(std::move(*result)) : std::nullopt;
+  bool isMissing = false;
+  auto result = ConvertPsdDocumentToSvg(*doc, options, &isMissing);
+  return result && !isMissing ? std::optional(std::move(*result)) : std::nullopt;
 }
 
 }  // namespace
@@ -2084,6 +2085,10 @@ Expected<PsdImportResult, PsdImportError> ImportPsdToSvg(std::span<const uint8_t
   }
   bool isMissingVisibleLayer = false;
   auto result = ConvertPsdDocumentToSvg(*doc, options, &isMissingVisibleLayer);
+  // The flat picture already takes the place of unreadable layers, so nothing else is left to show.
+  if (result && isMissingVisibleLayer && doc->layerError) {
+    return Unexpected(*doc->layerError);
+  }
   auto warning = FlatPictureWarning(*doc, result, isMissingVisibleLayer);
   if (!warning || !doc->hasRealMergedData) {
     return result;

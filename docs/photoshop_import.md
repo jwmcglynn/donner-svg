@@ -47,14 +47,17 @@ pattern fill. An 8-bit file leaves out only that layer, so that the others can b
 Photoshop can save a placeholder as the flat picture, if the option to maximize compatibility is off.
 Image resource 1057 says so, and the import then does not use that picture for a file with layers.
 
-If the flat picture cannot be used, because it is a placeholder, is damaged or has more pixels than
-`maxRasterEmbedPixels`, the import leaves out the layers that are too large, with a warning. In the
-other cases it returns the error of the layers. The flat picture starts after the layer section. If
-the length of that section is damaged, the import does not search for the picture and returns an
-error.
+If the flat picture cannot be used, because it is a placeholder, is damaged, has more pixels than
+`maxRasterEmbedPixels` or needs more than `maxTotalRasterEmbedBytes` as a PNG, the import leaves out
+the layers that are too large, with a warning. In the other cases it returns the error of the layers.
+A file without layers whose flat picture is too large gives an SVG without it and a warning. The flat
+picture starts after the layer section. If the length of that section is damaged, the import does not
+search for the picture and returns an error.
 
 Photoshop keeps the layers of 16-bit files in the global `Lr16` block. A negative layer count there,
-or in the layer section, means that the flat picture has transparency.
+or in the layer section, means that the flat picture has transparency. The import reads the count
+even if the layers are too large to read. If damage hides the count and the picture has a channel
+after its colors, the import returns the error of the layers.
 
 ## Architecture Snapshot
 

@@ -99,7 +99,8 @@ struct PsdDocument {
   PsdColorMode colorMode = PsdColorMode::Rgb;
   double resolutionDpiX = 72.0;
   bool hasIccProfile = false;
-  bool hasMergedAlpha = false;
+  /// Whether the flat picture has transparency. Empty if damage hides it.
+  std::optional<bool> hasMergedAlpha = false;
   /// Whether the flat picture shows the document. Photoshop can save a placeholder instead.
   bool hasRealMergedData = true;
   std::vector<PsdPathResource> pathResources;

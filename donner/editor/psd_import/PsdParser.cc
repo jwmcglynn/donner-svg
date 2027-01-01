@@ -975,10 +975,15 @@ Expected<void, PsdImportError> DecodeLayerChannels(ByteReader* reader, const Psd
   return {};
 }
 
+/// Returns whether the flat picture of \p doc has a plane after its colors.
+bool HasExtraMergedPlane(const PsdDocument& doc) {
+  return doc.channels > RequiredColorChannels(doc.colorMode);
+}
+
 /// Returns whether the flat picture of \p doc has a plane for its transparency.
 bool HasMergedAlphaPlane(const PsdDocument& doc) {
   // SPEC: Only a negative layer count marks the extra merged channel as composite transparency.
-  return doc.hasMergedAlpha && doc.channels > RequiredColorChannels(doc.colorMode);
+  return doc.hasMergedAlpha.value_or(false) && HasExtraMergedPlane(doc);
 }
 
 /// Returns how many planes of the flat picture the import uses: color, then transparency. The other
@@ -1323,14 +1328,6 @@ Expected<ByteReader, PsdImportError> ReadLayerInfoSection(ByteReader* lmi) {
   return *section;
 }
 
-/// Reads from the sign of the layer count whether the flat picture has transparency. Takes a copy
-/// of the reader, so that the layers can still be read.
-void ReadMergedAlpha(ByteReader layerInfo, PsdDocument* doc) {
-  if (const auto signedLayerCount = layerInfo.readI16BE()) {
-    doc->hasMergedAlpha = *signedLayerCount < 0;
-  }
-}
-
 /// Parses the layer count, records and channel data. Does nothing if \p layerInfo is empty.
 Expected<void, PsdImportError> ParseLayerInfo(ByteReader* layerInfo,
                                               const PsdImportOptions& options,
@@ -1373,7 +1370,6 @@ Expected<std::optional<ByteReader>, PsdImportError> ReadGlobalBlocks(
                            if (block.key == "Lr16" && doc->bitDepth == 16) {
                              if (!deepLayers && HasLayerCount(block.payload)) {
                                deepLayers = ByteReader(block.payload, block.offset);
-                               ReadMergedAlpha(*deepLayers, doc);
                              }
                              return {};
                            }
@@ -1400,8 +1396,43 @@ Expected<void, PsdImportError> SkipGlobalMask(ByteReader* lmi) {
   return {};
 }
 
-/// Parses the content of the layer and mask section. In \ref LayerMode::Skip, reads only whether
-/// the flat picture has transparency.
+/// Returns the layer count at the start of \p layerInfo, or zero if there is none. It is negative
+/// if the flat picture has transparency.
+int16_t ReadLayerCount(ByteReader layerInfo) {
+  return layerInfo.readI16BE().value_or(0);
+}
+
+/// Returns whether the flat picture has transparency, or nothing if damage before the layer count
+/// hides it. Reads only lengths, keys and the count, so that it also works for layers that are too
+/// large to read.
+std::optional<bool> ReadMergedAlpha(ByteReader section, const PsdImportLimits& limits,
+                                    uint16_t bitDepth) {
+  const auto layerInfo = ReadLayerInfoSection(&section);
+  if (!layerInfo) {
+    return std::nullopt;
+  }
+  int16_t layerCount = ReadLayerCount(*layerInfo);
+  if (bitDepth != 16) {
+    return layerCount < 0;
+  }
+  if (!SkipGlobalMask(&section)) {
+    return layerCount != 0 ? std::optional(layerCount < 0) : std::nullopt;
+  }
+  bool foundDeepLayers = false;
+  const auto status = ForEachTaggedBlock(
+      &section, limits.maxGlobalAdditionalInfoBlocks, /*alignment=*/4,
+      [&](const TaggedBlock& block) -> Expected<void, PsdImportError> {
+        if (block.key == "Lr16" && !foundDeepLayers && HasLayerCount(block.payload)) {
+          foundDeepLayers = true;
+          layerCount = ReadLayerCount(ByteReader(block.payload, block.offset));
+        }
+        return {};
+      });
+  return status || layerCount != 0 ? std::optional(layerCount < 0) : std::nullopt;
+}
+
+/// Parses the content of the layer and mask section. In \ref LayerMode::Skip, checks only the
+/// blocks around the layers.
 Expected<void, PsdImportError> ParseLayersAndGlobalBlocks(ByteReader* section,
                                                           const PsdImportOptions& options,
                                                           PsdDescriptorBudget* descriptorBudget,
@@ -1415,7 +1446,6 @@ Expected<void, PsdImportError> ParseLayersAndGlobalBlocks(ByteReader* section,
   if (!layerInfo) {
     return Unexpected(layerInfo.error());
   }
-  ReadMergedAlpha(*layerInfo, doc);
   if (auto status = SkipGlobalMask(section); !status) {
     return status;
   }
@@ -1449,6 +1479,7 @@ Expected<void, PsdImportError> ParseLayerAndMaskSection(ByteReader* reader,
   if (*length == 0) {
     return {};
   }
+  doc->hasMergedAlpha = ReadMergedAlpha(*section, options.limits, doc->bitDepth);
   const auto warningCount = static_cast<std::ptrdiff_t>(doc->warnings.size());
   const auto status = ParseLayersAndGlobalBlocks(&*section, options, descriptorBudget,
                                                  totalDecompressedBytes, layerMode, doc);
@@ -1503,7 +1534,8 @@ Expected<void, PsdImportError> ParseImageResourcesSection(ByteReader* reader,
 /// have one and the file has no usable flat picture.
 Expected<void, PsdImportError> ParseFlatPicture(ByteReader* reader, const PsdImportOptions& options,
                                                 size_t* totalDecompressedBytes, PsdDocument* doc) {
-  if (doc->layerError && !doc->hasRealMergedData) {
+  const bool isTransparencyUnknown = !doc->hasMergedAlpha && HasExtraMergedPlane(*doc);
+  if (doc->layerError && (!doc->hasRealMergedData || isTransparencyUnknown)) {
     return Unexpected(*doc->layerError);
   }
   auto status = ParseMergedImageData(reader, options, totalDecompressedBytes, doc);
