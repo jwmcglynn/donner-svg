@@ -397,6 +397,9 @@ public:
   std::optional<FeImageSubtreeResult> createFeImageShadowTree(Entity hostEntity,
                                                               Entity targetEntity, bool verbose);
 
+  /// How many masks, markers and patterns can contain each other.
+  static constexpr std::size_t kMaximumOffscreenReferenceDepth = 64;
+
   /**
    * Set initial context-fill and context-stroke values for sub-document rendering.
    * When a `<use>` element references an external SVG, the `<use>` element's resolved fill

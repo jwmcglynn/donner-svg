@@ -13972,6 +13972,17 @@ Path TextEngine::colrBoxOutline(FontHandle font, int glyphIndex, const Box2d& bo
                              Transform2d::SkewX(-std::atan(TextBackend::kSyntheticObliqueSlant)))
              : outline;
 }
+
+Transform2d TextEngine::colrLayerPixelFromGradient(FontHandle font, const ColrGlyphLayer& layer,
+                                                   float scale, bool allowSyntheticOblique,
+                                                   const FontVariationSettings& variations) const {
+  const Transform2d pixelFromGradient =
+      layer.glyphFromGradient * Transform2d::Scale(Vector2d(scale, -scale));
+  return allowSyntheticOblique && backend_->synthesizesOblique(font, layer.glyphIndex, variations)
+             ? pixelFromGradient *
+                   Transform2d::SkewX(-std::atan(TextBackend::kSyntheticObliqueSlant))
+             : pixelFromGradient;
+}
 #endif
 
 namespace {
