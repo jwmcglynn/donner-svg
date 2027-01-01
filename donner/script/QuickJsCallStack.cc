@@ -22,7 +22,8 @@ constexpr int kMoreBytesForCallInternal = 400;
 /// Donner between a function of the script and the next one. Moving the focus sets it, which takes
 /// the focus from another element first and sends that element an event. That way goes through
 /// `DocumentFocus`, `DomEvent`, the listeners in `DomEvents.cc` and `ScriptEngine::call()`. If a
-/// change adds a function there or makes one much larger, this value needs a new calculation.
+/// change adds a function there or makes one much larger, this value needs a new calculation. Today
+/// it has to be at least 13,790 by calculation.
 ///
 /// Functions that call no script can need more, but they end before the next ones start. They use
 /// the stack that the limit leaves free.

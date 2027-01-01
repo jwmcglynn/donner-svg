@@ -99,8 +99,18 @@ another release:
    more of the browser's stack for calls than before. Then compare the depths that
    `donner/editor/wasm/tests/script-call-stack.spec.ts` prints in each browser with the earlier ones, and
    check the values in `donner/script/QuickJsCallStack.cc`. They depend on the number of local variables
-   in the engine's compiled functions, so do the same after a change of its compiler options.
+   in the engine's compiled functions, so do the same after a change of its compiler options. To
+   calculate the value for calls into Donner, search all ways from one function of a script to the next,
+   also those that go through a function twice. A search that keeps only the best way to each function
+   can miss a longer one, so its result is only a lower bound.
 6. Update the version and the text of the license in `third_party/licenses`.
+
+## rules_nodejs
+
+`MODULE.bazel` names the version of `rules_nodejs`, but not the one of Node. Tests that run Node use the
+newest Node 22 that the module lists, which is 22.23.4 in version 6.7.7. After an update, run
+`//donner/script/tests/wasm:script_call_stack_test`. One of its checks calculates with the stack that
+Node needs for a call, so another version of Node can change its result.
 
 ## clang-format
 

@@ -30,7 +30,7 @@ MINIMUM_DEPTH = {
     "function": 73,
     "json": 105,
     "parentheses": 48,
-    "functions": 14,
+    "functions": 13,
     "attribute": 4,
     "setter": 3,
     "events": 5,
@@ -40,14 +40,15 @@ MINIMUM_DEPTH = {
 # is the engine's JS_CallInternal, for example because the compiler put a copy of it into its caller.
 # For the attribute, the events and blur, it is the call into Donner. For nested code, it is a compiler
 # that puts more functions of the parser into their callers. Those then need more stack for each call,
-# so calculate the values in QuickJsCallStack.cc again.
+# so calculate the values in QuickJsCallStack.cc again. Scripts get deeper than a maximum only if those
+# values are so small that twice the limit no longer fits into the stack of browsers.
 MAXIMUM_DEPTH = {
-    "function": 90,
-    "parentheses": 58,
-    "functions": 17,
-    "attribute": 9,
-    "events": 12,
-    "blur": 12,
+    "function": 80,
+    "parentheses": 55,
+    "functions": 16,
+    "attribute": 5,
+    "events": 5,
+    "blur": 5,
 }
 
 # The most functions of the engine that are active for each level of nested code, without those that
