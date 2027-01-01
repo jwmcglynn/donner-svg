@@ -3862,6 +3862,87 @@ TEST(GlRnrReplayTest, ReplaysSourcePaneCharacterInput) {
 
 // Regression coverage for #601: deterministic draining fixes the worker landing frame, and
 // content-only capture removes intentional selection-chrome settle from the pixel assertion.
+// Replays a drag from (500, 300) to (520, 310) through the window input and returns the document
+// source at the end. If \p focusIsLost is true, the loss of the focus ends the drag. ImGui has no
+// mouse position then, and the frames hold its value for that, as old recordings do.
+void ReplayWindowDrag(const std::filesystem::path& outputDir, bool focusIsLost,
+                      std::optional<std::string>* finalSource) {
+  std::filesystem::create_directories(outputDir);
+  repro::ReproFile file;
+  file.metadata.svgBasename = "window_drag.svg";
+  file.metadata.svgSource =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="892" height="512" viewBox="0 0 892 512">)"
+      R"(<rect id="target" x="400" y="200" width="200" height="200" fill="#00ff00"/></svg>)";
+  file.metadata.windowWidth = 1600;
+  file.metadata.windowHeight = 900;
+  file.metadata.displayScale = 1.0;
+  repro::ReproViewport viewport = DonnerDViewport(1.0);
+  viewport.devicePixelRatio = 1.0;
+  viewport.panDocX = 446.0;
+  viewport.panDocY = 256.0;
+
+  constexpr std::uint64_t kPressFrame = 10;
+  constexpr std::uint64_t kReleaseFrame = 15;
+  constexpr std::uint64_t kLastFrame = 22;
+  const Vector2d startDoc(500.0, 300.0);
+  const Vector2d endDoc(520.0, 310.0);
+  for (std::uint64_t index = 0; index <= kLastFrame; ++index) {
+    const double progress =
+        std::clamp((static_cast<double>(index) - static_cast<double>(kPressFrame)) / 4.0, 0.0, 1.0);
+    std::vector<repro::ReproEvent> events;
+    if (index == kPressFrame || index == kReleaseFrame) {
+      repro::ReproEvent& button = events.emplace_back();
+      button.kind = index == kPressFrame ? repro::ReproEvent::Kind::MouseDown
+                                         : repro::ReproEvent::Kind::MouseUp;
+    }
+    if (index == kReleaseFrame && focusIsLost) {
+      repro::ReproEvent& focus = events.emplace_back();
+      focus.kind = repro::ReproEvent::Kind::Focus;
+      focus.focusOn = false;
+    }
+    const bool buttonHeld = index >= kPressFrame && index < kReleaseFrame;
+    PushDonnerDReplayFrame(file, index, viewport, startDoc + (endDoc - startDoc) * progress,
+                           buttonHeld ? 1 : 0, std::move(events));
+    repro::ReproFrame& frame = file.frames.back();
+    frame.mouseDocX.reset();
+    frame.mouseDocY.reset();
+    if (index >= kReleaseFrame && focusIsLost) {
+      frame.mouseX = std::numeric_limits<float>::lowest();
+      frame.mouseY = std::numeric_limits<float>::lowest();
+    }
+  }
+
+  repro::GlRnrReplayOptions options;
+  options.rnrPath = outputDir / "window_drag.rnr";
+  options.outputDir = outputDir;
+  options.captureFrames = {kLastFrame};
+  options.pace = false;
+  options.workerScheduling = repro::GlRnrReplayWorkerScheduling::DrainEachFrame;
+  ASSERT_TRUE(repro::WriteReproFile(options.rnrPath, file));
+
+  repro::GlRnrReplayResult result;
+  std::string error;
+  ASSERT_GL_REPLAY_OR_SKIP(options, result, error);
+  *finalSource = result.finalDocumentSource;
+  RemoveDiagnosticOutputOnSuccess(outputDir);
+}
+
+TEST(GlRnrReplayTest, FocusLostDuringADragReplaysAsAReleaseAtTheLastPosition) {
+  const std::filesystem::path outputDir = DiagnosticOutputDir() / "focus_lost_during_drag";
+  std::optional<std::string> sourceAfterRelease;
+  ReplayWindowDrag(outputDir / "release", /*focusIsLost=*/false, &sourceAfterRelease);
+  if (testing::Test::HasFatalFailure() || testing::Test::IsSkipped()) {
+    return;
+  }
+  ASSERT_THAT(sourceAfterRelease, testing::Optional(testing::HasSubstr("transform=")))
+      << "the recording must drag the element";
+
+  std::optional<std::string> sourceAfterFocusLoss;
+  ReplayWindowDrag(outputDir / "focus_loss", /*focusIsLost=*/true, &sourceAfterFocusLoss);
+  EXPECT_EQ(sourceAfterFocusLoss, sourceAfterRelease)
+      << "the element must stay where the mouse was when the focus was lost";
+}
+
 TEST(GlRnrReplayTest, SecondDragActiveFrameMatchesMouseUpFrame) {
   constexpr std::string_view kRnrPath = "donner/editor/tests/filter_post_drag_jump.rnr";
   const std::filesystem::path archivedRnrPath = RunfilePath(kRnrPath);

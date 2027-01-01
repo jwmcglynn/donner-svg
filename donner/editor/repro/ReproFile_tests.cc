@@ -751,6 +751,8 @@ TEST(ReproFileTest, RejectsOtherUnsafeMousePositions) {
   for (const std::string_view mouse :
        {R"("mx":-3.40282e+38,"my":1)", R"("mx":1,"my":-3.40282e+38)",
         R"("mx":3.40282e+38,"my":3.40282e+38)", R"("mx":-1e10,"my":-1e10)",
+        R"("mx":-3e+38,"my":-3e+38)", R"("mx":-3.40281e+38,"my":-3.40282e+38)",
+        R"("mx":-3.402821e+38,"my":-3.402821e+38)", R"("mx":-3.40282e+38,"my":2e9)",
         R"("mx":-1e300,"my":-1e300)", R"("mx":1)", R"("my":1)"}) {
     const std::string input = MetadataLineWith("") + R"({"f":0,"t":0,"dt":16,)" +
                               std::string(mouse) + R"(,"btn":0,"mod":0})" + "\n";
