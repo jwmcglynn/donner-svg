@@ -27141,6 +27141,81 @@ TEST_F(RendererRegressionTests, FilteredElementOutsideMasksWithABoxThatLacksAPar
                            kNoRoomForAttributes});
 }
 
+/// Three masks that show everything, `#a`, `#b` and `#c`.
+/// @param attributes Attributes of `#b`.
+/// @param content More content of `#b`.
+std::string ThreeMasks(std::string_view attributes, std::string_view content) {
+  constexpr std::string_view kRegion =
+      R"svg(maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+      <rect width="64" height="64" fill="white"/>)svg";
+  std::string result = "<defs>";
+  for (const std::string_view id : {"a", "b", "c"}) {
+    result += "<mask id=\"" + std::string(id) + "\" ";
+    if (id == "b") {
+      result += std::string(attributes) + " " + std::string(kRegion) + std::string(content);
+    } else {
+      result += kRegion;
+    }
+    result += "</mask>";
+  }
+  return result + "</defs>";
+}
+
+/// Expects that an element with \p layers in its `mask` shows nothing if \p masks lacks `#b`
+/// because of a limit, and that none of the other masks is drawn in its place.
+void ExpectNothingOfMaskLayers(std::string_view layers, const std::string& masks, bool refused) {
+  const std::string style = "style=\"mask: " + std::string(layers) + "\"";
+  const std::string shape = "<rect width=\"40\" height=\"64\" fill=\"#008000\"";
+  constexpr const char* kEmptySvg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"></svg>)svg";
+  for (const auto& [label, source] : {
+           std::pair<std::string_view, std::string>{
+               "shape", WithContentAtTheEnd(kEmptySvg, shape + " " + style + "/>" + masks)},
+           {"group",
+            WithContentAtTheEnd(kEmptySvg, "<g " + style + ">" + shape + "/></g>" + masks)},
+           // The element hides the right side of another mask.
+           {"in_mask",
+            WithContentAtTheEnd(SourceWithMask(R"svg(<rect width="64" height="64" fill="white"/>
+                                     <path d="M40 0H64V64H40Z" )svg" +
+                                               style + "/>"),
+                                masks)},
+       }) {
+    SCOPED_TRACE(testing::Message() << layers << ", " << label << ", refused=" << refused);
+    components::DocumentResourceFamilyBudget::Limits limits;
+    if (refused && source.find(kLongAttribute) != std::string::npos) {
+      limits.parsedPayloadBytes = kFewPayloadBytes;
+    }
+    SVGDocument document = ParseSvgWithFiles(WithLongAttributes(source), {}, limits);
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(refused ? 0 : 40), label,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+/// An element is hidden if a limit refused one of its mask layers. The other layers must then not
+/// be drawn as a part of the document.
+TEST_F(RendererRegressionTests, ElementWithARefusedMaskLayerDrawsNoOtherLayer) {
+  // Without its attributes, the mask cannot be found.
+  const std::string masks = ThreeMasks("LONG", "");
+  for (const std::string_view layers : {"url(#a), url(#b)", "url(#a), url(#c), url(#b)",
+                                        "url(#a), url(#b), url(#c)", "url(#b), url(#a), url(#c)"}) {
+    for (const bool refused : {false, true}) {
+      ExpectNothingOfMaskLayers(layers, masks, refused);
+    }
+  }
+}
+
+/// The same if the mask has more elements than can be copied.
+TEST_F(RendererRegressionTests, ElementWithAMaskLayerOverTheCopyLimitDrawsNoOtherLayer) {
+  ExpectNothingOfMaskLayers(
+      "url(#a), url(#b)",
+      ThreeMasks(
+          "", RepeatJoined("<g/>", components::ShadowTreeResourceBudget::kMaximumGeneratedEntities,
+                           "")),
+      /*refused=*/true);
+}
+
 /// Draws \p document, and returns the number of warnings about \p limit.
 std::ptrdiff_t CountWarningsOfADraw(SVGDocument& document, std::string_view limit) {
   ParseWarningSink warnings;
