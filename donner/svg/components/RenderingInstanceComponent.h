@@ -374,8 +374,8 @@ struct RenderingInstanceComponent {
   bool lacksReference = false;
 
   /// Whether a limit refused an animation of this element, of a descendant, or of the content of a
-  /// mask, pattern or marker that they use. Counts as a loss only in masks. Elsewhere it can only
-  /// enlarge the raster of a filter.
+  /// mask, pattern or marker that they use, or a value that one of them inherits. Counts as a loss
+  /// only in masks. Elsewhere it can only enlarge the raster of a filter.
   bool lacksAnimation = false;
 
   /// Whether the element is visible. Note that elements may still influence rendering behavior when

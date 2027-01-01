@@ -536,7 +536,7 @@ public:
     return std::exchange(refusedContents_, refusedContents_ + static_cast<std::size_t>(isRefused));
   }
 
-  /// Whether a limit refused an animation of \p element, or one whose value it inherits. \p element
+  /// Whether a limit refused an animation of \p element, or a value that it inherits. \p element
   /// can be a copy of an element, which inherits from its own place.
   bool lacksElementAnimation(EntityHandle element) const {
     return element.all_of<LostInheritedValueTag>() ||
@@ -6832,7 +6832,7 @@ bool RenderingContext::instantiateComputedSubsystems(ParseWarningSink& warningSi
   constexpr std::array<PhaseFn, 9> kPhases = {
       &PopulateOffscreenPaintTrees,
       &InstantiateNestedPaintTrees,
-      [](Registry& reg, ParseWarningSink&) { MarkLostAnimations(reg); },
+      [](Registry& reg, ParseWarningSink&) { MarkLostValues(reg); },
       [](Registry& reg, ParseWarningSink& sink) {
         ShapeSystem::ensureTransformReferenceBoxProvider(reg);
         LayoutSystem().instantiateAllComputedComponents(reg, sink);

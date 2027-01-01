@@ -50,23 +50,25 @@ inline bool HasAnimationState(const Registry& registry) {
 
 /**
  * Marks an element that lacks the value of an animation in the current frame because of a limit.
- * \ref MarkLostAnimations sets it. A mask that shows such an element hides what it masks.
+ * \ref MarkLostValues sets it. A mask that shows such an element hides what it masks.
  */
 struct LostAnimationTag {};
 
 /**
- * Marks an element, or a copy of one in a shadow tree, that inherits and uses the value of a
- * property whose animation is lost on an element around it, see \ref LostAnimationTag. A copy can
- * inherit from other elements than the element that it copies.
+ * Marks an element, or a copy of one in a shadow tree, that inherits and uses a value that
+ * an element around it lost to a limit, with an animation (\ref LostAnimationTag) or with its
+ * attributes (\ref NoAttributeRoomComponent). A copy can inherit from other elements than the
+ * element that it copies.
  */
 struct LostInheritedValueTag {};
 
-/// Whether \ref HasLostAnimation can be true for an element. The work does not depend on the number
-/// of elements.
+/// Whether \ref HasLostAnimation or a \ref LostInheritedValueTag can be there for an element. The
+/// work does not depend on the number of elements.
 /// @param registry Document registry.
 inline bool HasAnyLostAnimation(const Registry& registry) {
   const auto* budget = registry.ctx().find<AnimationResourceBudget>();
   return !registry.view<const LostAnimationTag>().empty() ||
+         !registry.view<const LostInheritedValueTag>().empty() ||
          (budget != nullptr && budget->contextualWorkRefused());
 }
 
@@ -74,7 +76,8 @@ inline bool HasAnyLostAnimation(const Registry& registry) {
 /// were sampled or when a length among them was resolved.
 /// @param registry Document registry.
 /// @param entity Element with the animation, not an instance of it.
-/// @param withInherited Whether a value that the element inherits counts too.
+/// @param withInherited Whether a lost value that the element inherits counts too, also if an
+/// element around it lost it with its attributes.
 inline bool HasLostAnimation(const Registry& registry, Entity entity, bool withInherited = true) {
   if (registry.all_of<LostAnimationTag>(entity) ||
       (withInherited && registry.all_of<LostInheritedValueTag>(entity))) {
