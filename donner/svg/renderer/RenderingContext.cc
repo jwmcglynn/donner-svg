@@ -2613,12 +2613,16 @@ public:
     }
 
     Entity firstEntity = computedShadowTree->offscreenShadowRoot(maybeShadowIndex.value());
+    // INVARIANT: Do not count what the content of a pattern lost. Only the renderer knows whether
+    // the element shows its pattern, and it counts the loss when it draws the tile.
+    const bool isPaint = branchType == ShadowBranchType::OffscreenFill ||
+                         branchType == ShadowBranchType::OffscreenStroke;
 
     // INVARIANT: Reuse a subtree that was traversed before, for example by another shadow entity
     // with the same light entity. A second traversal would emplace duplicate instances, which
     // asserts. `resolveMask` finds mask recursion before this.
     if (const auto* root = registry_.try_get<RenderingInstanceComponent>(firstEntity)) {
-      lostAnimations_ += static_cast<std::size_t>(root->lacksAnimation);
+      lostAnimations_ += static_cast<std::size_t>(!isPaint && root->lacksAnimation);
       const Entity lastEntity = root->subtreeLastEntity;
       return SubtreeInfo{firstEntity, lastEntity != entt::null ? lastEntity : firstEntity, 0};
     }
@@ -2629,9 +2633,13 @@ public:
     // INVARIANT: Restore the count. This content is not a part of the box of the element that uses
     // it.
     const std::size_t savedRefusedContents = refusedContents_;
+    const std::size_t savedLostAnimations = lostAnimations_;
     Entity lastEntity = entt::null;
     traverseTree(firstEntity, &lastEntity);
     refusedContents_ = savedRefusedContents;
+    if (isPaint) {
+      lostAnimations_ = savedLostAnimations;
+    }
     onIsolatedSpine_ = savedOnIsolatedSpine;
     offscreenRoot_ = savedOffscreenRoot;
     // INVARIANT: Restore the last rendered entity. Only the element that uses this content draws
@@ -3499,7 +3507,7 @@ private:
   /// Number of instances so far that lack content because a limit refused it.
   std::size_t refusedContents_ = 0;
   /// Number of elements so far that lack an animation because of a limit. Unlike \ref
-  /// refusedContents_, this includes the content of masks, patterns and markers.
+  /// refusedContents_, this includes the content of masks and markers.
   std::size_t lostAnimations_ = 0;
   /// Root of the offscreen subtree, such as pattern or marker content, being instantiated.
   Entity offscreenRoot_ = entt::null;

@@ -981,30 +981,59 @@ bool CommitAnimationEvents(Registry& registry, std::vector<PendingAnimationEvent
   return !pending.empty();
 }
 
-}  // namespace
+/// Whether the name of \p entity itself is in the SVG namespace.
+bool HasSvgName(Registry& registry, Entity entity, const donner::components::TreeComponent& tree) {
+  const RcString& prefix = tree.tagName().namespacePrefix;
+  const auto uri = registry.ctx().get<xml::components::XMLNamespaceContext>().getNamespaceUri(
+      registry, entity, prefix);
+  return uri ? *uri == xml::components::kSvgNamespaceUri : prefix.empty();
+}
 
-bool IsAnimationInSvgNamespace(Registry& registry, Entity entity) {
-  const auto& namespaces = registry.ctx().get<xml::components::XMLNamespaceContext>();
-  for (std::size_t depth = 0; depth < 4096; ++depth) {
-    const auto* tree = registry.try_get<donner::components::TreeComponent>(entity);
-    if (!tree) {
-      return false;
+/// \ref IsAnimationInSvgNamespace that, unless \p results is null, ends at an element in it and
+/// adds the elements before that one.
+bool FindInSvgNamespace(Registry& registry, Entity entity, SvgNamespaceResults* results) {
+  std::vector<Entity> asked;
+  const auto finish = [&](bool result) {
+    for (const Entity element : asked) {
+      results->emplace(element, result);
     }
-    const auto uri = namespaces.getNamespaceUri(registry, entity, tree->tagName().namespacePrefix);
-    if ((uri && *uri != "http://www.w3.org/2000/svg") ||
-        (!uri && !tree->tagName().namespacePrefix.empty())) {
-      return false;
+    return result;
+  };
+  for (std::size_t depth = 0; depth < 4096; ++depth) {
+    if (results != nullptr) {
+      if (const auto it = results->find(entity); it != results->end()) {
+        return finish(it->second);
+      }
+      asked.push_back(entity);
+    }
+    const auto* tree = registry.try_get<donner::components::TreeComponent>(entity);
+    if (!tree || !HasSvgName(registry, entity, *tree)) {
+      return finish(false);
     }
     if (tree->parent() == entt::null) {
-      return true;
+      return finish(true);
     }
     entity = tree->parent();
   }
   return false;
 }
 
+}  // namespace
+
+bool IsAnimationInSvgNamespace(Registry& registry, Entity entity) {
+  return FindInSvgNamespace(registry, entity, /*results=*/nullptr);
+}
+
+bool CanAnimationRun(Registry& registry, Entity animation, SvgNamespaceResults& results) {
+  // SPEC: SVG Animations Level 2, conditional processing: failed tests never trigger.
+  return HasSvgNamespace(registry, animation) &&
+         AnimationConditionalProcessingPasses(registry, animation) &&
+         FindInSvgNamespace(registry, animation, &results);
+}
+
 bool CollectAnimationEntity(Registry& registry, Entity current, AnimationCollectionMode mode,
-                            std::size_t& declarations, std::vector<Entity>& result) {
+                            std::size_t& declarations, SvgNamespaceResults& namespaces,
+                            std::vector<Entity>& result) {
   if (!registry.any_of<SetAnimationComponent, AnimateValueComponent, AnimateTransformComponent,
                        AnimateMotionComponent>(current)) {
     return true;
@@ -1013,9 +1042,7 @@ bool CollectAnimationEntity(Registry& registry, Entity current, AnimationCollect
     result.resize(AnimationResourceBudget::kMaximumAnimations + 1, entt::null);
     return false;
   }
-  // SPEC: SVG Animations Level 2, conditional processing: failed tests never trigger.
-  if (HasSvgNamespace(registry, current) && IsAnimationInSvgNamespace(registry, current) &&
-      AnimationConditionalProcessingPasses(registry, current)) {
+  if (CanAnimationRun(registry, current, namespaces)) {
     result.push_back(current);
   } else if (mode == AnimationCollectionMode::DiscardExcludedState) {
     registry.remove<AnimationStateComponent>(current);
@@ -1058,8 +1085,9 @@ std::vector<Entity> CollectAnimationEntities(Registry& registry, AnimationCollec
   Entity current = root;
   std::size_t visited = 0;
   std::size_t declarations = 0;
+  SvgNamespaceResults namespaces;
   while (current != entt::null && ++visited <= 1024 * 1024) {
-    if (!CollectAnimationEntity(registry, current, mode, declarations, result)) {
+    if (!CollectAnimationEntity(registry, current, mode, declarations, namespaces, result)) {
       break;
     }
     current = NextAnimationTraversalEntity(registry, current, root);
