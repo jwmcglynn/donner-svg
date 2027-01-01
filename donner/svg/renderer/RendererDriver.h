@@ -1345,7 +1345,8 @@ private:
   /// empty between frames.
   std::vector<ActivePatternTile> activePatternTiles_;
 
-  /// Number of masks, markers and patterns whose content is being drawn, one inside the other.
+  /// Number of masks, markers and patterns whose content is being drawn, one inside the other. The
+  /// driver of a filter image starts with the number of the driver that needs the image.
   std::size_t openOffscreenReferences_ = 0;
 
   /// Filter preparation of this driver. A build without filters leaves the type undefined and the

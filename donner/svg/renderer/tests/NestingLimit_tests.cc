@@ -5,17 +5,21 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/encoding/Base64.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/tests/RendererTestBackend.h"
+#include "donner/svg/tests/ParserTestUtils.h"
 #include "donner/svg/text/tests/TextTierTestUtils.h"
 
 namespace donner::svg {
@@ -190,6 +194,35 @@ INSTANTIATE_TEST_SUITE_P(Kinds, NestingLimitTests,
                          testing::Values(Kind::Pattern, Kind::SpanPattern, Kind::Mask,
                                          Kind::MaskLayers, Kind::Marker, Kind::Mixed),
                          KindName);
+
+/// An `<image>` of a document with a chain of \p length patterns that only its filter image draws.
+/// It looks like a white square.
+std::string ImageWithFilterImage(int length) {
+  std::string document = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"32\" height=\"32\">" +
+                         Chain(Kind::Pattern, "f", length, Square("white")) +
+                         "<defs><g id=\"source\">" + Use(Kind::Pattern, "f") +
+                         "</g></defs><filter id=\"filter\" filterUnits=\"userSpaceOnUse\" x=\"0\" "
+                         "y=\"0\" width=\"32\" height=\"32\"><feImage href=\"#source\"/></filter>"
+                         "<rect width=\"32\" height=\"32\" filter=\"url(#filter)\"/></svg>";
+  return "<image width=\"32\" height=\"32\" href=\"data:image/svg+xml;base64," +
+         EncodeBase64Data(std::vector<uint8_t>(document.begin(), document.end())) + "\"/>";
+}
+
+/// The filter image of an embedded document is drawn inside the markers around the document.
+TEST(NestingLimitFilterTests, FilterImageCountsTheReferencesAroundItsDocument) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  const auto chain = [](int length) {
+    return Chain(Kind::Marker, "c", length, ImageWithFilterImage(40));
+  };
+  const std::string use = Use(Kind::Marker, "c");
+  CompareBitmapToBitmap(Draw(chain(24) + use), Draw(Square("white")), "at_limit",
+                        PixelmatchIdentityParams());
+  CompareBitmapToBitmap(Draw(chain(25) + use), Draw(""), "past_limit", PixelmatchIdentityParams());
+  CompareBitmapToBitmap(Draw(chain(23) + MaskedSquare(use)), Draw(Square("lime")),
+                        "in_mask_at_limit", PixelmatchIdentityParams());
+  CompareBitmapToBitmap(Draw(chain(24) + MaskedSquare(use)), Draw(""), "in_mask_past_limit",
+                        PixelmatchIdentityParams());
+}
 
 TEST(NestingLimitFallbackTests, PatternPastTheLimitUsesItsFallback) {
   CompareBitmapToBitmap(

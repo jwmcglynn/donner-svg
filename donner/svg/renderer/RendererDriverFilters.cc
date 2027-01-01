@@ -2197,6 +2197,7 @@ void RendererDriver::materializeSvgFeImage(SVGDocument& subDocument,
 
   RendererDriver subDriver(*offscreen, verbose_, nullptr, externalUseStyleWork_, warningSink_);
   subDriver.renderingSize_ = targetSize;
+  subDriver.openOffscreenReferences_ = openOffscreenReferences_;
   subDriver.filters_->budget = filters_->budget;
   subDriver.filters_->cacheWrites = filters_->cacheWrites;
   subDriver.filters_->observations = filters_->observations;
@@ -2496,6 +2497,7 @@ void RendererDriver::renderFeImageFragmentNode(
 
   RendererDriver subDriver(*offscreen, verbose_, nullptr, externalUseStyleWork_, warningSink_);
   subDriver.renderingSize_ = renderingSize_;
+  subDriver.openOffscreenReferences_ = openOffscreenReferences_;
   subDriver.filters_->fragmentGuard = filters_->fragmentGuard;
   subDriver.filters_->fragmentDepth = filters_->fragmentDepth + 1;
   subDriver.filters_->budget = filters_->budget;
