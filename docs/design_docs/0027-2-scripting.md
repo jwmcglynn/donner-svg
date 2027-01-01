@@ -425,7 +425,7 @@ Scripting is built into the editor, but the editor parses the document that the 
 it.
 
 Preview runs the scripts in a copy of the document that is thrown away afterwards.
-`AsyncSVGDocument::startPreview` parses the source again with `PreviewCopyParseOptions()`, and keeps the
+`AsyncSVGDocument::startPreview` parses the source again with `PreviewCopyParseOptions`, and keeps the
 copy only if it has scripts. `AsyncSVGDocument::presentedDocument` is then the copy, and only the
 canvas uses it: saving, undo, the source and the panels stay with the user's document. Starting and
 ending the copy change the document generation, so that results for the other document are

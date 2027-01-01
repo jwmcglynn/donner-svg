@@ -563,6 +563,45 @@ std::optional<std::string_view> LostPrimitiveReason(Registry& registry, Entity p
               : std::nullopt;
 }
 
+/// Whether an animation of \p primitive, of a child or of the element that it shows is lost.
+bool LacksPrimitiveAnimation(Registry& registry, Entity primitive) {
+  if (HasLostAnimation(registry, primitive)) {
+    return true;
+  }
+  const auto& tree = registry.get<donner::components::TreeComponent>(primitive);
+  for (Entity child = tree.firstChild(); child != entt::null;
+       child = registry.get<donner::components::TreeComponent>(child).nextSibling()) {
+    if (HasLostAnimation(registry, child)) {
+      return true;
+    }
+  }
+  const auto* image = registry.try_get<FEImageComponent>(primitive);
+  const auto target = image ? Reference(image->href).resolve(registry) : std::nullopt;
+  return target && HasLostAnimation(registry, target->handle.entity());
+}
+
+/// Whether an animation of a filter in \p inheritanceChain, or of a primitive in
+/// \p primitiveSource, is lost.
+bool LacksFilterAnimation(Registry& registry, const std::vector<EntityHandle>& inheritanceChain,
+                          Entity primitiveSource) {
+  if (!HasAnyLostAnimation(registry)) {
+    return false;
+  }
+  for (const EntityHandle filter : inheritanceChain) {
+    if (HasLostAnimation(registry, filter.entity())) {
+      return true;
+    }
+  }
+  const auto& tree = registry.get<donner::components::TreeComponent>(primitiveSource);
+  for (Entity child = tree.firstChild(); child != entt::null;
+       child = registry.get<donner::components::TreeComponent>(child).nextSibling()) {
+    if (LacksPrimitiveAnimation(registry, child)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void AttachAnimatedRegion(Registry& registry, Entity primitive, FilterGraph& graph,
                           std::size_t previousSize) {
   const auto* values = registry.try_get<AnimatedValuesComponent>(primitive);
@@ -1033,6 +1072,10 @@ void FilterSystem::createComputedFilter(EntityHandle handle, const FilterCompone
   StoreComputedFilter(handle, computedBudget, std::move(effectChain), std::move(filterGraph),
                       resolved.x, resolved.y, resolved.width, resolved.height, resolved.filterUnits,
                       resolved.primitiveUnits, resolved.colorInterpolationFilters);
+  if (auto* computed = handle.try_get<ComputedFilterComponent>()) {
+    computed->lacksAnimation =
+        LacksFilterAnimation(registry, inheritanceChain, primitiveSource.entity());
+  }
 }
 
 void FilterSystem::instantiateAllComputedComponents(Registry& registry,

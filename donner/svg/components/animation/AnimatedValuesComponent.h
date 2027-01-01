@@ -7,6 +7,7 @@
 #include <unordered_set>
 
 #include "donner/base/EcsRegistry.h"
+#include "donner/svg/components/animation/AnimationResourceBudget.h"
 #include "donner/svg/components/animation/AnimationTimingComponent.h"
 #include "donner/svg/components/animation/ContextualLengthRecipe.h"
 
@@ -45,6 +46,37 @@ struct AnimatedValuesComponent {
 inline bool HasAnimationState(const Registry& registry) {
   return !registry.view<const AnimationTimingComponent>().empty() ||
          !registry.view<const AnimatedValuesComponent>().empty();
+}
+
+/**
+ * Marks an element that lacks the value of an animation in the current frame because of a limit.
+ * \ref MarkLostAnimations sets it. A mask that shows such an element hides what it masks.
+ */
+struct LostAnimationTag {};
+
+/// Whether \ref HasLostAnimation can be true for an element. The work does not depend on the number
+/// of elements.
+/// @param registry Document registry.
+inline bool HasAnyLostAnimation(const Registry& registry) {
+  const auto* budget = registry.ctx().find<AnimationResourceBudget>();
+  return !registry.view<const LostAnimationTag>().empty() ||
+         (budget != nullptr && budget->contextualWorkRefused());
+}
+
+/// Whether a limit refused the value of an animation of \p entity, when the values of the frame
+/// were sampled or when a length among them was resolved.
+/// @param registry Document registry.
+/// @param entity Element with the animation, not an instance of it.
+inline bool HasLostAnimation(const Registry& registry, Entity entity) {
+  if (registry.all_of<LostAnimationTag>(entity)) {
+    return true;
+  }
+  const auto* values = registry.try_get<AnimatedValuesComponent>(entity);
+  if (values == nullptr || values->contextualLengths.empty()) {
+    return false;
+  }
+  const auto* budget = registry.ctx().find<AnimationResourceBudget>();
+  return budget != nullptr && budget->contextualWorkRefused();
 }
 
 }  // namespace donner::svg::components
