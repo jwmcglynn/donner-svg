@@ -442,7 +442,7 @@ False)`. Without `filters`, neither tiny-skia nor Geode draws them. Inside this 
 
 The GitHub-hosted Bazel lanes can share a [BuildBuddy](https://www.buildbuddy.io/) remote cache:
 the `linux` and `macos` jobs in `main.yml`, the Editor WASM build, the Geode ASan
-pull-request lane, and the scheduled nightly full-tree build and sanitizer lanes. The mixed Linux/Darwin job uses its own execution service and cache. Trusted Linux writers also use cloud remote execution for the
+pull-request lane, and the scheduled nightly full-tree build, sanitizer and coverage lanes. The mixed Linux/Darwin job uses its own execution service and cache. Trusted Linux writers also use cloud remote execution for the
 native build and test-build commands of the `linux` job in `main.yml`. Tests themselves run on
 the GitHub runner, where the display and graphics dependencies are installed. The other lanes,
 including the hosted nightly build that checks the runner's own toolchain, use cache only.

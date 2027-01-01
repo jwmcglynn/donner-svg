@@ -8,6 +8,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <iterator>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -772,6 +774,188 @@ TEST(TextDecorationPaintServer, ObjectBoundingBoxPatternAroundASpanWithAnEffectH
               Glyphs(10, 2, testCase.linePaint) + Band(30, kUnderlineTop, 20, testCase.linePaint) +
               Glyphs(30, 2, kSpanPaint),
           "effect_span_box_" + std::string(testCase.label));
+    }
+  }
+}
+
+/// Patterns with objectBoundingBox units that have the 20x10 tile of `#user` in a 40x20 text box at
+/// (10, 24), and a gradient. In the box of a part of the text, the tiles are smaller, and the
+/// second glyph of that part has another color.
+constexpr std::string_view kTextBoxPaintServers =
+    "<defs>"
+    "<pattern id='tile' width='0.5' height='0.5'>"
+    "<rect width='20' height='10' fill='#d02020'/><rect width='10' height='5' fill='#ffe040'/>"
+    "</pattern>"
+    "<pattern id='content' x='10' y='24' width='20' height='10' patternUnits='userSpaceOnUse' "
+    "patternContentUnits='objectBoundingBox'>"
+    "<rect width='0.5' height='0.5' fill='#d02020'/>"
+    "<rect width='0.25' height='0.25' fill='#ffe040'/>"
+    "</pattern>"
+    "<pattern id='view' width='0.5' height='0.5' patternContentUnits='objectBoundingBox' "
+    "viewBox='0 0 4 2'>"
+    "<rect width='4' height='2' fill='#d02020'/><rect width='2' height='1' fill='#ffe040'/>"
+    "</pattern>"
+    "<pattern id='user' x='10' y='24' width='20' height='10' patternUnits='userSpaceOnUse'>"
+    "<rect width='20' height='10' fill='#d02020'/><rect width='10' height='5' fill='#ffe040'/>"
+    "</pattern>"
+    "<linearGradient id='shade'><stop stop-color='#e02020'/>"
+    "<stop offset='1' stop-color='#2040e0'/></linearGradient>"
+    "</defs>";
+
+/// \p scene with `#user` in place of each pattern of \ref kTextBoxPaintServers that refers to the
+/// box.
+std::string WithUserSpacePatterns(std::string scene) {
+  for (const std::string_view id : {"#tile", "#content", "#view"}) {
+    for (std::size_t at = scene.find(id); at != std::string::npos; at = scene.find(id)) {
+      scene.replace(at, id.size(), "#user");
+    }
+  }
+  return scene;
+}
+
+/// \p content with \p effect in place of `@`.
+std::string WithEffect(std::string_view content, std::string_view effect) {
+  std::string scene(content);
+  return scene.replace(scene.find('@'), 1, effect);
+}
+
+TEST(TextDecorationPaintServer, SpanWithAnEffectHasThePaintServersOfTheTextBox) {
+  // SVG 2, section 11.2: objectBoundingBox units are relative to the whole text, also for a span.
+  // `@` stands for the effect of the span, which changes nothing else in the picture.
+  struct Case {
+    std::string_view label;
+    std::string_view content;
+  };
+  constexpr Case kCases[] = {
+      {"glyph_fill",
+       "<text x='10' y='40' font-size='20' fill='#101010'>XX<tspan @ fill='url(#tile)'>XX</tspan>"
+       "</text>"},
+      {"glyph_fill_that_the_span_inherits",
+       "<text x='10' y='40' font-size='20' fill='url(#tile)'>XX<tspan @>XX</tspan></text>"},
+      {"glyph_stroke",
+       "<text x='10' y='40' font-size='20' fill='#101010'>XX<tspan @ stroke='url(#tile)' "
+       "stroke-width='4'>XX</tspan></text>"},
+      {"pattern_content_units",
+       "<text x='10' y='40' font-size='20' fill='#101010'>XX<tspan @ fill='url(#content)' "
+       "stroke='url(#content)' stroke-width='4'>XX</tspan></text>"},
+      {"pattern_content_units_with_a_view_box",
+       "<text x='10' y='40' font-size='20' fill='#101010'>XX<tspan @ fill='url(#view)' "
+       "stroke='url(#view)' stroke-width='4'>XX</tspan></text>"},
+      {"glyph_fill_of_a_span_inside",
+       "<text x='10' y='40' font-size='20' fill='#101010'>XX<tspan @>X<tspan fill='url(#tile)'>X"
+       "</tspan></tspan></text>"},
+      {"glyph_stroke_of_a_span_inside",
+       "<text x='10' y='40' font-size='20' fill='#101010'>XX<tspan @>X<tspan stroke='url(#tile)' "
+       "stroke-width='4'>X</tspan></tspan></text>"},
+      {"line_of_the_span",
+       "<text x='10' y='40' font-size='20' fill='#101010'>XX<tspan @ fill='url(#tile)' "
+       "style='text-decoration:overline;text-decoration-thickness:8px'>XX</tspan></text>"},
+      {"line_of_the_span_with_a_stroke",
+       "<text x='10' y='40' font-size='20' fill='#101010'>XX<tspan @ fill='none' "
+       "stroke='url(#tile)' stroke-width='2' "
+       "style='text-decoration:overline;text-decoration-thickness:8px'>XX</tspan></text>"},
+      {"line_of_a_span_inside",
+       "<text x='10' y='40' font-size='20' fill='#101010'>XX<tspan @>X<tspan fill='url(#tile)' "
+       "style='text-decoration:overline;text-decoration-thickness:8px'>X</tspan></tspan></text>"},
+      {"line_of_the_text",
+       "<text x='10' y='40' font-size='20' fill='url(#tile)' "
+       "style='text-decoration:overline;text-decoration-thickness:8px'>XX"
+       "<tspan @ fill='url(#tile)'>XX</tspan></text>"},
+      {"line_of_the_text_with_a_fill_and_a_stroke",
+       "<text x='10' y='40' font-size='20' fill='url(#tile)' stroke='url(#content)' "
+       "stroke-width='2' style='text-decoration:overline;text-decoration-thickness:8px'>XX"
+       "<tspan @>XX</tspan></text>"},
+      {"line_of_the_text_and_of_the_span",
+       "<text x='10' y='40' font-size='20' fill='url(#tile)' "
+       "style='text-decoration:overline;text-decoration-thickness:8px'>XX<tspan @ "
+       "style='text-decoration:underline;text-decoration-thickness:8px'>XX</tspan></text>"},
+      {"line_of_a_span_in_between",
+       "<text x='10' y='40' font-size='20' fill='#101010'>XX<tspan fill='url(#tile)' "
+       "style='text-decoration:overline;text-decoration-thickness:8px'>"
+       "<tspan @ fill='url(#tile)'>XX</tspan></tspan></text>"},
+      {"line_of_a_group",
+       "<g fill='#2040d0' style='text-decoration:overline;text-decoration-thickness:8px'>"
+       "<text x='10' y='40' font-size='20' fill='url(#tile)'>XX<tspan @>XX</tspan></text></g>"},
+      {"first_line",
+       "<style>text::first-line { fill: url(#tile) }</style>"
+       "<text x='10' y='40' font-size='20' fill='#101010'>XX<tspan @>XX</tspan></text>"},
+      {"first_line_stroke",
+       "<style>text::first-line { stroke: url(#tile); stroke-width: 4px }</style>"
+       "<text x='10' y='40' font-size='20' fill='#101010'>XX<tspan @>XX</tspan></text>"},
+      {"first_letter",
+       "<style>text::first-letter { fill: url(#tile) }</style>"
+       "<text x='20' y='40' font-size='20' fill='#101010'><tspan @>X</tspan>"
+       "<tspan x='10'>X</tspan><tspan x='30'>XX</tspan></text>"},
+      {"user_space_pattern",
+       "<text x='10' y='40' font-size='20' fill='url(#user)' "
+       "style='text-decoration:overline;text-decoration-thickness:8px'>XX"
+       "<tspan @ fill='url(#user)'>XX</tspan></text>"},
+      {"gradient",
+       "<text x='10' y='40' font-size='20' fill='url(#shade)' "
+       "style='text-decoration:overline;text-decoration-thickness:8px'>XX"
+       "<tspan @ fill='url(#shade)' stroke='url(#shade)' stroke-width='2'>XX</tspan></text>"},
+      {"text_in_a_pattern",
+       "<pattern id='outer' width='100' height='100' patternUnits='userSpaceOnUse'>"
+       "<text x='10' y='40' font-size='20' fill='#101010'>XX<tspan @ fill='url(#tile)'>XX</tspan>"
+       "</text></pattern><rect width='100' height='100' fill='url(#outer)'/>"},
+  };
+  const std::string definitions =
+      std::string(kTextBoxPaintServers) + std::string(kEffectsWithoutAnEffect);
+  std::vector<std::string_view> effects = SpanEffects();
+  effects.push_back("");  // The same text is right without an effect.
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.label);
+    const std::string label = "effect_span_" + std::string(testCase.label);
+    const RendererBitmap expected = RenderDecorationScene(
+        definitions + WithUserSpacePatterns(WithEffect(testCase.content, "")));
+    ExpectVisible(expected, label);
+    for (const std::string_view effect : effects) {
+      SCOPED_TRACE(testing::Message() << "effect: " << effect);
+      editor::tests::CompareBitmapToBitmap(
+          RenderDecorationScene(definitions + WithEffect(testCase.content, effect)), expected,
+          label, editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+TEST(TextDecorationPaintServer, SpanWithAnEffectFollowsTheTextBox) {
+  // One renderer draws the document after each change of the text element. The last steps move the
+  // text and change the size of its box, and so the place and the size of the tile.
+  struct Step {
+    std::string_view attribute;
+    std::string_view value;
+  };
+  constexpr Step kSteps[] = {
+      {"fill", "url(#tile)"},  {"fill", "#20a040"},    {"fill", "url(#content)"},
+      {"fill", "url(#shade)"}, {"fill", "url(#tile)"}, {"x", "20"},
+      {"dx", "0 10"},
+  };
+  const std::string definitions =
+      std::string(kTextBoxPaintServers) + std::string(kEffectsWithoutAnEffect);
+  const auto scene = [&](std::string_view effect) {
+    return definitions +
+           "<text id='text' x='10' y='40' font-size='20' style='text-decoration:"
+           "overline;text-decoration-thickness:8px'>XX<tspan " +
+           std::string(effect) + " fill='url(#tile)'>XX</tspan></text>";
+  };
+  SVGDocument document = tests::DecorationDocument(scene("clip-path='url(#clip)'"));
+  const std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
+  for (std::size_t last = 0; last < std::size(kSteps); ++last) {
+    SCOPED_TRACE(testing::Message() << "step " << last);
+    document.querySelector("#text")->setAttribute(kSteps[last].attribute, kSteps[last].value);
+    SVGDocument expectedDocument = tests::DecorationDocument(scene(""));
+    for (std::size_t i = 0; i <= last; ++i) {
+      expectedDocument.querySelector("#text")->setAttribute(kSteps[i].attribute, kSteps[i].value);
+    }
+    const std::unique_ptr<RendererInterface> expectedRenderer = CreateActiveRendererInstance();
+    expectedRenderer->draw(expectedDocument);
+    const RendererBitmap expected = SnapshotActiveFrame(*expectedRenderer);
+    for (int frame = 0; frame < 2; ++frame) {
+      SCOPED_TRACE(testing::Message() << "frame " << frame);
+      renderer->draw(document);
+      editor::tests::CompareBitmapToBitmap(SnapshotActiveFrame(*renderer), expected,
+                                           "span_follows_the_text_box",
+                                           editor::tests::PixelmatchIdentityParams());
     }
   }
 }
