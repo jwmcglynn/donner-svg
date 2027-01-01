@@ -87,7 +87,8 @@ uint32_t decodeUtf8(std::string_view str, size_t& i) {
 constexpr float kSmallCapScale = 0.8f;
 
 Path SyntheticOblique(const Path& upright) {
-  const Transform2d obliqueFromUpright = Transform2d::SkewX(-std::atan(0.22));
+  const Transform2d obliqueFromUpright =
+      Transform2d::SkewX(-std::atan(TextBackend::kSyntheticObliqueSlant));
   const auto point = [&](const Vector2d& uprightPoint) {
     return obliqueFromUpright.transformPosition(uprightPoint);
   };
@@ -771,12 +772,20 @@ Path TextBackendSimple::glyphOutlineWithVariations(FontHandle font, int glyphInd
     return glyphOutline(font, glyphIndex, scale, allowSyntheticOblique);
   }
   Path outline = *varied;
-  const auto* cached = registry_.try_get<StbFontComponent>(font.entity());
-  if (allowSyntheticOblique && cached && NeedsSyntheticOblique(fontManager_, *cached, font) &&
-      !HasRequestedStyleAxis(fontManager_, font, variations)) {
+  if (allowSyntheticOblique && synthesizesOblique(font, glyphIndex, variations)) {
     outline = SyntheticOblique(outline);
   }
   return outline;
+}
+
+bool TextBackendSimple::synthesizesOblique(FontHandle font, int glyphIndex,
+                                           const FontVariationSettings& variations) const {
+  const auto* cached = registry_.try_get<StbFontComponent>(font.entity());
+  // INVARIANT: The axis replaces the slant only for a glyph that this backend can vary. It draws
+  // the others with their default outline.
+  return cached && NeedsSyntheticOblique(fontManager_, *cached, font) &&
+         (!HasRequestedStyleAxis(fontManager_, font, variations) ||
+          !variableGlyphOutlineComplexity(font, glyphIndex, variations));
 }
 
 std::optional<FontManager::GlyphOutlineComplexity>

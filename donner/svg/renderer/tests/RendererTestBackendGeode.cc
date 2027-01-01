@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -226,6 +227,17 @@ RendererBitmap GeodeRenderForAscii(SVGDocument& document) {
   return renderer.takeSnapshot();
 }
 
+void GeodeLimitGlyphDecodeWork(RendererInterface& renderer, std::size_t maximumWork) {
+  constexpr std::size_t kNoLimit = std::numeric_limits<std::size_t>::max();
+  static_cast<RendererGeode&>(renderer).setTextMaterializationBudgetForTesting(
+      {.uniqueOutlines = kNoLimit,
+       .commands = kNoLimit,
+       .points = kNoLimit,
+       .bytes = kNoLimit,
+       .decodeWork = maximumWork},
+      kNoLimit);
+}
+
 }  // namespace
 
 std::chrono::milliseconds TestFrameStallBoundFor(const TestFrameStallInputs& inputs) {
@@ -261,6 +273,7 @@ void RegisterGeodeBackend() {
                          .supportsFeature = &GeodeSupportsFeature,
                          .createInstance = &GeodeCreateInstance,
                          .waitForSubmittedFrame = &WaitForSubmittedTestFrame,
+                         .limitGlyphDecodeWork = &GeodeLimitGlyphDecodeWork,
                      });
 }
 

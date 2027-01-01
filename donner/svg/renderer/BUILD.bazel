@@ -355,6 +355,7 @@ donner_perf_sensitive_cc_library(
         ":renderer_interface",
         "//donner/base",
         "//donner/svg/components/text:components",
+        "//donner/svg/text:colr_glyph",
         "//donner/svg/text:grapheme_break",
         "//donner/svg/text:text_engine",
         "//donner/svg/text:text_types",

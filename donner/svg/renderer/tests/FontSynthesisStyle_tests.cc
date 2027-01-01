@@ -23,6 +23,8 @@
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/PlacedTextGeometry.h"
 #include "donner/svg/resources/FontManager.h"
+#include "donner/svg/text/ColrGlyph.h"
+#include "donner/svg/text/TextBackend.h"
 #include "donner/svg/text/TextEngine.h"
 #include "donner/svg/text/tests/TextTierTestUtils.h"
 
@@ -115,6 +117,28 @@ protected:
     ParseWarningSink warnings = ParseWarningSink::Disabled();
     engine.prepareForElement(element->entityHandle(), warnings);
     return engine.ensureComputedTextGeometryComponent(element->entityHandle());
+  }
+
+  /// Compare a color layer with the plain glyph, both in italic text with the slant axis set.
+  void expectColorLayerIsSlantedLikeThePlainGlyph() {
+    const auto text = geometry("auto");
+    ASSERT_THAT(text.runs, SizeIs(1));
+    const TextRun& run = text.runs.front();
+    ASSERT_THAT(run.glyphs, SizeIs(1));
+    const int glyph = run.glyphs.front().glyphIndex;
+    FontVariationSettings variations = run.fontVariationSettings;
+    variations.set(0x736c6e74u, -10.0);  // slnt
+    const auto& engine = document_->registry().ctx().get<TextEngine>();
+    const float scale = engine.scaleForEmToPixels(run.font, run.usedFontSizePx);
+    const Path plain = engine.glyphOutline(run.font, glyph, scale, true, variations);
+    const Path layer = engine.colrLayerOutline(run.font, ColrGlyphLayer{.glyphIndex = glyph}, scale,
+                                               true, variations);
+    ASSERT_THAT(plain.points(), Not(IsEmpty()));
+    ASSERT_THAT(layer.points(), SizeIs(plain.points().size()));
+    for (std::size_t i = 0; i < plain.points().size(); ++i) {
+      SCOPED_TRACE(i);
+      EXPECT_THAT(layer.points()[i], Vector2Near(plain.points()[i].x, plain.points()[i].y));
+    }
   }
 
   SynthesisObservation observe(std::string_view id) {
@@ -347,6 +371,81 @@ TEST_F(FontSynthesisStyleTest, VariableFaceWithoutSlantAxisKeepsSyntheticOblique
   const auto upright = observe("only-oblique");
   EXPECT_THAT(oblique.outline.points(), Not(ElementsAreArray(regular.outline.points())));
   EXPECT_THAT(upright.outline.points(), ElementsAreArray(regular.outline.points()));
+}
+
+TEST_F(FontSynthesisStyleTest, ColorLayerIsSlantedLikeAGlyphOfASlantAxis) {
+  provider_.regular =
+      ReadSynthesisFont("case-scoped/text/font-variation-settings/RobotoFlex.subset.ttf");
+  ASSERT_THAT(provider_.regular, Not(IsEmpty()));
+  expectColorLayerIsSlantedLikeThePlainGlyph();
+}
+
+TEST_F(FontSynthesisStyleTest, ColorLayerIsSlantedLikeAGlyphThatCannotVary) {
+  provider_.regular =
+      ReadSynthesisFont("case-scoped/text/font-variation-settings/RobotoFlex.subset.ttf");
+  // Without this table, the font has a slant axis that changes no glyph.
+  constexpr std::string_view kVariations = "gvar";
+  const auto table = std::search(provider_.regular.begin(), provider_.regular.end(),
+                                 kVariations.begin(), kVariations.end());
+  ASSERT_THAT(table, testing::Ne(provider_.regular.end()));
+  table[3] = 'X';
+  expectColorLayerIsSlantedLikeThePlainGlyph();
+}
+
+TEST_F(FontSynthesisStyleTest, CheckingTheClipBoxesOfAColorLayerCountsAsWork) {
+  const auto text = geometry("auto");
+  ASSERT_THAT(text.runs, SizeIs(1));
+  const TextRun& run = text.runs.front();
+  ASSERT_THAT(run.glyphs, SizeIs(1));
+  const auto& engine = document_->registry().ctx().get<TextEngine>();
+  ColrGlyphLayer layer{.glyphIndex = run.glyphs.front().glyphIndex};
+  const auto plain = engine.glyphOutlineComplexity(run.font, layer.glyphIndex, {});
+  const auto unclipped = engine.colrLayerComplexity(run.font, layer, {});
+  ASSERT_THAT(plain.has_value() && unclipped.has_value(), testing::IsTrue());
+  EXPECT_THAT(unclipped->work, testing::Eq(plain->work));
+
+  layer.clipBoxes.resize(2);
+  const auto clipped = engine.colrLayerComplexity(run.font, layer, {});
+  ASSERT_THAT(clipped.has_value(), testing::IsTrue());
+  EXPECT_THAT(clipped->work, testing::Eq(plain->work * 2u));
+  EXPECT_THAT(clipped->maximumVertices, testing::Eq(plain->maximumVertices));
+}
+
+TEST_F(FontSynthesisStyleTest, ObliqueSlantsTheClipBoxOfAColorGlyph) {
+  const auto oblique = geometry("auto");
+  ASSERT_THAT(oblique.runs, SizeIs(1));
+  const TextRun& run = oblique.runs.front();
+  ASSERT_THAT(run.glyphs, SizeIs(1));
+  const auto& engine = document_->registry().ctx().get<TextEngine>();
+  const float scale = engine.scaleForEmToPixels(run.font, run.usedFontSizePx);
+  ColrGlyphLayer layer{.glyphIndex = run.glyphs.front().glyphIndex};
+
+  // Without a box, the layer is slanted like the plain glyph.
+  const Path whole = engine.colrLayerOutline(run.font, layer, scale, /*allowSyntheticOblique=*/true,
+                                             FontVariationSettings());
+  const Box2d wholeBounds = whole.bounds();
+  const Box2d glyphBounds = engine.glyphOutline(run.font, layer.glyphIndex, scale, true).bounds();
+  EXPECT_THAT(wholeBounds.topLeft.x, testing::DoubleNear(glyphBounds.topLeft.x, 0.05));
+  EXPECT_THAT(wholeBounds.bottomRight.x, testing::DoubleNear(glyphBounds.bottomRight.x, 0.05));
+
+  // The box cuts the right leg of the "A", which is wider than 400 units between these heights.
+  layer.clipBoxes = {{Box2d(Vector2d(0, 100), Vector2d(400, 600)), {}}};
+  for (const bool allowSyntheticOblique : {true, false}) {
+    SCOPED_TRACE(allowSyntheticOblique);
+    const Path clipped = engine.colrLayerOutline(run.font, layer, scale, allowSyntheticOblique,
+                                                 FontVariationSettings());
+    ASSERT_THAT(clipped.points(), Not(IsEmpty()));
+    const double slant = allowSyntheticOblique ? TextBackend::kSyntheticObliqueSlant : 0.0;
+    double right = 0.0;
+    for (const Vector2d& point : clipped.points()) {
+      EXPECT_THAT(point.y, testing::AllOf(testing::Ge(-600.0 * scale - 1e-3),
+                                          testing::Le(-100.0 * scale + 1e-3)));
+      const double uprightX = point.x + slant * point.y;
+      EXPECT_THAT(uprightX, testing::Le(400.0 * scale + 1e-3));
+      right = std::max(right, uprightX);
+    }
+    EXPECT_THAT(right, testing::DoubleNear(400.0 * scale, 1e-3));
+  }
 }
 
 TEST_F(FontSynthesisStyleTest, PreparedGlyphPolicySurvivesLaterStyleMutation) {

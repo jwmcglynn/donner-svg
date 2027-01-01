@@ -13,7 +13,9 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "donner/base/Box.h"
@@ -23,6 +25,7 @@
 #include "donner/base/Transform.h"
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/renderer/RendererInterfaceFwd.h"
+#include "donner/svg/text/ColrGlyph.h"
 #include "donner/svg/text/TextEngine.h"
 #include "donner/svg/text/TextTypes.h"
 
@@ -194,6 +197,31 @@ std::optional<TextBackend::BitmapGlyph> AdmitBitmapGlyph(TextEngine& textEngine,
                                                          int glyphIndex, float scale,
                                                          RendererTextMaterializationBudget& budget,
                                                          bool& rejected);
+
+/**
+ * Reads the color layers of the glyphs of one text draw and charges the reads to the frame's text
+ * budget.
+ *
+ * A glyph whose paints are refused is read once. Its other occurrences cost nothing.
+ */
+class ColrGlyphReader {
+public:
+  /**
+   * Returns the color layers of a glyph, or `std::nullopt` if it is not drawn from color layers.
+   *
+   * @param fontManager Owner of the font.
+   * @param font Face that draws the glyph.
+   * @param glyphIndex Glyph within \p font.
+   * @param budget Budget that each paint and layer record is charged to.
+   * @param[out] rejected Whether the budget has ended, after which the caller stops drawing.
+   */
+  [[nodiscard]] std::optional<std::vector<ColrGlyphLayer>> read(
+      const FontManager& fontManager, FontHandle font, int glyphIndex,
+      RendererTextMaterializationBudget& budget, bool& rejected);
+
+private:
+  std::set<std::pair<Entity, int>> refused_;  ///< Font and glyph index.
+};
 
 /// The face that draws one glyph, with its outline scale and whether it has only bitmap glyphs.
 struct GlyphFaceScale {

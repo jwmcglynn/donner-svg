@@ -1690,6 +1690,8 @@ donner_cc_test(
         "//donner/svg/renderer:placed_text_geometry",
         "//donner/svg/resources:font_manager",
         "//donner/svg/source:source_view",
+        "//donner/svg/text:colr_glyph",
+        "//donner/svg/text:text_backend",
         "//donner/svg/text:text_engine",
         "//donner/svg/text:text_tier_test_utils",
         "@com_google_gtest//:gtest_main",

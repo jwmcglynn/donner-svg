@@ -684,7 +684,9 @@ void ConfigureProviderFace(const FontManager& fontManager, FontHandle handle, FT
   *syntheticBold = (catalog || generic) && request->weight >= 600 && !axes.weight && !intrinsicBold;
   if (request->style != FontStyle::Normal && !axes.style && !intrinsicItalic &&
       (catalog || generic)) {
-    FT_Matrix italicFromUpright{1 << 16, static_cast<FT_Fixed>(0.22 * (1 << 16)), 0, 1 << 16};
+    FT_Matrix italicFromUpright{
+        1 << 16, static_cast<FT_Fixed>(TextBackend::kSyntheticObliqueSlant * (1 << 16)), 0,
+        1 << 16};
     FT_Set_Transform(face, &italicFromUpright, nullptr);
     *syntheticOblique = true;
   }
@@ -1013,6 +1015,12 @@ bool TextBackendFull::appliesControlValueVariationsForTesting(FontHandle font) c
 std::size_t TextBackendFull::coordinateChangesForTesting(FontHandle font) const {
   const auto* entry = registry_.try_get<HbFontEntry>(font.entity());
   return entry ? entry->coordinateChanges : 0;
+}
+
+bool TextBackendFull::synthesizesOblique(FontHandle font, int /*glyphIndex*/,
+                                         const FontVariationSettings& /*variations*/) const {
+  const HbFontEntry* entry = getOrCreateHbFontEntry(font);
+  return entry && entry->syntheticOblique;
 }
 
 int TextBackendFull::outlineLoadFlags(FontHandle font, bool allowSyntheticOblique) const {

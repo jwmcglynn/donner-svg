@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "donner/base/PathClip.h"
 #include "donner/base/PathOps.h"
 #include "donner/base/Utils.h"
 
@@ -154,6 +155,15 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
   if (lhs.empty() || rhs.empty()) {
     return 0;
   }
+
+  const Path clipped = ClipPathToRect(lhs, rhs.bounds());
+  UTILS_RELEASE_ASSERT(PathHasFinitePoints(clipped));
+  UTILS_RELEASE_ASSERT(clipped.verbCount() <= 12u * lhs.verbCount() + 12u);
+  // The coordinates are at most 100, so this allows only for rounding.
+  constexpr double kTolerance = 1e-6;
+  const Box2d allowed = rhs.bounds().inflatedBy(kTolerance);
+  UTILS_RELEASE_ASSERT(clipped.empty() || (allowed.contains(clipped.bounds().topLeft) &&
+                                           allowed.contains(clipped.bounds().bottomRight)));
 
   const PathBooleanInput inputs[2] = {
       PathBooleanInput{

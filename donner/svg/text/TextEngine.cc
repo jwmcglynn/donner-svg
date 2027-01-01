@@ -5982,6 +5982,13 @@ Box2d OpenTypeSvgGlyphExtent(const OpenTypeSvgGlyphResolution& svg, const Box2d&
 }
 #endif
 
+/// What is known about a glyph without decoding its color layers. By default, it is a plain glyph.
+struct ColrGlyphBounds {
+  bool replacesOutline = false;      ///< Whether the glyph certainly has color layers.
+  bool paintsUnread = false;         ///< Whether it has a color record, but its paints are unknown.
+  std::optional<Box2d> layerBounds;  ///< Box around the color layers that it has or can have.
+};
+
 struct TextGeometryWork {
 #ifdef DONNER_TEXT_ENABLED
   /// Chooses SVG glyph documents under the same per-text-root caps the renderers apply.
@@ -5996,7 +6003,14 @@ struct TextGeometryWork {
   /// COLR layer outlines left to decode for every span of one text root.
   std::size_t colrLayerDecodesLeft = 4096;
   std::size_t colrWorkLeft = 1u << 20;
+  /// COLR paints left to read for every span of one text root.
+  std::size_t colrPaintsLeft = 1u << 15;
   bool colrBudgetExhausted = false;
+#ifdef DONNER_TEXT_ENABLED
+  /// Glyphs whose paints were read, also if they were refused, and glyphs that were looked up after
+  /// the budget had ended, by font and glyph index.
+  std::map<std::pair<Entity, int>, ColrGlyphBounds> colrGlyphBounds;
+#endif
 };
 
 /// An sbix strike and a scalable outline can occupy different parts of the same glyph cell.
@@ -13912,6 +13926,52 @@ Path TextEngine::glyphOutline(FontHandle font, int glyphIndex, float scale,
                                               variations);
 }
 
+#ifdef DONNER_TEXT_ENABLED
+std::optional<FontManager::GlyphOutlineComplexity> TextEngine::colrLayerComplexity(
+    FontHandle font, const ColrGlyphLayer& layer, const FontVariationSettings& variations) const {
+  auto complexity = glyphOutlineComplexity(font, layer.glyphIndex, variations);
+  if (complexity) {
+    // INVARIANT: Every box needs a look at all points, also if it cuts nothing.
+    const std::size_t halves = 2u + layer.clipBoxes.size();
+    complexity->work = complexity->work > (std::numeric_limits<std::size_t>::max() - 1u) / halves
+                           ? std::numeric_limits<std::size_t>::max()
+                           : (complexity->work * halves + 1u) / 2u;
+  }
+  return complexity;
+}
+
+Path TextEngine::colrLayerOutline(FontHandle font, const ColrGlyphLayer& layer, float scale,
+                                  bool allowSyntheticOblique,
+                                  const FontVariationSettings& variations,
+                                  const std::function<bool(std::size_t)>& admitClip) const {
+  // INVARIANT: A synthesized oblique slants the whole color glyph, so it comes after the transform
+  // of the layer and the clip boxes.
+  Path outline = PlaceColrLayerOutline(
+      glyphOutline(font, layer.glyphIndex, scale, /*allowSyntheticOblique=*/false, variations),
+      layer, scale, admitClip);
+  if (allowSyntheticOblique && !outline.empty() &&
+      backend_->synthesizesOblique(font, layer.glyphIndex, variations)) {
+    outline =
+        transformPath(outline, Transform2d::SkewX(-std::atan(TextBackend::kSyntheticObliqueSlant)));
+  }
+  return outline;
+}
+
+Path TextEngine::colrBoxOutline(FontHandle font, int glyphIndex, const Box2d& box, float scale,
+                                bool allowSyntheticOblique,
+                                const FontVariationSettings& variations) const {
+  const Path outline =
+      PathBuilder()
+          .addRect(Box2d(Vector2d(box.topLeft.x, -box.bottomRight.y) * static_cast<double>(scale),
+                         Vector2d(box.bottomRight.x, -box.topLeft.y) * static_cast<double>(scale)))
+          .build();
+  return allowSyntheticOblique && backend_->synthesizesOblique(font, glyphIndex, variations)
+             ? transformPath(outline,
+                             Transform2d::SkewX(-std::atan(TextBackend::kSyntheticObliqueSlant)))
+             : outline;
+}
+#endif
+
 namespace {
 
 bool IsFiniteShapedGlyph(const TextBackend::ShapedGlyph& glyph) {
@@ -14554,25 +14614,14 @@ void UpdateCachedCharacterGeometry(
 }
 
 #ifdef DONNER_TEXT_ENABLED
-Transform2d ColrLayerPixelFromDesign(const Transform2d& glyphFromLayer, float glyphScale) {
-  Transform2d pixelFromDesign;
-  pixelFromDesign.data[0] = glyphFromLayer.data[0];
-  pixelFromDesign.data[1] = -glyphFromLayer.data[1];
-  pixelFromDesign.data[2] = -glyphFromLayer.data[2];
-  pixelFromDesign.data[3] = glyphFromLayer.data[3];
-  pixelFromDesign.data[4] = glyphFromLayer.data[4] * glyphScale;
-  pixelFromDesign.data[5] = -glyphFromLayer.data[5] * glyphScale;
-  return pixelFromDesign;
-}
-
 bool ReserveColrLayerWork(const TextEngine& engine, const FontManager& fonts, FontHandle font,
-                          int layerGlyphIndex, const FontVariationSettings& variations,
+                          const ColrGlyphLayer& layer, const FontVariationSettings& variations,
                           TextGeometryWork& work) {
   if (work.colrLayerDecodesLeft == 0) {
     work.colrBudgetExhausted = true;
     return false;
   }
-  const auto complexity = engine.glyphOutlineComplexity(font, layerGlyphIndex, variations);
+  const auto complexity = engine.colrLayerComplexity(font, layer, variations);
   if (complexity) {
     if (complexity->work > work.colrWorkLeft) {
       work.colrBudgetExhausted = true;
@@ -14587,33 +14636,95 @@ bool ReserveColrLayerWork(const TextEngine& engine, const FontManager& fonts, Fo
   return true;
 }
 
-bool AddColrLayerExtent(TextEngine& engine, const FontManager& fonts, FontHandle font,
+void AddColrLayerExtent(TextEngine& engine, const FontManager& fonts, FontHandle font,
                         const TextRun& run, const TextGlyph& glyph, float glyphScale,
                         const ColrGlyphLayer& layer, TextGeometryWork& work,
                         components::ComputedTextGeometryComponent::CharacterGeometry& charGeom,
                         components::ComputedTextGeometryComponent& cache, bool& hasInkBounds) {
-  if (!ReserveColrLayerWork(engine, fonts, font, layer.glyphIndex, run.fontVariationSettings,
-                            work)) {
-    return false;
+  if (!ReserveColrLayerWork(engine, fonts, font, layer, run.fontVariationSettings, work)) {
+    return;
   }
-  Path raw = engine.glyphOutline(font, layer.glyphIndex, glyphScale, glyph.allowSyntheticOblique,
-                                 run.fontVariationSettings);
-  if (raw.empty()) {
-    return false;
-  }
-  if (!layer.glyphFromLayer.isIdentity()) {
-    raw = transformPath(raw, ColrLayerPixelFromDesign(layer.glyphFromLayer, glyphScale));
-  }
-  Path placed = PlaceCachedGlyphOutline(std::move(raw), run, glyph);
+  const auto admitClip = [&work](std::size_t clipWork) {
+    if (clipWork > work.colrWorkLeft) {
+      work.colrBudgetExhausted = true;
+      return false;
+    }
+    work.colrWorkLeft -= clipWork;
+    return true;
+  };
+  const Path placed = PlaceCachedGlyphOutline(
+      engine.colrLayerOutline(font, layer, glyphScale, glyph.allowSyntheticOblique,
+                              run.fontVariationSettings, admitClip),
+      run, glyph);
   if (placed.empty()) {
-    return false;
+    return;
   }
   const Box2d extent = placed.bounds();
   addBox(cache.inkBounds, hasInkBounds, extent);
   addBox(charGeom.extent, charGeom.hasExtent, extent);
-  return true;
 }
 
+/// Read the color layers of a glyph, charge the paints to the text, and remember the bounds.
+std::optional<std::vector<ColrGlyphLayer>> ReadColrLayers(const FontManager& fonts, FontHandle font,
+                                                          int glyphIndex, TextGeometryWork& work) {
+  std::size_t paintsRead = 0;
+  auto layers = QueryColrGlyphLayers(fonts, font, glyphIndex, &paintsRead);
+  work.colrPaintsLeft -= std::min(paintsRead, work.colrPaintsLeft);
+  const auto key = std::pair(font.entity(), glyphIndex);
+  if ((layers || paintsRead > 0) && !work.colrGlyphBounds.contains(key)) {
+    work.colrGlyphBounds.emplace(
+        key, layers ? ColrGlyphBounds{.replacesOutline = true,
+                                      .layerBounds =
+                                          ColrLayersBounds(*layers, QueryFontBounds(fonts, font))}
+                    : ColrGlyphBounds());
+  }
+  return layers;
+}
+
+ColrGlyphBounds FindColrGlyphBounds(const FontManager& fonts, FontHandle font, int glyphIndex,
+                                    TextGeometryWork& work) {
+  if (work.colrPaintsLeft == 0) {
+    // INVARIANT: The unread paints may be refused, which brings back the plain outline. So the
+    // extent must hold both.
+    return {.replacesOutline = false,
+            .paintsUnread = HasColrGlyphRecord(fonts, font, glyphIndex),
+            .layerBounds = QueryColrGlyphBox(fonts, font, glyphIndex)};
+  }
+  return ReadColrLayers(fonts, font, glyphIndex, work)
+             ? work.colrGlyphBounds.at(std::pair(font.entity(), glyphIndex))
+             : ColrGlyphBounds();
+}
+
+/// Add a box around a color glyph to the extent instead of its layers, and report whether it
+/// replaces the outline. See \ref ColrLayersBounds.
+bool AddColrBoxExtent(TextEngine& engine, const FontManager& fonts, FontHandle font,
+                      const TextRun& run, const TextGlyph& glyph, float glyphScale,
+                      TextGeometryWork& work,
+                      components::ComputedTextGeometryComponent::CharacterGeometry& charGeom,
+                      components::ComputedTextGeometryComponent& cache, bool& hasInkBounds) {
+  const auto key = std::pair(font.entity(), glyph.glyphIndex);
+  auto known = work.colrGlyphBounds.find(key);
+  if (known == work.colrGlyphBounds.end()) {
+    const ColrGlyphBounds found = FindColrGlyphBounds(fonts, font, glyph.glyphIndex, work);
+    known = work.colrGlyphBounds.insert_or_assign(key, found).first;
+  }
+  const ColrGlyphBounds& bounds = known->second;
+  if (!bounds.layerBounds) {
+    return bounds.replacesOutline;
+  }
+  const Box2d extent =
+      PlaceCachedGlyphOutline(
+          engine.colrBoxOutline(font, glyph.glyphIndex, *bounds.layerBounds, glyphScale,
+                                glyph.allowSyntheticOblique, run.fontVariationSettings),
+          run, glyph)
+          .bounds();
+  addBox(cache.inkBounds, hasInkBounds, extent);
+  addBox(charGeom.extent, charGeom.hasExtent, extent);
+  return bounds.replacesOutline;
+}
+
+/// Add the extent of the color layers of a glyph, and report whether it has any. They replace its
+/// outline, also if they draw nothing.
 bool CacheColrGlyphGeometry(TextEngine& engine, const FontManager& fonts, FontHandle font,
                             const TextRun& run, const TextGlyph& glyph, float scale,
                             TextGeometryWork& work,
@@ -14622,24 +14733,31 @@ bool CacheColrGlyphGeometry(TextEngine& engine, const FontManager& fonts, FontHa
   if (glyph.glyphIndex == 0) {
     return false;
   }
-  if (work.colrBudgetExhausted) {
-    return fonts.sfntTable(font, "COLR").has_value();
-  }
-  const auto colrLayers = QueryColrGlyphLayers(fonts, font, glyph.glyphIndex);
-  if (!colrLayers) {
-    return false;
-  }
   const float glyphScale = scale * glyph.fontSizeScale;
-  bool hasLayerBounds = false;
-  for (const ColrGlyphLayer& layer : *colrLayers) {
-    hasLayerBounds = AddColrLayerExtent(engine, fonts, font, run, glyph, glyphScale, layer, work,
-                                        charGeom, cache, hasInkBounds) ||
-                     hasLayerBounds;
-    if (work.colrBudgetExhausted) {
-      return true;
+  work.colrBudgetExhausted = work.colrBudgetExhausted || work.colrPaintsLeft == 0;
+  if (!work.colrBudgetExhausted) {
+    // INVARIANT: Refused paints use up no other budget, so they are read only once.
+    const auto known = work.colrGlyphBounds.find(std::pair(font.entity(), glyph.glyphIndex));
+    if (known != work.colrGlyphBounds.end() && !known->second.replacesOutline) {
+      return false;
+    }
+    const auto colrLayers = ReadColrLayers(fonts, font, glyph.glyphIndex, work);
+    if (!colrLayers) {
+      return false;
+    }
+    for (const ColrGlyphLayer& layer : *colrLayers) {
+      AddColrLayerExtent(engine, fonts, font, run, glyph, glyphScale, layer, work, charGeom, cache,
+                         hasInkBounds);
+      if (work.colrBudgetExhausted) {
+        break;
+      }
     }
   }
-  return hasLayerBounds;
+  // INVARIANT: When the budget has ended, the extent must not be too small, as far as the boxes in
+  // the font tell, because it decides what is painted again. This includes the glyph in which it
+  // ended.
+  return !work.colrBudgetExhausted || AddColrBoxExtent(engine, fonts, font, run, glyph, glyphScale,
+                                                       work, charGeom, cache, hasInkBounds);
 }
 #endif
 
@@ -14709,6 +14827,28 @@ void RecordOutlinelessGlyph(components::ComputedTextGeometryComponent& cache, En
   }
 }
 
+/// Remembers the span of a glyph that may be a color glyph, if a limit stopped the reading of its
+/// paints.
+void RecordUnreadColorGlyph(components::ComputedTextGeometryComponent& cache, Entity source,
+                            const TextGeometryWork& work, FontHandle font, int glyphIndex,
+                            bool retainOutlines) {
+#ifdef DONNER_TEXT_ENABLED
+  const auto known = work.colrGlyphBounds.find(std::pair(font.entity(), glyphIndex));
+  auto& spans = cache.spansWithUnreadColorGlyphs;
+  if (retainOutlines && known != work.colrGlyphBounds.end() && known->second.paintsUnread &&
+      (spans.empty() || spans.back() != source)) {
+    spans.push_back(source);
+  }
+#else
+  (void)cache;
+  (void)source;
+  (void)work;
+  (void)font;
+  (void)glyphIndex;
+  (void)retainOutlines;
+#endif
+}
+
 void PopulateCachedGlyph(TextEngine& engine, Registry& registry, FontManager& fontManager,
                          Entity textRootEntity, const TextRun& run,
                          const components::ComputedTextComponent::TextSpan& span,
@@ -14727,13 +14867,15 @@ void PopulateCachedGlyph(TextEngine& engine, Registry& registry, FontManager& fo
   const FontHandle font = GlyphFont(run, glyph);
   const float emScale = font ? engine.scaleForEmToPixels(font, runFontSizePx) : 0.0f;
   std::optional<Box2d> intrinsicStrokedExtent;
-  if (!run.stretchedTextPath &&
-      CacheIntrinsicGlyphGeometry(engine, registry, fontManager, font, run, glyph, emScale,
-                                  runFontSizePx * glyph.fontSizeScale, work, charGeom, cache,
-                                  hasInkBounds, intrinsicStrokedExtent)) {
-    RecordIntrinsicGlyph(cache, span.sourceEntity, runIndex, glyphIndex, intrinsicStrokedExtent,
-                         retainOutlines);
-    return;
+  if (!run.stretchedTextPath) {
+    if (CacheIntrinsicGlyphGeometry(engine, registry, fontManager, font, run, glyph, emScale,
+                                    runFontSizePx * glyph.fontSizeScale, work, charGeom, cache,
+                                    hasInkBounds, intrinsicStrokedExtent)) {
+      RecordIntrinsicGlyph(cache, span.sourceEntity, runIndex, glyphIndex, intrinsicStrokedExtent,
+                           retainOutlines);
+      return;
+    }
+    RecordUnreadColorGlyph(cache, span.sourceEntity, work, font, glyph.glyphIndex, retainOutlines);
   }
   const bool outlineAdmitted =
       !run.stretchedTextPath ||
@@ -15453,10 +15595,13 @@ std::vector<Path> TextEngine::computedClipGlyphPaths(EntityHandle handle,
 
 std::vector<TextEngine::GlyphOutline> TextEngine::computedGlyphOutlines(EntityHandle handle) const {
   const auto& cache = ensureComputedTextGeometryComponent(handle);
-  if (std::any_of(cache.intrinsicGlyphs.begin(), cache.intrinsicGlyphs.end(),
-                  [&](const auto& glyph) {
-                    return isDescendantOf(registry_, glyph.sourceEntity, handle.entity());
-                  })) {
+  const auto isInHandle = [&](Entity source) {
+    return isDescendantOf(registry_, source, handle.entity());
+  };
+  if (std::ranges::any_of(
+          cache.intrinsicGlyphs, isInHandle,
+          &components::ComputedTextGeometryComponent::IntrinsicGlyph::sourceEntity) ||
+      std::ranges::any_of(cache.spansWithUnreadColorGlyphs, isInHandle)) {
     return {};
   }
   std::vector<GlyphOutline> result;
