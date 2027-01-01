@@ -645,6 +645,8 @@ private:
                                           std::uint64_t bytes);
   void observePreparedFilterImageDocument(const std::weak_ptr<const void>& document);
 
+  /// The inputs, other than the source graphic, that the filters prepared for \p entity read.
+  components::FilterStandardInputUsage preparedFilterInputs(Entity entity) const;
   /// Number of filter layers prepared for \p entity. Zero means that it is drawn unfiltered. No
   /// value means that it has no filter, or that preparing its filter failed and it must not be
   /// drawn.
@@ -653,6 +655,12 @@ private:
   /// from the box that places the filter. \p instance is the instance of \p entity.
   bool preparedFilterLostContent(Registry& registry, Entity entity,
                                  const components::RenderingInstanceComponent& instance);
+  /// Whether a filter prepared for \p entity reads the fill or stroke of the element, and that
+  /// paint is seen and placed by a box that lacks refused content. \p instance is the instance of
+  /// \p entity.
+  bool preparedFilterReadsPaintOfIncompleteBox(
+      Registry& registry, Entity entity,
+      const components::RenderingInstanceComponent& instance) const;
   /// Work units of the filters prepared for \p entity when a mask draws it again.
   std::uint64_t preparedFilterReplayWork(Entity entity) const;
   /// Extend \p bounds by the regions that the filters prepared for \p entity can fill with its

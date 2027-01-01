@@ -48,6 +48,10 @@ void RendererDriver::addPreparedFilterRegions(Entity /*entity*/,
                                               const Transform2d& /*surfaceFromEntity*/,
                                               Box2d& /*bounds*/) const {}
 
+components::FilterStandardInputUsage RendererDriver::preparedFilterInputs(Entity /*entity*/) const {
+  return {};
+}
+
 bool RendererDriver::preparedFilterLostContent(
     Registry& /*registry*/, Entity /*entity*/,
     const components::RenderingInstanceComponent& /*instance*/) {

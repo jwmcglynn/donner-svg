@@ -20467,6 +20467,77 @@ TEST_F(RendererRegressionTests, MaskWithAContextPaintInATextPartWithoutAPathHide
   }
 }
 
+/// The same for a context paint that only a filter shows, because the element itself draws nothing
+/// with it. The filter paints beside the middle pixel.
+TEST_F(RendererRegressionTests, MaskWithAContextPaintInAFilterWithoutAPathHidesItsContent) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  constexpr std::string_view kFill = R"svg(fill="url(#box)" stroke="none")svg";
+  constexpr std::string_view kStroke = R"svg(fill="none" stroke="url(#box)")svg";
+  struct Case {
+    std::string_view label;
+    std::string_view usePaint;
+    std::string_view element;
+    bool usesBox;
+  };
+  for (const Case& c : {
+           Case{"hidden_group", kFill,
+                R"svg(<g visibility="hidden" fill="context-fill" filter="url(#fill)"/>)svg", true},
+           Case{"stroke_without_width", kStroke,
+                R"svg(<rect width="8" height="8" fill="white" stroke="context-stroke"
+                        stroke-width="0" filter="url(#stroke)"/>)svg",
+                true},
+           Case{"fill_from_stroke", kStroke,
+                R"svg(<g visibility="hidden" fill="context-stroke" filter="url(#fill)"/>)svg",
+                true},
+           Case{"second_filter", kFill,
+                R"svg(<g visibility="hidden" fill="context-fill"
+                        filter="url(#source) url(#fill)"/>)svg",
+                true},
+           // The filter of a hidden shape does not run.
+           Case{"hidden_shape", kFill,
+                R"svg(<rect width="8" height="8" visibility="hidden" fill="context-fill"
+                        filter="url(#fill)"/>)svg",
+                false},
+           Case{"filter_of_the_source", kFill,
+                R"svg(<g visibility="hidden" fill="context-fill" filter="url(#source)"/>)svg",
+                false},
+           Case{"filter_of_the_other_paint", kFill,
+                R"svg(<g visibility="hidden" fill="context-fill" filter="url(#stroke)"/>)svg",
+                false},
+           Case{"transparent", kFill,
+                R"svg(<g visibility="hidden" fill="context-fill" fill-opacity="0"
+                        filter="url(#fill)"/>)svg",
+                false},
+           Case{"user_space", R"svg(fill="url(#user)" stroke="none")svg",
+                R"svg(<g visibility="hidden" fill="context-fill" filter="url(#fill)"/>)svg", false},
+       }) {
+    for (const bool refused : {false, true}) {
+      SCOPED_TRACE(testing::Message() << c.label << ", refused=" << refused);
+      const std::string path = refused
+                                   ? PathOverTheLimit(R"svg(fill="none" stroke="none")svg")
+                                   : R"svg(<path d="M0 0H64V64H0Z" fill="none" stroke="none"/>)svg";
+      SVGDocument document = DocumentWithMask(
+          R"svg(<rect width="64" height="64" fill="white"/>
+                <linearGradient id="box"><stop stop-color="white"/><stop offset="1"/>
+                </linearGradient><linearGradient id="user" href="#box" gradientUnits="userSpaceOnUse"
+                  x2="64"/>
+                <filter id="fill" filterUnits="userSpaceOnUse" x="0" y="0" width="8" height="8"><feOffset
+                  in="FillPaint"/></filter>
+                <filter id="stroke" filterUnits="userSpaceOnUse" x="0" y="0" width="8" height="8"><feOffset
+                  in="StrokePaint"/></filter>
+                <filter id="source" filterUnits="userSpaceOnUse" x="0" y="0" width="8" height="8"><feOffset
+                  /></filter><defs><g id="shapes">)svg" +
+          path + std::string(c.element) + R"svg(</g></defs><use href="#shapes" )svg" +
+          std::string(c.usePaint) + "/>");
+      const auto& budget = LimitPreparedPaths(document, kPreparedPathBytes);
+      ExpectMiddlePixelInEachFrame(document, refused && c.usesBox
+                                                 ? std::array<uint8_t, 4>{0, 0, 0, 0}
+                                                 : std::array<uint8_t, 4>{0, 128, 0, 255});
+      EXPECT_THAT(budget.rejected(), testing::Eq(refused));
+    }
+  }
+}
+
 /// A mask that is placed by the box of its element can show what it should hide if a path of the
 /// element is refused, so the element is hidden.
 TEST_F(RendererRegressionTests, GroupWithAMaskOnItsBoxIsHiddenWithoutItsPath) {

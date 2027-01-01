@@ -6664,10 +6664,27 @@ RendererDriver::DeferredPop RendererDriver::pushElementLayers(
   return deferred;
 }
 
+bool RendererDriver::preparedFilterReadsPaintOfIncompleteBox(
+    Registry& registry, Entity entity,
+    const components::RenderingInstanceComponent& instance) const {
+  const components::FilterStandardInputUsage inputs = preparedFilterInputs(entity);
+  if (!inputs.fillPaint && !inputs.strokePaint) {
+    return false;
+  }
+  const auto& style = instance.styleHandle(registry).get<components::ComputedStyleComponent>();
+  PaintParams paint = toPaintParams(registry, instance, style);
+  applyDrawTimeContextRemaps(paint, instance);
+  return (inputs.fillPaint && IsPaintPlacedByIncompleteBox(paint.fill) &&
+          CanLeaveMark(paint.fill, paint.currentColor, paint.fillOpacity)) ||
+         (inputs.strokePaint && IsPaintPlacedByIncompleteBox(paint.stroke) &&
+          CanLeaveMark(paint.stroke, paint.currentColor, paint.strokeOpacity));
+}
+
 void RendererDriver::pushFilterLoss(DeferredPop& deferred, Registry& registry, Entity entity,
                                     const components::RenderingInstanceComponent& instance,
                                     bool filterHidesElement) {
-  if (preparedFilterLostContent(registry, entity, instance)) {
+  if (preparedFilterLostContent(registry, entity, instance) ||
+      preparedFilterReadsPaintOfIncompleteBox(registry, entity, instance)) {
     recordLostContent();
   }
   if (filterHidesElement) {

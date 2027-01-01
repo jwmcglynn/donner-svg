@@ -1476,6 +1476,23 @@ std::optional<std::size_t> RendererDriver::preparedFilterStageCount(Entity entit
   return it != filters_->graphs.end() ? std::optional(it->second.size()) : std::nullopt;
 }
 
+components::FilterStandardInputUsage RendererDriver::preparedFilterInputs(Entity entity) const {
+  components::FilterStandardInputUsage result;
+  const auto it = filters_->graphs.find(entity);
+  if (it == filters_->graphs.end()) {
+    return result;
+  }
+  for (const components::FilterGraph& graph : it->second) {
+    const components::FilterStandardInputUsage usage = components::StandardInputUsage(graph);
+    result.sourceAlpha |= usage.sourceAlpha;
+    result.fillPaint |= usage.fillPaint;
+    result.strokePaint |= usage.strokePaint;
+    result.backgroundImage |= usage.backgroundImage;
+    result.backgroundAlpha |= usage.backgroundAlpha;
+  }
+  return result;
+}
+
 bool RendererDriver::preparedFilterLostContent(
     Registry& registry, Entity entity, const components::RenderingInstanceComponent& instance) {
   return filters_->withLostContent.contains(entity) ||
