@@ -19,4 +19,14 @@ namespace donner::svg::components {
  */
 void MarkLostValues(Registry& registry);
 
+/**
+ * Give \p root and its descendants a \ref LostInheritedValueTag if they use a lost value that they
+ * inherit. \ref MarkLostValues does this for the document and all shadow trees that exist then.
+ * Call this for a shadow tree that is made later in the frame, when it has its styles.
+ *
+ * @param registry Document registry.
+ * @param root Root of the shadow tree.
+ */
+void MarkInheritedLosses(Registry& registry, Entity root);
+
 }  // namespace donner::svg::components

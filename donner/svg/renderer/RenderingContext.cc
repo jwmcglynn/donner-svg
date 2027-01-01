@@ -6975,6 +6975,12 @@ std::optional<RenderingContext::FeImageSubtreeResult> RenderingContext::createFe
   if (shadowRoot == entt::null) {
     return std::nullopt;
   }
+  for (const std::vector<Entity>& tree : trees) {
+    // INVARIANT: The tree of a pattern whose template refers back to it is empty.
+    if (!tree.empty()) {
+      MarkInheritedLosses(registry_, tree.front());
+    }
+  }
 
   RenderingContextImpl impl(registry_, verbose, disabledSink);
   impl.beginFeImageFragment();
