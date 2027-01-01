@@ -627,6 +627,52 @@ TEST(LayerTreeModelTest, EyeToggleRoundTripsWhenStylesheetDisplayOutranksLocalAt
   EXPECT_EQ(target->getAttribute("display"), "inline");
 }
 
+// `contents` hides a shape, but a group with it still shows its content. So a `display` attribute
+// with this value does not decide the eye by itself. The computed style does.
+TEST(LayerTreeModelTest, EyeStateOfDisplayContentsFollowsComputedDisplay) {
+  constexpr std::string_view kContentsSvg = R"(<svg xmlns="http://www.w3.org/2000/svg">
+  <style>
+    .contents { display: contents; }
+    .none { display: none; }
+  </style>
+  <rect id="attrShape" display="contents" width="10" height="10"/>
+  <g id="attrGroup" display="contents"/>
+  <rect id="styleShape" style="display: contents" width="10" height="10"/>
+  <g id="styleGroup" style="display: contents"/>
+  <rect id="ruleShape" class="contents" width="10" height="10"/>
+  <g id="ruleGroup" class="contents"/>
+  <rect id="attrShapeStyleInline" display="contents" style="display: inline" width="10"
+        height="10"/>
+  <g id="attrGroupRuleNone" display="contents" class="none"/>
+</svg>)";
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kContentsSvg));
+
+  LayerTreeModel model;
+  model.refresh(app);
+
+  EXPECT_THAT(EyeStates(model),
+              testing::ElementsAre("attrShape: hidden", "attrGroup: visible", "styleShape: hidden",
+                                   "styleGroup: visible", "ruleShape: hidden", "ruleGroup: visible",
+                                   "attrShapeStyleInline: visible", "attrGroupRuleNone: hidden"));
+}
+
+// The first click on the closed eye of a shape with `display="contents"` shows the shape.
+TEST(LayerTreeModelTest, ShowOpensTheEyeOfAShapeWithDisplayContents) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"(<svg xmlns="http://www.w3.org/2000/svg">
+  <rect id="target" display="contents" width="10" height="10"/>
+</svg>)"));
+  LayerTreeModel model;
+  model.refresh(app);
+  EXPECT_EQ(EyeStateOf(model, "target"), "target: hidden");
+
+  app.setElementVisible(FindElement(app, "target").value(), /*visible=*/true);
+  ASSERT_TRUE(app.flushFrame());
+  model.refresh(app);
+  EXPECT_EQ(EyeStateOf(model, "target"), "target: visible");
+}
+
 TEST(LayerTreeModelTest, LockedRowsReflectAncestorLockState) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kLockedRowsSvg));

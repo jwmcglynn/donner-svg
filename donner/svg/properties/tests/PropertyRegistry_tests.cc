@@ -7,10 +7,13 @@
 #include <array>
 #include <initializer_list>
 #include <limits>
+#include <map>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -291,6 +294,51 @@ TEST(PropertyRegistry, SupportedPropertyNamesAddTheNamesOfOtherSystems) {
                                    "stop-opacity", "transform", "width", "x", "y"});
   std::ranges::sort(expected);
   EXPECT_THAT(PropertyRegistry::supportedPropertyNames(), testing::ElementsAreArray(expected));
+}
+
+/// Names of the stored values that a property sets.
+std::set<std::string_view> ValuesSetBy(std::string_view name) {
+  PropertyRegistry registry;
+  registry.parseStyle(std::string(name) + ": initial");
+  std::set<std::string_view> result;
+  const auto addIfSet = [&result](const auto& property) {
+    if (property.isSpecified()) {
+      result.insert(property.name);
+    }
+  };
+  std::apply([&addIfSet](const auto&... property) { (addIfSet(property), ...); },
+             registry.allProperties());
+  return result;
+}
+
+/// The table must know each property whose values another property sets too.
+TEST(PropertyRegistry, LonghandsOfAShorthandSetItsValues) {
+  std::map<std::string_view, std::set<std::string_view>> values;
+  for (const std::string_view name : PropertyRegistry::supportedPropertyNames()) {
+    values[name] = ValuesSetBy(name);
+  }
+  const auto isLonghand = [](std::string_view longhand, std::string_view shorthand) {
+    return std::ranges::find(PropertyRegistry::longhandsOf(shorthand), longhand) !=
+           PropertyRegistry::longhandsOf(shorthand).end();
+  };
+  for (const auto& [shorthand, all] : values) {
+    for (const std::string_view longhand : PropertyRegistry::longhandsOf(shorthand)) {
+      EXPECT_THAT(values[longhand], testing::Not(testing::IsEmpty())) << longhand;
+      EXPECT_THAT(all, testing::IsSupersetOf(values[longhand])) << shorthand << ", " << longhand;
+    }
+    // Properties whose values this one sets too, and those that the table connects with this one.
+    std::set<std::string_view> parts;
+    std::set<std::string_view> related;
+    for (const auto& [other, some] : values) {
+      if (other != shorthand && !some.empty() && std::ranges::includes(all, some)) {
+        parts.insert(other);
+      }
+      if (isLonghand(other, shorthand) || isLonghand(shorthand, other)) {
+        related.insert(other);
+      }
+    }
+    EXPECT_THAT(related, testing::IsSupersetOf(parts)) << shorthand;
+  }
 }
 
 /// Scripts get one accessor for each name, so a name must not be in two of the lists.

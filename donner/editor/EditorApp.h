@@ -215,9 +215,9 @@ public:
   /// Set the visibility of @p element by toggling its `display` presentation
   /// attribute. Hiding captures the element's current author `display` value
   /// (if any) before overwriting it with `display="none"`. Showing restores
-  /// that captured value when it is a genuine, non-`none` author value (e.g.
-  /// `display="block"`), so a hide/show round trip does not clobber it;
-  /// otherwise (no captured value, or the element was never hidden through
+  /// that captured value when the element was not hidden with it (e.g.
+  /// `display="block"`, or `contents` on a group), so a hide/show round trip
+  /// does not clobber it; otherwise (no captured value, or the element was never hidden through
   /// this toggle this session) it writes `display="inline"` (a definitively
   /// visible value, observable through the computed-style visibility check).
   /// Routes through `applyMutation` so the Layers panel eye button and
@@ -915,7 +915,7 @@ private:
   /// immediately before `setElementVisible` hid it, so the matching Show
   /// restores that value instead of clobbering it with `display="inline"`.
   /// `std::nullopt` for the captured value means the element had no author
-  /// `display` attribute at all. The entry is kept after Show, so a Show
+  /// `display` attribute at all, or one that hid it. The entry is kept after Show, so a Show
   /// after an undone Show restores the same value. Because each entry owns an `SVGElement` handle,
   /// a frame that detaches or replaces its element prunes the entry (see
   /// \ref pruneHiddenElementDisplayCache), so a stale handle cannot retain

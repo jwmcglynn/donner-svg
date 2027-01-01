@@ -214,7 +214,7 @@ donner_cc_test(
 donner_cc_test(
     name = "script_engine_tests",
     srcs = ["tests/ScriptEngine_tests.cc"],
-    shard_count = 4,
+    shard_count = 6,
     deps = [
         ":quickjs_symbols",
         ":script_engine",
@@ -273,7 +273,7 @@ donner_cc_test(
         "tests/ScriptUrls_tests.cc",
         "tests/StyleSheetRules_tests.cc",
     ],
-    shard_count = 4,
+    shard_count = 6,
     deps = [
         ":dom_bindings",
         ":dom_bindings_test_utils",
