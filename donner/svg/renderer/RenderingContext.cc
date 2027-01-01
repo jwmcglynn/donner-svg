@@ -873,7 +873,7 @@ public:
   }
 
   /// Resolves the reference of a `fill` or `stroke` to an element of this document, or to the copy
-  /// of a gradient in a `data:` URL.
+  /// of a gradient in another document.
   std::optional<ResolvedReference> resolvePaintServerReference(const Reference& reference) {
     if (auto resolved = reference.resolve(registry_)) {
       return resolved;
@@ -974,8 +974,8 @@ public:
     return std::nullopt;
   }
 
-  /// Records a direct `url(#...)` pattern reference on a text span. A gradient in a `data:` URL is
-  /// imported here, because spans resolve their paint again while they are drawn.
+  /// Records a direct `url(#...)` pattern reference on a text span. A gradient in another document
+  /// is imported here, because spans resolve their paint again while they are drawn.
   void collectDirectSpanPattern(Entity styleEntity, Entity dataEntity, bool forStroke,
                                 ShadowBranchType branch,
                                 const PaintServer::ElementReference& elementRef,

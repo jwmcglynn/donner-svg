@@ -4286,6 +4286,38 @@ std::optional<DocumentWriteAccess> RendererDriver::acquireWriteAccessWithPrefetc
   }
 }
 
+struct RendererDriver::PreparedDocument {
+  std::optional<DocumentWriteAccess> access;
+  // INVARIANT: This member must be destroyed first, because its destructor writes to the document.
+  std::optional<components::StyleResourceBudget::ActiveRegistryScope> activeRegistry;
+};
+
+bool RendererDriver::prepareWithPrefetchedResources(SVGDocument& document,
+                                                    PreparedDocument& prepared) {
+  const bool callerHasAccess = document.handle()->currentThreadHasAccess();
+  const components::StyleResourceBudget::FrameUsage styleWork = externalUseStyleWork_->frameUsage();
+  for (bool isFirst = true;; isFirst = false) {
+    auto acquired = acquireWriteAccessWithPrefetchedResources(document, {}, warningSink_);
+    if (!acquired) {
+      return false;
+    }
+    prepared.access.emplace(std::move(*acquired));
+    prepared.activeRegistry.emplace(*externalUseStyleWork_, document.registry());
+    prepareDocument(document);
+
+    // INVARIANT: Only the preparation finds the files that paint uses. If some are missing, release
+    // the document, because the resource loader is client code, and prepare it again with them.
+    const auto* resources = document.registry().ctx().find<components::ResourceManagerContext>();
+    if (!isFirst || callerHasAccess || resources == nullptr ||
+        !resources->hasMissedPaintServers()) {
+      return true;
+    }
+    prepared.activeRegistry.reset();
+    prepared.access.reset();
+    externalUseStyleWork_->restoreFrameUsage(styleWork);
+  }
+}
+
 void RendererDriver::draw(SVGDocument& document, const RenderViewport& viewport,
                           const Transform2d& surfaceFromCanvas) {
   const DeferredWarnings deferredWarnings(*this);
@@ -4296,15 +4328,10 @@ void RendererDriver::draw(SVGDocument& document, const RenderViewport& viewport,
     RenderSnapshot snapshot;
     {
       const ScopedCaptureSurfaces captureSurfaces(renderer_);
-      std::optional<DocumentWriteAccess> access =
-          acquireWriteAccessWithPrefetchedResources(document, {}, warningSink_);
-      if (!access) {
+      PreparedDocument prepared;
+      if (!prepareWithPrefetchedResources(document, prepared)) {
         return;
       }
-      const components::StyleResourceBudget::ActiveRegistryScope activeRegistry(
-          *externalUseStyleWork_, document.registry());
-
-      prepareDocument(document);
 
       snapshot.setSourceRevision(document.handle()->revision());
       RenderSnapshotRecorder recorder(snapshot, renderer_,
@@ -4403,15 +4430,10 @@ RenderSnapshot RendererDriver::captureRenderSnapshot(SVGDocument& document) {
   const ScopedFrameResourceScope resourceScope(renderer_);
   const ScopedCaptureSurfaces captureSurfaces(renderer_);
   RenderSnapshot snapshot;
-  std::optional<DocumentWriteAccess> access =
-      acquireWriteAccessWithPrefetchedResources(document, {}, warningSink_);
-  if (!access) {
+  PreparedDocument prepared;
+  if (!prepareWithPrefetchedResources(document, prepared)) {
     return snapshot;
   }
-  const components::StyleResourceBudget::ActiveRegistryScope activeRegistry(*externalUseStyleWork_,
-                                                                            document.registry());
-
-  prepareDocument(document);
 
   snapshot.setSourceRevision(document.handle()->revision());
 

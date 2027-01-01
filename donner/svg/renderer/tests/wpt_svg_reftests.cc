@@ -89,14 +89,12 @@ private:
 /// still run, and fail once they are identical to it so that the entry is removed.
 const std::map<std::string_view, std::string_view>& KnownFailures() {
   static const std::map<std::string_view, std::string_view> kFailures = {
-      {"painting/reftests/gradient-external-reference",
-       "Not impl: paint servers and markers in other documents (#3374)"},
       {"painting/reftests/marker-data-uri-reference",
-       "Not impl: paint servers and markers in other documents (#3374)"},
+       "Not impl: patterns and markers in other documents (#3374)"},
       {"painting/reftests/marker-external-reference",
-       "Not impl: paint servers and markers in other documents (#3374)"},
+       "Not impl: patterns and markers in other documents (#3374)"},
       {"painting/reftests/pattern-external-reference",
-       "Not impl: paint servers and markers in other documents (#3374)"},
+       "Not impl: patterns and markers in other documents (#3374)"},
       {"path/bearing/absolute", "Not in SVG 2: the path bearing command"},
       {"path/bearing/relative", "Not in SVG 2: the path bearing command"},
       {"path/bearing/zero", "Not in SVG 2: the path bearing command"},

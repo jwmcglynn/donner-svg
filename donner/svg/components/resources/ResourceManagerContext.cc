@@ -19,6 +19,7 @@
 #include "donner/css/FontFace.h"
 #include "donner/svg/components/AttachedIdLookup.h"
 #include "donner/svg/components/CurrentView.h"
+#include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/SVGDocumentContext.h"
@@ -1197,6 +1198,10 @@ void ResourceManagerContext::startCacheGeneration() {
   if (auto* cache = registry_.ctx().find<SubDocumentCache>()) {
     cache->endReservationSharing();
   }
+  if (auto* state = registry_.ctx().find<RenderTreeState>(); state && paintServerFilesUsed_) {
+    state->needsFullRebuild = true;
+    state->requestFullStyleRecompute();
+  }
 }
 
 void ResourceManagerContext::setResourceLoader(std::unique_ptr<ResourceLoaderInterface>&& loader) {
@@ -1218,9 +1223,13 @@ void ResourceManagerContext::setResourceLoader(std::unique_ptr<ResourceLoaderInt
   loader_ = std::move(loader);
 }
 
+bool ResourceManagerContext::canLoadExternalSvgFiles() const {
+  return loader_ != nullptr && processingMode_ != ProcessingMode::SecureStatic &&
+         processingMode_ != ProcessingMode::SecureAnimated;
+}
+
 bool ResourceManagerContext::isExternalSVGRefused(std::string_view url) const {
-  if (loader_ == nullptr || processingMode_ == ProcessingMode::SecureStatic ||
-      processingMode_ == ProcessingMode::SecureAnimated) {
+  if (!canLoadExternalSvgFiles()) {
     return false;
   }
   if (const auto error = UrlLoader::validateExternalUriRepresentation(url)) {
@@ -1562,6 +1571,9 @@ ResourceManagerContext::collectPendingExternalFetches(
   }
   if (includeImages) {
     CollectPendingImageUrls(registry_, failedImageUrls_, recordUrl);
+    for (const auto& [url, href] : missedPaintServers_) {
+      recordUrl(url, /*isStylesheetImport=*/false);
+    }
   }
   if (!extraExternalUrls.empty()) {
     CollectPendingExtraUrls(registry_, extraExternalUrls, recordUrl);
@@ -1670,6 +1682,18 @@ void ResourceManagerContext::commitFetchedExternalResources(
     std::vector<std::pair<std::string, FetchedExternalResource>> fetched, bool attemptsReserved) {
   if (cacheGeneration_ != cacheGeneration) {
     return;
+  }
+  if (std::any_of(fetched.begin(), fetched.end(), [this](const auto& entry) {
+        return missedPaintServers_.find(entry.first) != missedPaintServers_.end();
+      })) {
+    markPaintServersLoaded();
+    if (auto* state = registry_.ctx().find<RenderTreeState>()) {
+      // INVARIANT: Keep the styles and the layout, or computing them again repeats their warnings.
+      // Everything that was drawn with the fallback is out of date.
+      state->needsInstanceRebuild = true;
+      state->hasUnrenderedChanges = true;
+      state->unrenderedNeedsFullRebuild = true;
+    }
   }
   for (std::size_t i = 0; i < fetched.size(); ++i) {
     UTILS_RELEASE_ASSERT_MSG(i < entries.size() && entries[i].url == fetched[i].first,
@@ -1800,20 +1824,8 @@ std::optional<SVGDocumentHandle> ResourceManagerContext::loadExternalSVG(
     return std::nullopt;
   }
 
-  // INVARIANT: An external SVG has the same limits for one resource and for all of them as images
-  // and fonts.
-  WriteAccessGuardedResourceLoader guardedLoader(registry_, *loader_);
-  BudgetedCachingResourceLoader cachedLoader(
-      guardedLoader, externalFetchCache_, fetchSecurityStats_, remainingResourceFetchAttempts_,
-      UrlLoader::kDefaultMaximumResourceSize, remainingResourceBytes_, &prechargedExternalBytes_);
-  const size_t prechargedCredit = PeekPrechargedCredit(&prechargedExternalBytes_, url);
-  size_t remainingBytesForUrl = remainingResourceBytes_ + prechargedCredit;
-  UrlLoader urlLoader(cachedLoader, UrlLoader::kDefaultMaximumResourceSize, &remainingBytesForUrl);
-  auto fetchResult = urlLoader.fromUri(url);
-  const size_t charged = remainingResourceBytes_ + prechargedCredit - remainingBytesForUrl;
-  FinalizePrechargedBudget(&prechargedExternalBytes_, url, remainingResourceBytes_,
-                           remainingBytesForUrl, prechargedCredit,
-                           std::get_if<UrlLoaderError>(&fetchResult));
+  size_t charged = 0;
+  const auto fetchResult = fetchSvgFile(url, charged);
   if (std::holds_alternative<UrlLoaderError>(fetchResult)) {
     ParseDiagnostic err;
     const auto loaderError = std::get<UrlLoaderError>(fetchResult);
@@ -1829,10 +1841,36 @@ std::optional<SVGDocumentHandle> ResourceManagerContext::loadExternalSVG(
   }
   const auto parse = svgParseCallback_;
   auto document =
-      ParseExternalSvg(registry_, boundedUrl, std::get<UrlLoader::Result>(fetchResult).data, *parse,
+      ParseExternalSvg(registry_, boundedUrl, std::get<std::vector<uint8_t>>(fetchResult), *parse,
                        remainingResourceBytes_, pending, warningSink);
   KeepChargeWhilePending(&prechargedExternalBytes_, url, charged, pending);
   return document;
+}
+
+std::variant<std::vector<uint8_t>, UrlLoaderError> ResourceManagerContext::fetchSvgFile(
+    std::string_view url, size_t& charged) {
+  if (const auto error = UrlLoader::validateExternalUriRepresentation(url)) {
+    fetchSecurityStats_.rejected = true;
+    return *error;
+  }
+  // INVARIANT: An external SVG has the same limits for one resource and for all of them as images
+  // and fonts.
+  WriteAccessGuardedResourceLoader guardedLoader(registry_, *loader_);
+  BudgetedCachingResourceLoader cachedLoader(
+      guardedLoader, externalFetchCache_, fetchSecurityStats_, remainingResourceFetchAttempts_,
+      UrlLoader::kDefaultMaximumResourceSize, remainingResourceBytes_, &prechargedExternalBytes_);
+  const size_t prechargedCredit = PeekPrechargedCredit(&prechargedExternalBytes_, url);
+  size_t remainingBytesForUrl = remainingResourceBytes_ + prechargedCredit;
+  UrlLoader urlLoader(cachedLoader, UrlLoader::kDefaultMaximumResourceSize, &remainingBytesForUrl);
+  auto result = urlLoader.fromUri(url);
+  charged = remainingResourceBytes_ + prechargedCredit - remainingBytesForUrl;
+  FinalizePrechargedBudget(&prechargedExternalBytes_, url, remainingResourceBytes_,
+                           remainingBytesForUrl, prechargedCredit,
+                           std::get_if<UrlLoaderError>(&result));
+  if (const auto* error = std::get_if<UrlLoaderError>(&result)) {
+    return *error;
+  }
+  return std::move(std::get<UrlLoader::Result>(result).data);
 }
 
 std::optional<SVGDocumentHandle> ResourceManagerContext::reuseAdmission(
@@ -1933,7 +1971,7 @@ void ResourceManagerContext::warnAboutPaintServerLimit(ParseWarningSink& warning
   }
   paintServerLimitReported_ = true;
   warningSink.add(ParseDiagnostic::Warning(
-      "Paint servers in data: URLs exceed a resource limit, and the rest use their fallback",
+      "Paint servers in other documents exceed a resource limit, and the rest use their fallback",
       FileOffset::Offset(0)));
 }
 
@@ -1963,15 +2001,54 @@ bool HasFailed(const SubDocumentCache* cache, const RcString& key) {
 
 bool ResourceManagerContext::isPaintServerDocumentRefused(const Reference& reference) const {
   const auto* cache = registry_.ctx().find<SubDocumentCache>();
+  const RcString url = ImageTarget(reference).url;
   return *svgParseCallback_ && cache != nullptr &&
-         cache->isRefusedByLimit(PaintServerKey(ImageTarget(reference).url));
+         (!NeedsExternalLoader(url) || canLoadExternalSvgFiles()) &&
+         cache->isRefusedByLimit(PaintServerKey(url));
+}
+
+bool ResourceManagerContext::mayUsePaintServerUrl(const RcString& url,
+                                                  ParseWarningSink& warningSink) {
+  if (!NeedsExternalLoader(url)) {
+    return true;
+  }
+  paintServerFilesUsed_ = true;
+  if (canLoadExternalSvgFiles()) {
+    return true;
+  }
+  if (blockedPaintServersReported_ != cacheGeneration_ && warningSink.isEnabled()) {
+    blockedPaintServersReported_ = cacheGeneration_;
+    const bool isSecure = processingMode_ != ProcessingMode::DynamicInteractive;
+    warningSink.add(ParseDiagnostic::Warning(
+        isSecure ? "Paint servers in other files were not loaded: external resources are disabled "
+                   "in secure processing mode"
+                 : "Paint servers in other files were not loaded: no ResourceLoader provided",
+        FileOffset::Offset(0)));
+  }
+  return false;
+}
+
+bool ResourceManagerContext::needsPaintServerRequest(const RcString& url) const {
+  if (externalFetchCache_.find(url) != externalFetchCache_.end() ||
+      UrlLoader::validateExternalUriRepresentation(url)) {
+    return false;
+  }
+  // INVARIANT: A limit that is already reached is no reason to wait. The file is then refused,
+  // which the contents of a mask must show.
+  const bool isWithinLimits = remainingResourceFetchAttempts_ > 0 && remainingResourceBytes_ > 0;
+  return isWithinLimits || hasDeferredInFlightFetch(url);
 }
 
 bool ResourceManagerContext::deferPaintServerDocument(const Reference& reference) {
-  if (!*svgParseCallback_ || svgParseCallbackIsBuiltIn_ || isParserBlockedByWriteAccess()) {
+  const RcString url = ImageTarget(reference).url;
+  const bool isFile = NeedsExternalLoader(url);
+  if (!*svgParseCallback_ || (isFile && !canLoadExternalSvgFiles()) ||
+      isParserBlockedByWriteAccess()) {
     return false;
   }
-  const RcString url = ImageTarget(reference).url;
+  if (svgParseCallbackIsBuiltIn_ && !(isFile && needsPaintServerRequest(url))) {
+    return false;
+  }
   const RcString key = PaintServerKey(url);
   if (const auto* cache = registry_.ctx().find<SubDocumentCache>();
       cache != nullptr && (cache->contains(key) || cache->isRejected(key))) {
@@ -1983,6 +2060,11 @@ bool ResourceManagerContext::deferPaintServerDocument(const Reference& reference
 
 std::vector<Reference> ResourceManagerContext::takeMissedPaintServers() {
   std::vector<Reference> result;
+  const auto* context = registry_.ctx().find<SVGDocumentContext>();
+  if (missedPaintServers_.empty() ||
+      (context != nullptr && context->currentThreadHasWriteAccess())) {
+    return result;
+  }
   for (const auto& [url, href] : missedPaintServers_) {
     result.emplace_back(href);
   }
@@ -1996,6 +2078,9 @@ std::optional<SVGDocumentHandle> ResourceManagerContext::loadPaintServerDocument
     return std::nullopt;
   }
   const ImageTarget target(reference);
+  if (!mayUsePaintServerUrl(target.url, warningSink)) {
+    return std::nullopt;
+  }
   if (auto admitted = reuseAdmission(admittedPaintServerDocuments_, target.url)) {
     return admitted;
   }
@@ -2007,15 +2092,15 @@ std::optional<SVGDocumentHandle> ResourceManagerContext::loadPaintServerDocument
   auto& cache = preparePaintServerCache();
   auto document = cache.get(key);
   const bool isNew = !document && !cache.contains(key);
-  if (isNew && isParserBlockedByWriteAccess()) {
-    cache.rememberFailure(key);
-    warningSink.add(ParseDiagnostic::Warning(
-        "A paint server in a data: URL needs the SVG parse callback, which cannot run while the "
-        "document is locked",
-        FileOffset::Offset(0)));
-    return std::nullopt;
-  }
   if (isNew) {
+    if (isParserBlockedByWriteAccess()) {
+      cache.rememberFailure(key);
+      warningSink.add(ParseDiagnostic::Warning(
+          "A paint server in another document needs the SVG parse callback, which cannot run while "
+          "the document is locked",
+          FileOffset::Offset(0)));
+      return std::nullopt;
+    }
     document = parsePaintServerDocument(target.url, key, warningSink);
   }
   recordAdmission(admittedPaintServerDocuments_, target.url, document);
@@ -2032,14 +2117,21 @@ std::optional<SVGDocumentHandle> ResourceManagerContext::loadPaintServerDocument
 
 std::optional<SVGDocumentHandle> ResourceManagerContext::parsePaintServerDocument(
     const RcString& url, const RcString& key, ParseWarningSink& warningSink) {
-  const auto content = DecodeSvgDataUrl(url, remainingResourceBytes_);
+  const bool isFile = NeedsExternalLoader(url);
+  size_t charged = 0;
+  const auto content =
+      isFile ? fetchSvgFile(url, charged) : DecodeSvgDataUrl(url, remainingResourceBytes_);
   if (const auto* error = std::get_if<UrlLoaderError>(&content)) {
     if (*error == UrlLoaderError::ResourceTooLarge) {
       registry_.ctx().get<SubDocumentCache>().rememberRefusal(key);
       warnAboutPaintServerLimit(warningSink);
+    } else if (isFile && UrlLoader::validateExternalUriRepresentation(url)) {
+      warningSink.add(ParseDiagnostic::Warning(
+          "Rejected a paint server reference with an invalid URL", FileOffset::Offset(0)));
     } else {
+      const std::string source = isFile ? "'" + std::string(url) + "'" : "a data: URL";
       warningSink.add(
-          ParseDiagnostic::Warning(RcString("Failed to load a paint server from a data: URL: " +
+          ParseDiagnostic::Warning(RcString("Failed to load a paint server from " + source + ": " +
                                             std::string(ToString(*error))),
                                    FileOffset::Offset(0)));
     }
