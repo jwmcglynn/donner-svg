@@ -5,6 +5,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <vector>
 
@@ -166,8 +167,6 @@ struct PendingReferenceChange {
   ElementType type;
   std::optional<RcString> previous;
   std::optional<RcString> picture;  ///< Reference whose picture an image element has loaded.
-  /// Whether the picture of an earlier frame was released, so a loaded one is from this frame.
-  bool isPictureReleased = false;
 };
 
 struct AuthoredHrefEntry {
@@ -293,8 +292,7 @@ void SetReference(Registry& registry, Entity entity, ElementType type,
                   const std::optional<RcString>& value) {
   if (!registry.all_of<PendingReferenceChange>(entity)) {
     const std::optional<RcString> previous = AnimationReferenceValue(registry, entity);
-    registry.emplace<PendingReferenceChange>(
-        entity, PendingReferenceChange{.type = type, .previous = previous, .picture = previous});
+    registry.emplace<PendingReferenceChange>(entity, type, previous, previous);
   }
   switch (type) {
     case ElementType::Use:
@@ -350,14 +348,14 @@ bool IsImageReferenceType(ElementType type) {
 /// @param registry Document storage with write access held.
 /// @param entity Image element.
 /// @param change The change of its reference.
-/// @param isFromThisFrame Whether the loaded picture is known to be from this frame. A secure mode
-///   uses no other one.
-void ReplacePicture(Registry& registry, Entity entity, PendingReferenceChange& change,
-                    bool isFromThisFrame) {
+/// @param mayKeep Whether the loaded picture may still be used.
+/// @return True if the loaded picture was released.
+bool ReplacePicture(Registry& registry, Entity entity, PendingReferenceChange& change,
+                    bool mayKeep) {
   const std::optional<RcString> current = AnimationReferenceValue(registry, entity);
   const bool reuseAllowed = SynchronizeImageCachePolicy(registry, entity);
-  if (change.picture == current && (reuseAllowed || isFromThisFrame || change.isPictureReleased)) {
-    return;
+  if (change.picture == current && (reuseAllowed || mayKeep)) {
+    return false;
   }
   if (reuseAllowed) {
     RetainDecodedImage(registry, entity, change.picture);
@@ -368,8 +366,8 @@ void ReplacePicture(Registry& registry, Entity entity, PendingReferenceChange& c
     ReuseDecodedImage(registry, entity, current);
   }
   change.picture = current;
-  change.isPictureReleased = true;
   LayoutSystem().invalidate(EntityHandle(registry, entity));
+  return true;
 }
 
 /// Whether the next preparation evaluates the animations again.
@@ -454,12 +452,10 @@ void FinalizeAnimationReferences(Registry& registry, AnimationPass pass) {
   for (Entity entity : registry.view<PendingReferenceChange>()) {
     auto pending = std::move(registry.get<PendingReferenceChange>(entity));
     registry.remove<PendingReferenceChange>(entity);
-    if (IsImageReferenceType(pending.type)) {
-      ReplacePicture(registry, entity, pending,
-                     /*isFromThisFrame=*/pass != AnimationPass::BeforeResources);
-    }
-    if (pending.isPictureReleased ||
-        AnimationReferenceValue(registry, entity) != pending.previous) {
+    const bool isFromThisFrame = pass != AnimationPass::BeforeResources;
+    const bool replaced = IsImageReferenceType(pending.type) &&
+                          ReplacePicture(registry, entity, pending, /*mayKeep=*/isFromThisFrame);
+    if (replaced || AnimationReferenceValue(registry, entity) != pending.previous) {
       InvalidateReference(registry, entity, pending.type);
     }
   }
@@ -468,7 +464,7 @@ void FinalizeAnimationReferences(Registry& registry, AnimationPass pass) {
 void PreparePicturesForLoad(Registry& registry) {
   for (auto [entity, change] : registry.view<PendingReferenceChange>().each()) {
     if (IsImageReferenceType(change.type)) {
-      ReplacePicture(registry, entity, change, /*isFromThisFrame=*/false);
+      std::ignore = ReplacePicture(registry, entity, change, /*mayKeep=*/false);
     }
   }
 }

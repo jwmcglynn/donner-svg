@@ -6,7 +6,6 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -26,6 +25,7 @@
 #include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/resources/StylesheetImportLoader.h"
 #include "donner/svg/components/resources/SubDocumentCache.h"
+#include "donner/svg/core/SvgViewSpec.h"
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/parser/SvgViewSpecParser.h"
 #include "donner/svg/resources/FontSourceSupport.h"
@@ -158,16 +158,6 @@ void ErasePrechargedCredit(VectorMap<std::string, size_t>* prechargedBytes, std:
   }
 }
 
-/// Keep the \p charged bytes as credit for the next load of \p url if the file waits in
-/// \p pending. Otherwise one reference to the file would be charged for each load.
-void KeepChargeWhilePending(VectorMap<std::string, size_t>* prechargedBytes, std::string_view url,
-                            size_t charged,
-                            const std::optional<ResourceManagerContext::PendingSvgFile>* pending) {
-  if (prechargedBytes != nullptr && pending != nullptr && pending->has_value()) {
-    prechargedBytes->insertOrAssign(std::string(url), charged);
-  }
-}
-
 /// Tell the cache of \p registry that a limit stopped the parse that ends next.
 void NoteLimitInParse(Registry& registry) {
   if (auto* cache = registry.ctx().find<SubDocumentCache>()) {
@@ -183,24 +173,19 @@ thread_local SvgParseCallbackScope* currentSvgParseCallback = nullptr;
 /// Is \ref currentSvgParseCallback while it exists.
 class SvgParseCallbackScope {
 public:
-  /// @param registry Registry of the document that loads the image, or null if the callback runs
-  ///   without access to that document.
-  explicit SvgParseCallbackScope(Registry* registry)
+  /// @param registry Registry of the document that loads the image.
+  explicit SvgParseCallbackScope(Registry& registry)
       : registry_(registry), previous_(std::exchange(currentSvgParseCallback, this)) {}
   ~SvgParseCallbackScope() { currentSvgParseCallback = previous_; }
 
   /// Note that a limit stops the parse.
-  void noteLimit() {
-    if (registry_ != nullptr) {
-      NoteLimitInParse(*registry_);
-    }
-  }
+  void noteLimit() { NoteLimitInParse(registry_); }
 
   SvgParseCallbackScope(const SvgParseCallbackScope&) = delete;
   SvgParseCallbackScope& operator=(const SvgParseCallbackScope&) = delete;
 
 private:
-  Registry* registry_;
+  Registry& registry_;
   SvgParseCallbackScope* previous_;
 };
 
@@ -215,7 +200,7 @@ RcString DocumentUrl(const Registry& registry) {
 void SetSubDocumentUrl(const Registry& parent, const RcString& url,
                        const std::optional<SVGDocumentHandle>& document) {
   const RcString parentUrl = DocumentUrl(parent);
-  if (!document || parentUrl.empty() || std::string_view(url).starts_with("data:")) {
+  if (!document || !*document || parentUrl.empty() || std::string_view(url).starts_with("data:")) {
     return;
   }
   const DocumentWriteAccess access = (*document)->write();
@@ -276,22 +261,10 @@ SubDocumentCache::ParseCallback GuardSvgParseCallback(
   return [&registry, url, &callback, &remainingResourceBytes](
              const std::vector<uint8_t>& svgContent,
              ParseWarningSink& warningSink) -> std::optional<SVGDocumentHandle> {
-    const auto* resources = registry.ctx().find<ResourceManagerContext>();
-    const bool isBuiltIn = resources != nullptr && resources->svgParseCallbackIsBuiltIn();
-    const auto deferral =
-        isBuiltIn
-            ? std::optional<DetachedNodeCollectionDeferral>()
-            : PrepareForUserCallback(
-                  registry, "SVG parse callback must not run while document write access is held");
-    const SvgParseCallbackScope scope(&registry);
-
-    // INVARIANT: Only a document from the built-in callback changes here. One from the host's
-    // callback has the settings that the host chose, and other documents may already use it.
+    const SvgParseCallbackScope scope(registry);
     const auto parse = [&](const std::vector<uint8_t>& content) {
       std::optional<SVGDocumentHandle> document = callback(content, warningSink);
-      if (isBuiltIn) {
-        SetSubDocumentUrl(registry, url, document);
-      }
+      SetSubDocumentUrl(registry, url, document);
       return document;
     };
 
@@ -495,77 +468,6 @@ void WarnAboutUnescapedHash(const ImageTarget& target, ParseWarningSink& warning
   }
 }
 
-/**
- * Prepare to parse an SVG file later, if its document is not available yet.
- *
- * @param registry Registry of the document that refers to the file.
- * @param target Reference to the file. Each view needs its own document, after the plain one.
- * @param content Content of the file.
- * @param remainingResourceBytes Remaining resource bytes of the document, which uncompressed
- *   content is charged to.
- * @param pending Receives the file. If null, this does nothing.
- * @param warningSink Sink to collect warnings.
- * @return False if the document is available, or known not to load, or if \p pending is null.
- */
-bool ReserveSvgFile(Registry& registry, const ImageTarget& target,
-                    const std::vector<uint8_t>& content, size_t& remainingResourceBytes,
-                    std::optional<ResourceManagerContext::PendingSvgFile>* pending,
-                    ParseWarningSink& warningSink) {
-  if (pending == nullptr) {
-    return false;
-  }
-  auto& cache = PrepareSubDocumentCache(registry);
-  ResourceManagerContext::PendingSvgFile file;
-  if (!warningSink.isEnabled()) {
-    file.warnings = ParseWarningSink::Disabled();
-  }
-  const bool isView = cache.contains(target.url);
-  if (isView) {
-    const auto document = cache.get(target.url);
-    if (!document || !HasViewOverride(*document, target)) {
-      return false;
-    }
-    file.viewId = target.viewId;
-    file.viewSpec = target.viewSpec;
-    // INVARIANT: Collect no warnings, because the plain document already reported them.
-    file.warnings = ParseWarningSink::Disabled();
-  }
-  auto reservation = cache.beginParse(isView ? target.viewKey() : target.url, warningSink);
-  if (!reservation) {
-    return false;
-  }
-
-  if (reservation->content() == nullptr) {
-    auto uncompressed = IsGzip(content) ? UncompressSvgFile(registry, content,
-                                                            remainingResourceBytes, file.warnings)
-                                        : std::optional(content);
-    if (!uncompressed) {
-      warningSink.merge(std::move(file.warnings));
-      std::ignore = cache.finishParse(std::move(*reservation), std::nullopt);
-      return false;
-    }
-    reservation->setContent(std::move(*uncompressed));
-  }
-  file.reservation = std::move(*reservation);
-  *pending = std::move(file);
-  return true;
-}
-
-/// Parse the external SVG \p content from \p url for a `<use>` element, or only prepare that, see
-/// \ref ReserveSvgFile.
-std::optional<SVGDocumentHandle> ParseExternalSvg(
-    Registry& registry, const RcString& url, const std::vector<uint8_t>& content,
-    const SubDocumentCache::ParseCallback& svgParseCallback, size_t& remainingResourceBytes,
-    std::optional<ResourceManagerContext::PendingSvgFile>* pending, ParseWarningSink& warningSink) {
-  if (ReserveSvgFile(registry, ImageTarget{Reference(url)}, content, remainingResourceBytes,
-                     pending, warningSink)) {
-    return std::nullopt;
-  }
-  return PrepareSubDocumentCache(registry).getOrParse(
-      url, content, GuardSvgParseCallback(registry, url, svgParseCallback, remainingResourceBytes),
-      warningSink);
-}
-
 /// Note that the image element \p entity has no image, and if a limit is the reason.
 void AttachNoImage(Registry& registry, Entity entity, bool isRefused) {
   registry.emplace<LoadedImageComponent>(entity).refusedByLimit = isRefused;
@@ -575,14 +477,9 @@ void LoadSvgImage(Registry& registry, Entity entity, const ImageTarget& target,
                   SvgImageContent& svgContent,
                   const SubDocumentCache::ParseCallback& svgParseCallback,
                   size_t& remainingResourceBytes, ImageFailures failures,
-                  ParseWarningSink& warningSink,
-                  std::optional<ResourceManagerContext::PendingSvgFile>* pending) {
-  if (ReserveSvgFile(registry, target, svgContent.data, remainingResourceBytes, pending,
-                     warningSink)) {
-    return;
-  }
+                  ParseWarningSink& warningSink) {
   if (!svgParseCallback) {
-    warningSink.add(ParseDiagnostic::Error("SVG image references require an SVG parse callback",
+    warningSink.add(ParseDiagnostic::Error("SVG images cannot be loaded into this document",
                                            FileOffset::Offset(0)));
     failures.remember(target.url, /*isRefused=*/false);
     AttachNoImage(registry, entity, /*isRefused=*/false);
@@ -866,8 +763,7 @@ void LoadImageEntity(Registry& registry, Entity entity, ResourceLoaderInterface&
                      ResourceManagerContext::FetchSecurityStats& securityStats,
                      ParseWarningSink& warningSink, bool loadSvgSubDocuments = true,
                      VectorMap<std::string, size_t>* prechargedBytes = nullptr,
-                     const ExternalFetchCache* fetchedOnlyCache = nullptr,
-                     std::optional<ResourceManagerContext::PendingSvgFile>* pending = nullptr) {
+                     const ExternalFetchCache* fetchedOnlyCache = nullptr) {
   if (IsImageAlreadyLoaded(registry, entity)) {
     return;
   }
@@ -912,12 +808,10 @@ void LoadImageEntity(Registry& registry, Entity entity, ResourceLoaderInterface&
     if (!loadSvgSubDocuments) {
       return;
     }
-    const size_t charged = remainingResourceBytes + prechargedCredit - remainingBytesCandidate;
     FinalizePrechargedBudget(prechargedBytes, target.url, remainingResourceBytes,
                              remainingBytesCandidate, prechargedCredit, nullptr);
     LoadSvgImage(registry, entity, target, *svgContent, svgParseCallback, remainingResourceBytes,
-                 failures, warningSink, pending);
-    KeepChargeWhilePending(prechargedBytes, target.url, charged, pending);
+                 failures, warningSink);
     return;
   }
   if (auto* lottieContent = std::get_if<LottieImageContent>(&imageResult)) {
@@ -942,8 +836,7 @@ void LoadImages(Registry& registry, ResourceLoaderInterface& loader,
                 bool allowExternalResources, ParseWarningSink& warningSink,
                 bool loadSvgSubDocuments = true,
                 VectorMap<std::string, size_t>* prechargedBytes = nullptr,
-                const ExternalFetchCache* fetchedOnlyCache = nullptr,
-                std::optional<ResourceManagerContext::PendingSvgFile>* pending = nullptr) {
+                const ExternalFetchCache* fetchedOnlyCache = nullptr) {
   for (auto view = registry.view<ImageComponent>(); auto entity : view) {
     // INVARIANT: Skip blocked references before the loader and the caches, or a document in secure
     // mode shows external files.
@@ -952,10 +845,7 @@ void LoadImages(Registry& registry, ResourceLoaderInterface& loader,
     }
     LoadImageEntity(registry, entity, loader, svgParseCallback, lottieParseCallback,
                     remainingResourceBytes, failures, securityStats, warningSink,
-                    loadSvgSubDocuments, prechargedBytes, fetchedOnlyCache, pending);
-    if (pending != nullptr && pending->has_value()) {
-      return;
-    }
+                    loadSvgSubDocuments, prechargedBytes, fetchedOnlyCache);
   }
 }
 
@@ -1161,10 +1051,6 @@ void MapImportWarnings(ParseWarningSink& warnings, Registry& registry, Entity en
 
 }  // namespace
 
-bool ResourceManagerContext::IsInSvgParseCallback() {
-  return currentSvgParseCallback != nullptr;
-}
-
 void ResourceManagerContext::NoteLimitInSvgParseCallback() {
   if (currentSvgParseCallback != nullptr) {
     currentSvgParseCallback->noteLimit();
@@ -1192,15 +1078,8 @@ uint64_t ResourceManagerContext::NextCacheGeneration() {
   return next.fetch_add(1, std::memory_order_relaxed);
 }
 
-void ResourceManagerContext::startCacheGeneration() {
-  cacheGeneration_ = NextCacheGeneration();
-  if (auto* cache = registry_.ctx().find<SubDocumentCache>()) {
-    cache->endReservationSharing();
-  }
-}
-
 void ResourceManagerContext::setResourceLoader(std::unique_ptr<ResourceLoaderInterface>&& loader) {
-  startCacheGeneration();
+  cacheGeneration_ = NextCacheGeneration();
   inFlightReservedFetchAttempts_ = 0;
   layeredFontOrderRevision_.reset();
   failedImageUrls_.clear();
@@ -1233,12 +1112,12 @@ bool ResourceManagerContext::isExternalSVGRefused(std::string_view url) const {
 
 void ResourceManagerContext::loadResources(ParseWarningSink& warningSink,
                                            const FontSourceCheck& checkFont) {
-  const auto parse = svgParseCallback_;
   NullResourceLoader nullLoader;
   if (processingMode_ == ProcessingMode::SecureStatic ||
       processingMode_ == ProcessingMode::SecureAnimated) {
-    LoadImages(registry_, nullLoader, *parse, lottieParseCallback_, remainingResourceBytes_,
-               {failedImageUrls_, refusedImageUrls_}, fetchSecurityStats_, false, warningSink);
+    LoadImages(registry_, nullLoader, svgParseCallback_, lottieParseCallback_,
+               remainingResourceBytes_, {failedImageUrls_, refusedImageUrls_}, fetchSecurityStats_,
+               false, warningSink);
     return;
   }
 
@@ -1259,8 +1138,9 @@ void ResourceManagerContext::loadResources(ParseWarningSink& warningSink,
 
   const bool deferUncachedExternal =
       remainingResourceFetchAttempts_ == 0 && inFlightReservedFetchAttempts_ > 0;
-  LoadImages(registry_, cachedLoader, *parse, lottieParseCallback_, remainingResourceBytes_,
-             {failedImageUrls_, refusedImageUrls_}, fetchSecurityStats_, true, warningSink,
+  LoadImages(registry_, cachedLoader, svgParseCallback_, lottieParseCallback_,
+             remainingResourceBytes_, {failedImageUrls_, refusedImageUrls_}, fetchSecurityStats_,
+             true, warningSink,
              /*loadSvgSubDocuments=*/true, &prechargedExternalBytes_,
              deferUncachedExternal ? &externalFetchCache_ : nullptr);
   loadPendingFontFaces(cachedLoader, deferUncachedExternal, checkFont, warningSink);
@@ -1688,76 +1568,8 @@ void ResourceManagerContext::commitFetchedExternalResources(
   }
 }
 
-std::optional<ResourceManagerContext::PendingSvgFile> ResourceManagerContext::collectPendingSvgFile(
-    std::span<const std::string_view> externalUseUrls, ParseWarningSink& warningSink) {
-  if (!*svgParseCallback_ || svgParseCallbackIsBuiltIn_) {
-    return std::nullopt;
-  }
-
-  std::optional<PendingSvgFile> pending;
-  // INVARIANT: Load the documents of `<use>` elements before images, as a draw does. Otherwise a
-  // limit would refuse other files here.
-  auto& cache = PrepareSubDocumentCache(registry_);
-  for (std::size_t i = 0; i < externalUseUrls.size() && !pending; ++i) {
-    const std::string_view url = externalUseUrls[i];
-    if (externalFetchCache_.find(url) != externalFetchCache_.end() &&
-        !cache.contains(RcString(url))) {
-      std::ignore = loadExternalSVG(url, &pending, warningSink);
-      if (pending) {
-        pending->externalUseUrl = url;
-      }
-    }
-  }
-
-  if (!pending) {
-    const bool allowExternalResources = processingMode_ != ProcessingMode::SecureStatic &&
-                                        processingMode_ != ProcessingMode::SecureAnimated;
-    NullResourceLoader nullLoader;
-    BudgetedCachingResourceLoader cachedLoader(
-        nullLoader, externalFetchCache_, fetchSecurityStats_, remainingResourceFetchAttempts_,
-        UrlLoader::kDefaultMaximumResourceSize, remainingResourceBytes_, &prechargedExternalBytes_);
-    LoadImages(registry_, cachedLoader, *svgParseCallback_, lottieParseCallback_,
-               remainingResourceBytes_, {failedImageUrls_, refusedImageUrls_}, fetchSecurityStats_,
-               allowExternalResources, warningSink, /*loadSvgSubDocuments=*/true,
-               &prechargedExternalBytes_, &externalFetchCache_, &pending);
-  }
-
-  if (pending) {
-    pending->parse = svgParseCallback_;
-    pending->cacheGeneration = cacheGeneration_;
-  }
-  return pending;
-}
-
-void ResourceManagerContext::parseSvgFile(PendingSvgFile& file) {
-  const SvgParseCallbackScope scope(/*registry=*/nullptr);
-  file.document = (*file.parse)(*file.reservation.content(), file.warnings);
-}
-
-void ResourceManagerContext::commitSvgFile(PendingSvgFile file, ParseWarningSink& warningSink) {
-  if (file.cacheGeneration != cacheGeneration_) {
-    return;
-  }
-  warningSink.merge(std::move(file.warnings));
-  const auto document = PrepareSubDocumentCache(registry_).finishParse(std::move(file.reservation),
-                                                                       std::move(file.document));
-  if (!file.externalUseUrl.empty()) {
-    // INVARIANT: The file is not loaded for a `<use>` element again. If the charge stayed, an image
-    // of a view in the same file would cost nothing.
-    prechargedExternalBytes_.erase(file.externalUseUrl);
-  }
-  if (document && (file.viewSpec.has_value() || !file.viewId.empty())) {
-    SetView(*document, file.viewId, file.viewSpec);
-  }
-}
-
 std::optional<SVGDocumentHandle> ResourceManagerContext::loadExternalSVG(
     std::string_view url, ParseWarningSink& warningSink) {
-  return loadExternalSVG(url, nullptr, warningSink);
-}
-
-std::optional<SVGDocumentHandle> ResourceManagerContext::loadExternalSVG(
-    std::string_view url, std::optional<PendingSvgFile>* pending, ParseWarningSink& warningSink) {
   if (UrlLoader::validateExternalUriRepresentation(url)) {
     fetchSecurityStats_.rejected = true;
     warningSink.add([] {
@@ -1781,9 +1593,9 @@ std::optional<SVGDocumentHandle> ResourceManagerContext::loadExternalSVG(
     return std::nullopt;
   }
 
-  if (!*svgParseCallback_) {
+  if (!svgParseCallback_) {
     ParseDiagnostic err;
-    err.reason = "External SVG references require an SVG parse callback";
+    err.reason = "External SVG files cannot be loaded into this document";
     warningSink.add(std::move(err));
     return std::nullopt;
   }
@@ -1810,7 +1622,6 @@ std::optional<SVGDocumentHandle> ResourceManagerContext::loadExternalSVG(
   size_t remainingBytesForUrl = remainingResourceBytes_ + prechargedCredit;
   UrlLoader urlLoader(cachedLoader, UrlLoader::kDefaultMaximumResourceSize, &remainingBytesForUrl);
   auto fetchResult = urlLoader.fromUri(url);
-  const size_t charged = remainingResourceBytes_ + prechargedCredit - remainingBytesForUrl;
   FinalizePrechargedBudget(&prechargedExternalBytes_, url, remainingResourceBytes_,
                            remainingBytesForUrl, prechargedCredit,
                            std::get_if<UrlLoaderError>(&fetchResult));
@@ -1827,12 +1638,10 @@ std::optional<SVGDocumentHandle> ResourceManagerContext::loadExternalSVG(
     }
     return std::nullopt;
   }
-  const auto parse = svgParseCallback_;
-  auto document =
-      ParseExternalSvg(registry_, boundedUrl, std::get<UrlLoader::Result>(fetchResult).data, *parse,
-                       remainingResourceBytes_, pending, warningSink);
-  KeepChargeWhilePending(&prechargedExternalBytes_, url, charged, pending);
-  return document;
+  return cache.getOrParse(
+      boundedUrl, std::get<UrlLoader::Result>(fetchResult).data,
+      GuardSvgParseCallback(registry_, boundedUrl, svgParseCallback_, remainingResourceBytes_),
+      warningSink);
 }
 
 std::optional<SVGDocumentHandle> ResourceManagerContext::reuseAdmission(
@@ -1888,35 +1697,7 @@ std::variant<std::vector<uint8_t>, UrlLoaderError> DecodeSvgDataUrl(
   return std::move(content.data);
 }
 
-/// Wrap \p callback so that it fails for a document that is not in secure static mode.
-SubDocumentCache::ParseCallback RequireSecureStatic(SubDocumentCache::ParseCallback callback) {
-  return [callback = std::move(callback)](
-             const std::vector<uint8_t>& content,
-             ParseWarningSink& warningSink) -> std::optional<SVGDocumentHandle> {
-    std::optional<SVGDocumentHandle> document = callback(content, warningSink);
-    if (document && *document) {
-      const DocumentReadAccess access(**document);
-      const auto* resources = access.registry().ctx().find<ResourceManagerContext>();
-      // SPEC: SVG 2 section 2.3. A document referenced by a style property must be processed in
-      // secure static mode.
-      if (resources == nullptr || resources->processingMode() != ProcessingMode::SecureStatic) {
-        warningSink.add(ParseDiagnostic::Warning(
-            "The SVG parse callback must use ProcessingMode::SecureStatic for paint servers",
-            FileOffset::Offset(0)));
-        return std::nullopt;
-      }
-    }
-    return document;
-  };
-}
-
 }  // namespace
-
-bool ResourceManagerContext::isParserBlockedByWriteAccess() const {
-  const auto* context = registry_.ctx().find<SVGDocumentContext>();
-  return !svgParseCallbackIsBuiltIn_ && context != nullptr &&
-         context->currentThreadHasWriteAccess();
-}
 
 bool ResourceManagerContext::warnIfPaintServerLimitReached(const SubDocumentCache& cache,
                                                            ParseWarningSink& warningSink) {
@@ -1963,13 +1744,13 @@ bool HasFailed(const SubDocumentCache* cache, const RcString& key) {
 
 bool ResourceManagerContext::isPaintServerDocumentRefused(const Reference& reference) const {
   const auto* cache = registry_.ctx().find<SubDocumentCache>();
-  return *svgParseCallback_ && cache != nullptr &&
+  return svgParseCallback_ && cache != nullptr &&
          cache->isRefusedByLimit(PaintServerKey(ImageTarget(reference).url));
 }
 
 std::optional<SVGDocumentHandle> ResourceManagerContext::loadPaintServerDocument(
     const Reference& reference, ParseWarningSink& warningSink) {
-  if (!*svgParseCallback_) {
+  if (!svgParseCallback_) {
     return std::nullopt;
   }
   const ImageTarget target(reference);
@@ -1984,14 +1765,6 @@ std::optional<SVGDocumentHandle> ResourceManagerContext::loadPaintServerDocument
   auto& cache = preparePaintServerCache();
   auto document = cache.get(key);
   const bool isNew = !document && !cache.contains(key);
-  if (isNew && isParserBlockedByWriteAccess()) {
-    cache.rememberFailure(key);
-    warningSink.add(ParseDiagnostic::Warning(
-        "A paint server in a data: URL needs the SVG parse callback, which cannot run while the "
-        "document is locked",
-        FileOffset::Offset(0)));
-    return std::nullopt;
-  }
   if (isNew) {
     document = parsePaintServerDocument(target.url, key, warningSink);
   }
@@ -2023,11 +1796,10 @@ std::optional<SVGDocumentHandle> ResourceManagerContext::parsePaintServerDocumen
     return std::nullopt;
   }
 
-  const auto parse = svgParseCallback_;
-  const SubDocumentCache::ParseCallback parseCallback =
-      RequireSecureStatic(GuardSvgParseCallback(registry_, url, *parse, remainingResourceBytes_));
   return registry_.ctx().get<SubDocumentCache>().getOrParse(
-      key, std::get<std::vector<uint8_t>>(content), parseCallback, warningSink);
+      key, std::get<std::vector<uint8_t>>(content),
+      GuardSvgParseCallback(registry_, url, svgParseCallback_, remainingResourceBytes_),
+      warningSink);
 }
 
 std::vector<Entity> ResourceManagerContext::importingStylesheets() const {
@@ -2280,7 +2052,7 @@ std::optional<Vector2i> ResourceManagerContext::getImageSize(Entity entity) cons
 void ResourceManagerContext::loadInlineImageResources() {
   NullResourceLoader nullLoader;
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
-  LoadImages(registry_, nullLoader, *svgParseCallback_, lottieParseCallback_,
+  LoadImages(registry_, nullLoader, svgParseCallback_, lottieParseCallback_,
              remainingResourceBytes_, {failedImageUrls_, refusedImageUrls_}, fetchSecurityStats_,
              /*allowExternalResources=*/false, disabledSink,
              /*loadSvgSubDocuments=*/false);

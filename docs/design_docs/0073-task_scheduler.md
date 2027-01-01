@@ -220,7 +220,7 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
 - [x] Milestone S4: ThreadSanitizer target and fuzzer (3.25 days). After S1.
   - [x] ThreadSanitizer and AddressSanitizer variants of the scheduler package's tests, reachable
         from `//...` through a configuration transition, so the native CI invocation runs them on
-        Linux, and its affected-target selection the ThreadSanitizer ones (0.75 day):
+        Linux for `main` and for pull requests with the full selection (0.75 day):
         `SANITIZER_VARIANT_PACKAGES` in `build_defs/sanitizer_variants.bzl` requests both variants
         for every eligible scheduler test.
   - [x] Register each client's parallel tests as it lands (0.75 day). Both landed clients use the
@@ -482,13 +482,14 @@ with workers on needs the release gate.
   (`ParseResult`, diagnostics).
 - **Sanitizers.** `.bazelrc` defines `--config=tsan`. The scheduler package's `ci_tsan_` and
   `ci_asan_` variants and the parallel style pass's `ci_tsan_style_parallel_tests` run in the
-  native CI invocation on Linux, built through configuration transitions (the AddressSanitizer
-  variants not on pull requests with an affected-target selection, and with
+  native CI invocation on Linux, built through configuration transitions (not on pull requests
+  with an affected-target selection; the AddressSanitizer variants with
   leak detection off on both Linux lanes: the self-hosted lane's remote test sandbox blocks the
   ptrace that LeakSanitizer needs, and the hosted lane shares the same variant definition; an
   invocation that sets a sanitizer config of its own skips the variants and runs the plain tests
   under that config), and the nightly Sanitizers workflow runs the AddressSanitizer and
-  UndefinedBehaviorSanitizer lanes over `//donner/...`. Repository rules keep one native Bazel
+  UndefinedBehaviorSanitizer lanes over `//donner/...` and repeats the ThreadSanitizer variants.
+  Repository rules keep one native Bazel
   invocation in CI and express variants as target-level transitions, and correctness tests carry no
   short deadlines; hang guards only.
 - **WebAssembly.** The plain `wasm` configuration does not pass `-pthread`. The editor's Wasm build
@@ -2213,9 +2214,8 @@ clients that size work from documents.
   published through the flag today. The release and acquire in the table are kept by choice, at no
   measurable cost on a path taken once per registration; relaxing them requires re-checking that no
   reader of the flag depends on the workers' last writes. Natively on Linux ARMv8 every ordering
-  mutant survives. Linux pull-request CI selects the package's `ci_tsan_` variants through the
-  same affected-target graph as the native tests. The `ci_asan_` variants run on `main` pushes and
-  on pull requests with the full selection.
+  mutant survives. The package's `ci_tsan_` and `ci_asan_` variants run on `main` pushes and on pull
+  requests with the full selection, and the `ci_tsan_` ones also in the nightly Sanitizers workflow.
 - **Scopes on workers** (`//donner/base/tasks:worker_scope_tests`): nested scopes and joins at
   1, 2 and 4 workers, the saved deque bottom, stealing and helping, cooperative stop, and
   destruction of a skipped closure before completion. Tests that require a thief keep idle
