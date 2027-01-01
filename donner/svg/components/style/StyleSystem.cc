@@ -7585,11 +7585,16 @@ void StyleSystem::discardComputedStylesForFullRestyle(Registry& registry) {
 
 void StyleSystem::computeStylesFor(Registry& registry, std::span<const Entity> entities,
                                    ParseWarningSink& warningSink) {
+  StyleResourceBudget& budget = GetStyleResourceBudget(registry);
+  const bool wasRejected = budget.rejected();
   SerialCascade cascade(registry, warningSink, nullptr, true, true);
   const StyleTimeScope timeScope(GetStyleCascadeMetrics(registry));
   for (Entity entity : entities) {
     cascade.compute(entity);
   }
+  // INVARIANT: Report only the first refusal. A query can compute more styles after a draw that
+  // warned, and the next draw must not warn again.
+  ReportRefusedStyleWork(budget, !wasRejected && budget.rejected(), warningSink);
 }
 
 bool StyleSystem::anyStylesheetUsesAttributeInSelector(Registry& registry,
