@@ -31,6 +31,7 @@
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
+#include "donner/svg/tests/ParserTestUtils.h"
 
 using testing::Eq;
 using testing::Gt;
@@ -1191,7 +1192,7 @@ TEST(ViewFragmentTests, SetAndClearCurrentViewOverrideSvgViewSpec) {
     SVGDocument::Settings settings;
     settings.resourceLoader =
         std::make_unique<InMemoryLoader>(Files{{"sprites.svg", SpriteFile(kRootAttributes)}});
-    settings.svgParseCallback =
+    const SvgFileParser parseFile =
         [&](const std::vector<uint8_t>& content,
             ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
       const std::string_view source(reinterpret_cast<const char*>(content.data()), content.size());
@@ -1203,11 +1204,11 @@ TEST(ViewFragmentTests, SetAndClearCurrentViewOverrideSvgViewSpec) {
       return lastDocument->handle();
     };
     ParseWarningSink warnings = ParseWarningSink::Disabled();
-    auto hostParsed = parser::SVGParser::ParseSVG(
+    auto hostParsed = ParseSvgWithFileParser(
         R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">)svg"
         R"svg(<image width="32" height="32" href="sprites.svg#svgView(viewBox(16,0,16,16))"/>)svg"
         R"svg(</svg>)svg",
-        warnings, parser::SVGParser::Options(), std::move(settings));
+        warnings, std::move(settings), parseFile);
     EXPECT_THAT(hostParsed, NoParseError());
     if (hostParsed.hasResult()) {
       SVGDocument host = std::move(hostParsed).result();

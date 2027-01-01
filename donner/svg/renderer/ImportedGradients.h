@@ -51,13 +51,13 @@ public:
   static void EndPass(Registry& registry);
 
   /**
-   * Load and prepare the documents that the last pass needed and left out, because that can run
-   * code of the application, see \ref ResourceManagerContext::deferPaintServerDocument. Call this
-   * outside a pass.
+   * Load the files that the last pass needed and left out, because the resource loader is code of
+   * the application, see \ref ResourceManagerContext::deferPaintServerDocument. Call this outside a
+   * pass.
    *
    * @param registry Registry of the referencing document.
-   * @param warningSink Receives a warning for each document that cannot be used.
-   * @return Whether it loaded or prepared any. The pass must then be repeated.
+   * @param warningSink Receives a warning for each file that cannot be used.
+   * @return Whether there were any. The pass must then be repeated.
    */
   static bool LoadMissed(Registry& registry, ParseWarningSink& warningSink);
 

@@ -156,9 +156,6 @@ public:
 
   /// Capture policy identity, or nullopt when the current resource policy is inconsistent.
   std::optional<ResourcePolicySnapshot> resourcePolicySnapshot() const;
-  /// Callback used to parse external SVG content referenced from within a document.
-  using SvgParseCallback = std::function<std::optional<SVGDocumentHandle>(
-      const std::vector<uint8_t>& svgContent, ParseWarningSink& warningSink)>;
 
 private:
   friend class SVGElement;
@@ -186,13 +183,16 @@ private:
                        EntityHandle ontoEntityHandle);
 
 public:
-  /// Constructor to create an empty SVGDocument with default settings.
+  /// Constructor to create an empty SVGDocument with default settings. The document cannot show
+  /// other SVG files, see \ref SVGDocument(Settings).
   SVGDocument();
 
   /**
    * Constructor to create an empty SVGDocument.
    *
-   * To load a document from an SVG file, use \ref donner::svg::parser::SVGParser::ParseSVG.
+   * To load a document from an SVG file, use \ref donner::svg::parser::SVGParser::ParseSVG. Also
+   * parse a small document with it to start one that shows other SVG files, for example with
+   * `<image>`. A document from this constructor cannot.
    *
    * @param settings Settings to configure the document.
    */
@@ -1141,34 +1141,6 @@ struct SVGDocument::Settings {
   /// donner::svg::ProcessingMode::DynamicInteractive.
   ProcessingMode processingMode = ProcessingMode::DynamicInteractive;
 
-  /**
-   * Callback to parse SVG content into sub-documents.
-   *
-   * It should not draw the document that it loads for.
-   *
-   * It may return a document that other documents already use. Documents must not refer to each
-   * other in a circle, directly or through others. A thread that draws a document, or refreshes its
-   * fonts, keeps the access of that document while it waits for the access of the documents in it,
-   * so threads that use documents of such a circle can wait for each other forever.
-   *
-   * The application can keep a document that the callback returned, and edit it later. Such an edit
-   * is only sure to be drawn after something in this document changed too.
-   *
-   * Images do not run scripts, so \ref donner::svg::parser::SVGParser runs none while it is called
-   * from this callback. A callback that parses on another thread must set
-   * `SVGParser::Options::runScripts` to false.
-   *
-   * In \ref ThreadingMode::ConcurrentDom, a draw calls this without access to the document, so it
-   * may wait for other threads that use the document, and several threads that draw can call it at
-   * the same time. The documents that it returns have to use the same mode. Do not make such a
-   * document refer to more files while another thread can draw it.
-   *
-   * The program stops if an SVG file that is not loaded yet is needed while a thread already holds
-   * access, or for a bounding box or a hit test. Draw the document once before. A `fill` or
-   * `stroke` that needs such a file uses its fallback instead.
-   */
-  SvgParseCallback svgParseCallback;
-
   /// Shared live-memory envelope for this document and parsed external SVG subdocuments.
   std::shared_ptr<components::DocumentResourceFamilyBudget> resourceFamilyBudget;
 
@@ -1186,8 +1158,7 @@ struct SVGDocument::Settings {
    * The URL is only compared with references. It grants no access, and \ref resourceLoader still
    * receives references as they were authored.
    *
-   * SVG files that this document loads get their own URL from it, except those that a custom
-   * \ref svgParseCallback parses.
+   * SVG files that this document loads get their own URL from it.
    *
    * For a local file, percent-encode a `%`, `?` or `#` in its path. The URL may be relative, such
    * as `drawing.svg`; its absolute form is then the URL of another document.

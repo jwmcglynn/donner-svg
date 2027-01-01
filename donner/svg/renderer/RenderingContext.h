@@ -449,8 +449,8 @@ public:
 
 private:
   /**
-   * Bring the render tree up to date once, without the documents that paint needs and that only
-   * code of the application can load or prepare. The parameters and the result are those of
+   * Bring the render tree up to date once, without the files of paint that the resource loader has
+   * to load first. The parameters and the result are those of
    * \ref instantiateRenderTreeInterruptibly.
    */
   [[nodiscard]] bool updateRenderTree(bool verbose, ParseWarningSink& warningSink,

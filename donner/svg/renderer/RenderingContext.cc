@@ -3940,10 +3940,10 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
   StyleResourceBudget* const styleWork = StyleResourceBudget::ActiveBudget(registry_);
   const auto usageBefore =
       styleWork != nullptr ? std::make_optional(styleWork->frameUsage()) : std::nullopt;
-  // INVARIANT: Limit the passes. Each one can load documents with code of the application, which
-  // can change the document so that the next pass needs others. Those are loaded for the next
-  // frame.
-  constexpr int kMaximumPasses = 8;
+  // INVARIANT: Two passes. Only the first one finds the files that paint needs, and the second one
+  // uses them. The resource loader can change the document each time so that it needs another file.
+  // That file is loaded for the next frame.
+  constexpr int kMaximumPasses = 2;
   std::vector<ParseDiagnostic> reported;
   const auto update = [&] {
     // INVARIANT: Leave room for the warnings of earlier passes. They come again and are not merged.

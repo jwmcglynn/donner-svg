@@ -61,6 +61,7 @@ donner_cc_test(
         "tests/Tokenizer_tests.cc",
         "tests/ValueParser_tests.cc",
     ],
+    shard_count = 3,
     deps = [
         ":parser",
         "//donner/base:base_test_utils",

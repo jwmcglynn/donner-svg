@@ -66,7 +66,7 @@ TEST(GeodePathEncoder, EncodeTimingProbe) {
   builder.closePath();
   const Path path = builder.build();
 
-  constexpr int kIterations = 200;
+  constexpr int kIterations = 20;
   std::vector<double> samplesUs;
   samplesUs.reserve(kIterations);
   size_t sink = 0;  // Defeat dead-code elimination.

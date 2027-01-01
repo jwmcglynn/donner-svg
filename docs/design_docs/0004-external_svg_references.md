@@ -95,21 +95,19 @@ A file is requested only if the render tree needs it, so nothing is requested fo
 files of `<image>` and `<use>`, and each URL is requested once for all of them. The secure modes
 refuse a file, also one that was loaded before the mode changed.
 
-Referenced files are loaded before the final render tree is built. The resource loader, and a parser
-that the application supplies, run outside the pass, because they can read styles or edit the
-document. A pass that needs them records the reference and uses the fallback. After the pass,
-`RenderingContext::instantiateRenderTreeInterruptibly` loads what is missing and repeats the pass.
-The number of passes is limited, and what is still missing then is loaded for the next frame. The
-same applies if the document that such a parser returned must be prepared again, because the
-application edited it or the media settings changed. Elements that an `<feImage>` draws get their
-instances only during the drawing, so the pass looks up their paint in advance, for the filters that
-drawn elements use, and also in the targets of each `<use>`, the masks, the patterns and the markers
-among them.
+Referenced files are loaded before the final render tree is built. The resource loader runs outside
+the pass, because it can read styles or edit the document. A pass that needs it records the
+reference and uses the fallback. After the pass,
+`RenderingContext::instantiateRenderTreeInterruptibly` loads what is missing and repeats the pass
+once. If the loader changed the document so that it needs another file, that one is loaded for the
+next frame. Elements that an `<feImage>` draws get their instances only during the drawing, so the
+pass looks up their paint in advance, for the filters that drawn elements use, and also in the
+targets of each `<use>`, the masks, the patterns and the markers among them.
 
-In `ThreadingMode::ConcurrentDom`, the loader and the parser of the application must also not run
-while the document is locked, so the references stay recorded.
-`RendererDriver::acquireWriteAccessWithPrefetchedResources` fetches and parses the documents before
-the next pass, and each of them invalidates the rendering instances and the stored filter images.
+In `ThreadingMode::ConcurrentDom`, the loader must also not run while the document is locked, so the
+references stay recorded. `RendererDriver::acquireWriteAccessWithPrefetchedResources` fetches the
+files before the next pass, and each of them invalidates the rendering instances and the stored
+filter images.
 `RendererDriver::draw` and `captureRenderSnapshot` repeat the pass at once, so their first frame is
 complete. A caller that holds the lock itself, `drawInterruptibly` and `Renderer::renderElement`
 paint the fallback until the next frame.
