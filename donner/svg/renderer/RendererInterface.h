@@ -359,6 +359,9 @@ struct RendererFilterImageCacheKey {
   css::MediaEnvironment media;
   std::vector<RendererFilterImageDocumentRevision> activeDocuments;  //!< Recursion context.
   std::vector<std::uint64_t> activeFragments;                        //!< Fragment recursion chain.
+  /// Number of masks, markers and patterns around this occurrence. It decides how much of the
+  /// source the nesting limit allows.
+  std::size_t openOffscreenReferences = 0;
 
   /// Whether any document identity needed to validate this raster has expired.
   [[nodiscard]] bool expired() const {
@@ -377,6 +380,7 @@ struct RendererFilterImageCacheKey {
         userToPixelScale != other.userToPixelScale ||
         !(preserveAspectRatio == other.preserveAspectRatio) || !(media == other.media) ||
         activeFragments != other.activeFragments ||
+        openOffscreenReferences != other.openOffscreenReferences ||
         activeDocuments.size() != other.activeDocuments.size()) {
       return false;
     }
@@ -388,14 +392,15 @@ struct RendererFilterImageCacheKey {
     return true;
   }
 
-  /// Same logical reference and backend form, irrespective of revision or raster window.
+  /// Same logical reference, backend form and nesting, irrespective of revision or raster window.
   [[nodiscard]] bool sameSubject(const RendererFilterImageCacheKey& other) const {
     return kind == other.kind && textureCompositing == other.textureCompositing &&
            !host.document.owner_before(other.host.document) &&
            !other.host.document.owner_before(host.document) &&
            !source.document.owner_before(other.source.document) &&
            !other.source.document.owner_before(source.document) &&
-           hostIdentity == other.hostIdentity && sourceIdentity == other.sourceIdentity;
+           hostIdentity == other.hostIdentity && sourceIdentity == other.sourceIdentity &&
+           openOffscreenReferences == other.openOffscreenReferences;
   }
 };
 
