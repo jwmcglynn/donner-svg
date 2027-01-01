@@ -992,17 +992,18 @@ bool HasSvgName(Registry& registry, Entity entity, const donner::components::Tre
 /// \ref IsAnimationInSvgNamespace that, unless \p results is null, ends at an element in it and
 /// adds the elements before that one.
 bool FindInSvgNamespace(Registry& registry, Entity entity, SvgNamespaceResults* results) {
+  constexpr std::size_t kMaximumDepth = 4096;
   std::vector<Entity> asked;
-  const auto finish = [&](bool result) {
-    for (const Entity element : asked) {
-      results->emplace(element, result);
+  const auto finish = [&](bool result, std::size_t depthOfKnown = 0) {
+    for (std::size_t i = 0; i < asked.size(); ++i) {
+      results->emplace(asked[i], result ? depthOfKnown + asked.size() - i : 0);
     }
-    return result;
+    return result && depthOfKnown + asked.size() <= kMaximumDepth;
   };
-  for (std::size_t depth = 0; depth < 4096; ++depth) {
+  for (std::size_t depth = 0; depth < kMaximumDepth; ++depth) {
     if (results != nullptr) {
       if (const auto it = results->find(entity); it != results->end()) {
-        return finish(it->second);
+        return finish(it->second != 0, it->second);
       }
       asked.push_back(entity);
     }
