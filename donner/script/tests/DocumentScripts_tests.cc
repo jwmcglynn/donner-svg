@@ -16,6 +16,7 @@
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLParser.h"
+#include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/DomEvent.h"
 #include "donner/svg/SVGAnimationElement.h"
 #include "donner/svg/SVGDocument.h"
@@ -23,6 +24,7 @@
 #include "donner/svg/SVGSVGElement.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
+#include "donner/svg/renderer/RendererImage.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
 #include "donner/svg/source/SourceView.h"
 
@@ -35,6 +37,7 @@ using svg::SVGElement;
 using svg::parser::SVGParser;
 using testing::ElementsAre;
 using testing::Eq;
+using testing::Gt;
 using testing::HasSubstr;
 using testing::IsEmpty;
 using testing::Not;
@@ -688,18 +691,22 @@ TEST_F(DocumentScriptsTest, DrawAfterAScriptResizesAChildMatchesANewDocument) {
   };
   const auto draw = [](svg::Renderer& renderer, SVGDocument& document) {
     renderer.draw(document);
-    return renderer.takeSnapshot().pixels;
+    return renderer.takeSnapshot();
   };
   svg::Renderer expectedRenderer;
   SVGDocument expectedDocument = parse(source("24"));
-  const std::vector<uint8_t> expected = draw(expectedRenderer, expectedDocument);
+  const svg::RendererBitmap expected = draw(expectedRenderer, expectedDocument);
 
   svg::Renderer renderer;
   SVGDocument document = parse(source("8"));
-  ASSERT_FALSE(draw(renderer, document) == expected) << "Premise: the width changes the picture";
+  ASSERT_THAT(editor::tests::IdentityMismatchCount(draw(renderer, document), expected,
+                                                   "script_resizes_child_premise"),
+              Gt(0))
+      << "Premise: the width changes the picture";
   Send(document, "root", "click");
 
-  EXPECT_TRUE(draw(renderer, document) == expected);
+  editor::tests::CompareBitmapToBitmap(draw(renderer, document), expected, "script_resizes_child",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 TEST_F(DocumentScriptsTest, DrawAfterFocusShowsTheChangedDocument) {

@@ -1590,7 +1590,7 @@ TEST_P(BoxTransformResourceTest, MoveInTheContentMatchesANewDocument) {
     newRenderer.draw(newDocument);
     editor::tests::CompareBitmapToBitmap(actual, newRenderer.takeSnapshot(), label,
                                          editor::tests::PixelmatchIdentityParams());
-    EXPECT_FALSE(actual.pixels == previous.pixels) << label << ": the group did not move";
+    editor::tests::ExpectMismatchCountAbove(actual, previous, label + "-group-moved", 0);
     previous = std::move(actual);
   }
   const RenderTreeState::Counters after = ReadCounters(document);
