@@ -1373,26 +1373,6 @@ Expected<std::optional<ByteReader>, PsdImportError> ReadGlobalBlocks(
   return deepLayers;
 }
 
-/// Parses the layers. On an error, leaves \p doc without layers, so that the import uses the flat
-/// picture.
-void ParseLayersOrUseFlatPicture(ByteReader* layerInfo, const PsdImportOptions& options,
-                                 PsdDescriptorBudget* descriptorBudget,
-                                 size_t* totalDecompressedBytes, PsdDocument* doc) {
-  const auto warningCount = static_cast<std::ptrdiff_t>(doc->warnings.size());
-  const auto status =
-      ParseLayerInfo(layerInfo, options, descriptorBudget, totalDecompressedBytes, doc);
-  if (status) {
-    return;
-  }
-  doc->layers.clear();
-  doc->warnings.erase(doc->warnings.begin() + warningCount, doc->warnings.end());
-  *totalDecompressedBytes = 0;
-  AddWarning(
-      &doc->warnings, options.limits, "unreadable_layers",
-      "Imported one flat picture, because the layers could not be read: " + status.error().message);
-  doc->layerError = status.error();
-}
-
 /// Skips the global layer mask, if \p lmi still holds one.
 Expected<void, PsdImportError> SkipGlobalMask(ByteReader* lmi) {
   if (lmi->remaining() < 4) {
@@ -1406,45 +1386,66 @@ Expected<void, PsdImportError> SkipGlobalMask(ByteReader* lmi) {
   return {};
 }
 
+/// Parses the content of the layer and mask section. In \ref LayerMode::Skip, reads only whether
+/// the flat picture has transparency.
+Expected<void, PsdImportError> ParseLayersAndGlobalBlocks(ByteReader* section,
+                                                          const PsdImportOptions& options,
+                                                          PsdDescriptorBudget* descriptorBudget,
+                                                          size_t* totalDecompressedBytes,
+                                                          LayerMode layerMode, PsdDocument* doc) {
+  if (section->remaining() > options.limits.maxLayerAndMaskBytes) {
+    return Unexpected(LayerError(PsdImportErrorCode::LimitExceeded, section->absoluteOffset(),
+                                 "Layer and mask section exceeds configured limit"));
+  }
+  const auto layerInfo = ReadLayerInfoSection(section);
+  if (!layerInfo) {
+    return Unexpected(layerInfo.error());
+  }
+  ReadMergedAlpha(*layerInfo, doc);
+  if (auto status = SkipGlobalMask(section); !status) {
+    return status;
+  }
+  const auto deepLayers = ReadGlobalBlocks(section, options, descriptorBudget, doc);
+  if (!deepLayers) {
+    return Unexpected(deepLayers.error());
+  }
+  if (layerMode == LayerMode::Skip) {
+    return {};
+  }
+  ByteReader layers = deepLayers->value_or(*layerInfo);
+  return ParseLayerInfo(&layers, options, descriptorBudget, totalDecompressedBytes, doc);
+}
+
+/// Parses the layer and mask section. If its content is damaged, leaves \p doc without layers, so
+/// that the import uses the flat picture, which starts after the section. Fails if the length of
+/// the section is damaged, because the start of the flat picture is unknown then.
 Expected<void, PsdImportError> ParseLayerAndMaskSection(ByteReader* reader,
                                                         const PsdImportOptions& options,
                                                         PsdDescriptorBudget* descriptorBudget,
                                                         size_t* totalDecompressedBytes,
                                                         LayerMode layerMode, PsdDocument* doc) {
-  const auto layerMaskLen = reader->readU32BE();
-  if (!layerMaskLen) {
+  const auto length = reader->readU32BE();
+  auto section = length ? reader->readSlice(*length) : std::nullopt;
+  if (!section) {
     return Unexpected(LayerError(PsdImportErrorCode::MalformedLayerSection,
                                  reader->absoluteOffset(),
-                                 "Truncated layer and mask section length"));
+                                 "Layer and mask section extends past end of file, so the start of "
+                                 "the flat picture is unknown"));
   }
-  if (*layerMaskLen > options.limits.maxLayerAndMaskBytes) {
-    return Unexpected(LayerError(PsdImportErrorCode::LimitExceeded, reader->absoluteOffset(),
-                                 "Layer and mask section exceeds configured limit"));
-  }
-  if (*layerMaskLen == 0) {
+  if (*length == 0) {
     return {};
   }
-  auto lmiOpt = reader->readSlice(*layerMaskLen);
-  if (!lmiOpt) {
-    return Unexpected(LayerError(PsdImportErrorCode::MalformedLayerSection,
-                                 reader->absoluteOffset(),
-                                 "Layer and mask section extends past end of file"));
-  }
-  auto layerInfo = ReadLayerInfoSection(&*lmiOpt);
-  if (!layerInfo) {
-    return Unexpected(std::move(layerInfo).error());
-  }
-  ReadMergedAlpha(*layerInfo, doc);
-  if (auto status = SkipGlobalMask(&*lmiOpt); !status) {
-    return status;
-  }
-  auto deepLayers = ReadGlobalBlocks(&*lmiOpt, options, descriptorBudget, doc);
-  if (!deepLayers.has_value()) {
-    return Unexpected(std::move(deepLayers).error());
-  }
-  if (layerMode == LayerMode::Read) {
-    ByteReader layers = deepLayers->value_or(*layerInfo);
-    ParseLayersOrUseFlatPicture(&layers, options, descriptorBudget, totalDecompressedBytes, doc);
+  const auto warningCount = static_cast<std::ptrdiff_t>(doc->warnings.size());
+  const auto status = ParseLayersAndGlobalBlocks(&*section, options, descriptorBudget,
+                                                 totalDecompressedBytes, layerMode, doc);
+  if (!status) {
+    doc->layers.clear();
+    doc->warnings.erase(doc->warnings.begin() + warningCount, doc->warnings.end());
+    *totalDecompressedBytes = 0;
+    AddWarning(&doc->warnings, options.limits, "unreadable_layers",
+               "Imported one flat picture, because the layers could not be read: " +
+                   status.error().message);
+    doc->layerError = status.error();
   }
   return {};
 }
