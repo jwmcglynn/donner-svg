@@ -1464,6 +1464,24 @@ components::ResolvedPaintServer ResolveCurrentColorInPaint(components::ResolvedP
   return paint;
 }
 
+/// Give the line of a spelling or grammar error its look. Other lines stay as they are.
+void ApplyErrorLineLook(components::TextDecorationOrigin& origin) {
+  const bool spelling = hasFlag(origin.lines, TextDecoration::SpellingError);
+  if (!spelling && !hasFlag(origin.lines, TextDecoration::GrammarError)) {
+    return;
+  }
+  // SPEC: CSS Text Decoration 4, section 2.1: the look of these lines is up to the user agent,
+  // "often" a red or green wavy underline. They disregard the other decoration properties and the
+  // paint of the text, so only the font is kept.
+  components::TextDecorationOrigin look;
+  look.lines = TextDecoration::Underline;
+  look.style = TextDecorationStyle::Wavy;
+  look.fill = PaintServer::Solid(
+      css::Color(spelling ? css::RGBA(0xFF, 0, 0, 0xFF) : css::RGBA(0, 0x80, 0, 0xFF)));
+  look.font = std::move(origin.font);
+  origin = std::move(look);
+}
+
 template <typename ResolvePaint>
 std::optional<components::TextDecorationOrigin> BuildDecorationOrigin(
     Registry& registry, Entity provider, const PropertyRegistry& declaringProperties,
@@ -1522,6 +1540,7 @@ std::optional<components::TextDecorationOrigin> BuildDecorationOrigin(
     origin.underlineOffset = declaringProperties.textUnderlineOffset.get().value();
     origin.underlinePosition = declaringProperties.textUnderlinePosition.get().value();
     ResolveDecorationThicknessLength(origin, props, viewBox, decMetrics);
+    ApplyErrorLineLook(origin);
     return origin;
   }
 }
@@ -8362,7 +8381,7 @@ void RendererDriver::drawPathWithPaintOrder(RenderingInstanceView& view, Registr
 
   const bool hostSpaceStroke = UseHostSpaceStroke(instance, style, paint);
 
-  if (paintOrder == PaintOrder{} && !hostSpaceStroke) {
+  if (paintOrder.order == PaintOrder().order && !hostSpaceStroke) {
     renderer_.drawPath(pathShape, paint.strokeParams);
     drawMarkers(view, registry, instance, path, style);
     return;

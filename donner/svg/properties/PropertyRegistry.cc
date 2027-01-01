@@ -504,7 +504,6 @@ ParseResult<PaintOrder> ParsePaintOrder(std::span<const css::ComponentValue> com
   err.reason = "Invalid paint-order value";
   err.range.start = !components.empty() ? components.front().sourceOffset() : FileOffset::Offset(0);
 
-  // Collect non-whitespace idents; whitespace separates keywords in the attribute form.
   std::vector<const RcString*> idents;
   for (const auto& component : components) {
     if (component.tryGetToken<css::Token::Whitespace>()) {
@@ -517,7 +516,6 @@ ParseResult<PaintOrder> ParsePaintOrder(std::span<const css::ComponentValue> com
     idents.push_back(&ident->value);
   }
 
-  // `normal` is the single-keyword reset to the canonical order.
   if (idents.size() == 1 && idents.front()->equalsLowercase("normal")) {
     return PaintOrder{};
   }
@@ -560,9 +558,8 @@ ParseResult<PaintOrder> ParsePaintOrder(std::span<const css::ComponentValue> com
     return err;
   }
 
-  // Append any paint types not explicitly listed, in canonical order.
-  PaintOrder result;
-  result.order = listed;
+  // SPEC: SVG 2, `paint-order`: what is not listed follows in the order fill, stroke, markers.
+  PaintOrder result{.order = listed, .isNormal = false};
   size_t idx = count;
   if (!seenFill) {
     result.order[idx++] = PaintComponent::Fill;
@@ -661,30 +658,33 @@ struct ParsedDecoration {
   bool colorSpecified = false;
 };
 
+constexpr std::pair<std::string_view, TextDecoration> kTextDecorationLineKeywords[] = {
+    {"none", TextDecoration::None},
+    {"underline", TextDecoration::Underline},
+    {"overline", TextDecoration::Overline},
+    {"line-through", TextDecoration::LineThrough},
+    {"blink", TextDecoration::Blink},
+    {"spelling-error", TextDecoration::SpellingError},
+    {"grammar-error", TextDecoration::GrammarError},
+};
+
+/// Whether \p line can be combined with other lines.
+bool IsCombinableDecorationLine(TextDecoration line) {
+  return hasFlag(line, TextDecoration::Underline | TextDecoration::Overline |
+                           TextDecoration::LineThrough | TextDecoration::Blink);
+}
+
 bool ParseDecorationIdent(const RcString& value, ParsedDecoration& parsed) {
-  TextDecoration line = TextDecoration::None;
-  if (value.equalsLowercase("underline")) {
-    line = TextDecoration::Underline;
-  } else if (value.equalsLowercase("overline")) {
-    line = TextDecoration::Overline;
-  } else if (value.equalsLowercase("line-through")) {
-    line = TextDecoration::LineThrough;
-  } else if (value.equalsLowercase("blink")) {
-    line = TextDecoration::Blink;
-  } else if (value.equalsLowercase("none")) {
-    if (parsed.lineSpecified) {
-      return false;
-    }
-    parsed.lineSpecified = true;
-    return true;
-  } else {
+  const auto line = LookupKeyword(value, kTextDecorationLineKeywords);
+  if (!line) {
     return false;
   }
-  if ((parsed.lineSpecified && parsed.lines == TextDecoration::None) ||
-      hasFlag(parsed.lines, line)) {
+  if (parsed.lineSpecified &&
+      (!IsCombinableDecorationLine(*line) || !IsCombinableDecorationLine(parsed.lines) ||
+       hasFlag(parsed.lines, *line))) {
     return false;
   }
-  parsed.lines |= line;
+  parsed.lines |= *line;
   parsed.lineSpecified = true;
   return true;
 }
@@ -757,7 +757,8 @@ ParseResult<ParsedDecoration> ParseTextDecoration(std::span<const css::Component
              : ParseResult<ParsedDecoration>(InvalidDecoration());
 }
 
-/// Parse `text-decoration-line`: `none | [ underline || overline || line-through ]`.
+/// Parse `text-decoration-line`: `none | [ underline || overline || line-through || blink ] |
+/// spelling-error | grammar-error`.
 ParseResult<TextDecoration> ParseDecorationLine(std::span<const css::ComponentValue> components) {
   ParsedDecoration parsed;
   bool any = false;
@@ -1725,7 +1726,7 @@ ParseResult<PaintServer> ParsePaintReference(const RcString& url,
     std::span<const css::ComponentValue> remaining = fallback.subspan(1);
     SkipWhitespace(remaining);
     if (remaining.empty()) {
-      return PaintServer(PaintServer::ElementReference(url));
+      return PaintServer(PaintServer::ElementReference::WithNoneFallback(url));
     }
   }
 
@@ -1761,9 +1762,11 @@ PaintServer PaintFromFastParsed(const parser::FastParsedPaintServer& fast) {
     case parser::FastPaintServerKind::ContextStroke:
       return PaintServer(PaintServer::ContextStroke());
     case parser::FastPaintServerKind::Solid: return PaintServer(PaintServer::Solid(fast.color));
-    case parser::FastPaintServerKind::ElementReference:
-      return PaintServer(
-          PaintServer::ElementReference(RcString(fast.referenceHref), fast.fallback));
+    case parser::FastPaintServerKind::ElementReference: {
+      PaintServer::ElementReference reference(RcString(fast.referenceHref), fast.fallback);
+      reference.hasNoneFallback = fast.hasNoneFallback;
+      return PaintServer(std::move(reference));
+    }
   }
   UTILS_UNREACHABLE();
 }

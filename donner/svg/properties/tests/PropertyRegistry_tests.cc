@@ -869,7 +869,8 @@ TEST(PropertyRegistry, Fill) {
     EXPECT_THAT(registry.fill.get(), Optional(PaintServer(PaintServer::ElementReference("#test"))));
 
     registry.parseStyle("fill: url(#test) none");
-    EXPECT_THAT(registry.fill.get(), Optional(PaintServer(PaintServer::ElementReference("#test"))));
+    EXPECT_THAT(registry.fill.get(),
+                Optional(PaintServer(PaintServer::ElementReference::WithNoneFallback("#test"))));
 
     registry.parseStyle("fill: url(#test) green");
     EXPECT_THAT(registry.fill.get(), Optional(PaintServer(PaintServer::ElementReference(
@@ -933,10 +934,12 @@ TEST(PropertyRegistry, PaintUrlsSupportFallbacks) {
         PropertyRegistry registry;
         EXPECT_THAT(registry.parsePresentationAttribute(property, value), ParseResultIs(true));
         const auto& paint = property == "fill" ? registry.fill : registry.stroke;
-        const std::optional<Color> fallbackColor =
-            fallback == "none" ? std::nullopt : std::optional<Color>(Color(RGBA(255, 0, 0, 255)));
-        EXPECT_THAT(paint.get(),
-                    Optional(PaintServer(PaintServer::ElementReference("#paint", fallbackColor))));
+        EXPECT_THAT(
+            paint.get(),
+            Optional(PaintServer(
+                fallback == "none"
+                    ? PaintServer::ElementReference::WithNoneFallback("#paint")
+                    : PaintServer::ElementReference("#paint", Color(RGBA(255, 0, 0, 255))))));
       }
     }
   }
@@ -993,7 +996,7 @@ TEST(PropertyRegistry, CommonPaintPresentationAttributesAvoidComponentTokenizati
       {"#1234", PaintServer(PaintServer::Solid(Color(RGBA(0x11, 0x22, 0x33, 0x44))))},
       {"#112233", PaintServer(PaintServer::Solid(Color(RGBA(0x11, 0x22, 0x33, 0xFF))))},
       {"#11223380", PaintServer(PaintServer::Solid(Color(RGBA(0x11, 0x22, 0x33, 0x80))))},
-      {"url(#g) none", PaintServer(PaintServer::ElementReference("#g"))},
+      {"url(#g) none", PaintServer(PaintServer::ElementReference::WithNoneFallback("#g"))},
       {"url(#g) red",
        PaintServer(PaintServer::ElementReference("#g", Color(RGBA(0xFF, 0, 0, 0xFF))))},
       {"url(#g) currentColor",
@@ -1130,7 +1133,7 @@ TEST(PropertyRegistry, Stroke) {
 
     registry.parseStyle("stroke: url(#test) none");
     EXPECT_THAT(registry.stroke.get(),
-                Optional(PaintServer(PaintServer::ElementReference("#test"))));
+                Optional(PaintServer(PaintServer::ElementReference::WithNoneFallback("#test"))));
 
     registry.parseStyle("stroke: url(#test) green");
     EXPECT_THAT(registry.stroke.get(), Optional(PaintServer(PaintServer::ElementReference(
@@ -3293,11 +3296,14 @@ TEST(PropertyRegistry, PaintOrderGrammar) {
     const std::pair<const char*, PaintOrder> cases[] = {
         {"normal", PaintOrder{}},
         {"stroke",
-         PaintOrder{{PaintComponent::Stroke, PaintComponent::Fill, PaintComponent::Markers}}},
+         PaintOrder{{PaintComponent::Stroke, PaintComponent::Fill, PaintComponent::Markers},
+                    false}},
         {"markers fill",
-         PaintOrder{{PaintComponent::Markers, PaintComponent::Fill, PaintComponent::Stroke}}},
+         PaintOrder{{PaintComponent::Markers, PaintComponent::Fill, PaintComponent::Stroke},
+                    false}},
         {"stroke markers fill",
-         PaintOrder{{PaintComponent::Stroke, PaintComponent::Markers, PaintComponent::Fill}}},
+         PaintOrder{{PaintComponent::Stroke, PaintComponent::Markers, PaintComponent::Fill},
+                    false}},
     };
 
     for (const auto& [value, expected] : cases) {
@@ -4150,7 +4156,7 @@ TEST(PropertyRegistry, PaintReferenceTransformOriginAndFilterFunctionEdges) {
     registry.parseStyle("fill: url(#paint) none");
     ASSERT_TRUE(registry.fill.isSpecified());
     EXPECT_THAT(registry.fill.get(),
-                Optional(PaintServer(PaintServer::ElementReference("#paint"))));
+                Optional(PaintServer(PaintServer::ElementReference::WithNoneFallback("#paint"))));
   }
 
   {

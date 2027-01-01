@@ -22,6 +22,8 @@ std::ostream& operator<<(std::ostream& os, const PaintServer& paint) {
     os << "url(" << ref.reference.href << ")";
     if (ref.fallback) {
       os << " " << *ref.fallback;
+    } else if (ref.hasNoneFallback) {
+      os << " none";
     }
   }
   os << ")";

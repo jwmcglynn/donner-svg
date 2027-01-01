@@ -53,9 +53,20 @@ struct PaintServer {
     /// paint will fallback to \ref None.
     std::optional<css::Color> fallback;
 
+    /// Whether the fallback is the keyword `none`. It paints like a missing fallback, but it is a
+    /// part of the computed value.
+    bool hasNoneFallback = false;
+
     /// Construct a reference to another element with the given reference and fallback color.
     ElementReference(Reference reference, std::optional<css::Color> fallback = std::nullopt)
         : reference(std::move(reference)), fallback(fallback) {}
+
+    /// Construct a reference to another element with the fallback `none`.
+    static ElementReference WithNoneFallback(Reference reference) {
+      ElementReference result(std::move(reference));
+      result.hasNoneFallback = true;
+      return result;
+    }
 
     /// Equality operator.
     bool operator==(const ElementReference&) const = default;
