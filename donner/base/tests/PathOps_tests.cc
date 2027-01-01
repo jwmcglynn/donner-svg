@@ -1938,6 +1938,87 @@ TEST(PathOpsTest, FilledPathIntersectsRectFindsAreaBetweenCurvesThatNearlyCoinci
               testing::IsTrue());
 }
 
+/// A fill above the diagonal of a square of 100 units, up to a curve. The bounds of the curve are
+/// the whole square.
+Path FillAboveDiagonal() {
+  return PathBuilder().moveTo({0, 0}).curveTo({0, 60}, {40, 100}, {100, 100}).closePath().build();
+}
+
+/// @test Without work left for a query, a path that comes near the rectangle counts as touching it,
+/// but not one whose edges are all elsewhere.
+TEST(PathOpsTest, FilledPathIntersectsRectWithoutWorkLeftLooksAtTheSegments) {
+  const auto intersects = [](const Path& path, const Box2d& rect, PathWorkBudget budget) {
+    return FilledPathIntersectsRect(path, FillRule::NonZero, Transform2d(), rect, &budget);
+  };
+  const PathWorkBudget all;
+  const PathWorkBudget none(0);
+  const Box2d belowDiagonal = Box2d::FromXYWH(80, 10, 10, 10);
+  EXPECT_THAT(intersects(FillAboveDiagonal(), belowDiagonal, all), testing::IsFalse());
+  EXPECT_THAT(intersects(FillAboveDiagonal(), belowDiagonal, none), testing::IsTrue());
+
+  const Path corner = PathBuilder()
+                          .moveTo({0, 0})
+                          .lineTo({100, 0})
+                          .lineTo({100, 10})
+                          .lineTo({10, 10})
+                          .lineTo({10, 100})
+                          .lineTo({0, 100})
+                          .closePath()
+                          .build();
+  const Path square = PathBuilder().addRect(Box2d::FromXYWH(0, 0, 100, 100)).build();
+  for (const PathWorkBudget& budget : {all, none}) {
+    SCOPED_TRACE(testing::Message() << "work=" << budget.remaining());
+    EXPECT_THAT(intersects(corner, Box2d::FromXYWH(50, 50, 10, 10), budget), testing::IsFalse());
+    EXPECT_THAT(intersects(corner, Box2d::FromXYWH(50, 5, 10, 10), budget), testing::IsTrue());
+    EXPECT_THAT(intersects(square, Box2d::FromXYWH(50, 50, 10, 10), budget), testing::IsFalse())
+        << "No edge enters the rectangle";
+  }
+}
+
+/// @test All calls with one budget share it.
+TEST(PathOpsTest, PathWorkBudgetIsSharedBetweenCalls) {
+  const Path path = FillAboveDiagonal();
+  const Box2d belowDiagonal = Box2d::FromXYWH(80, 10, 10, 10);
+  const auto intersects = [&](PathWorkBudget& budget) {
+    return FilledPathIntersectsRect(path, FillRule::NonZero, Transform2d(), belowDiagonal, &budget);
+  };
+  const auto isTooComplex = [&](PathWorkBudget& budget) {
+    return FindFilledArea(path, FillRule::NonZero, Transform2d(), belowDiagonal,
+                          PathBooleanOptions().maxIntersections, &budget)
+        .tooComplex;
+  };
+  PathWorkBudget counter;
+  EXPECT_THAT(intersects(counter), testing::IsFalse());
+  const std::size_t workOfIntersects = PathWorkBudget().remaining() - counter.remaining();
+  counter = PathWorkBudget();
+  EXPECT_THAT(isTooComplex(counter), testing::IsFalse());
+  const std::size_t workOfFind = PathWorkBudget().remaining() - counter.remaining();
+
+  PathWorkBudget forOneIntersects(workOfIntersects);
+  EXPECT_THAT(intersects(forOneIntersects), testing::IsFalse());
+  EXPECT_THAT(intersects(forOneIntersects), testing::IsTrue());
+  PathWorkBudget forOneFind(workOfFind);
+  EXPECT_THAT(isTooComplex(forOneFind), testing::IsFalse());
+  EXPECT_THAT(isTooComplex(forOneFind), testing::IsTrue());
+}
+
+/// @test The long search for the intersections of two curves that are almost the same counts.
+TEST(PathOpsTest, PathWorkBudgetCountsTheSearchForIntersections) {
+  const auto workOf = [](const Vector2d& firstControl) {
+    const Path path = PathBuilder()
+                          .moveTo({0, 0})
+                          .curveTo({100, 10}, {300, 30}, {400, 40})
+                          .moveTo({0, 0})
+                          .curveTo(firstControl, {200, 20}, {400, 40})
+                          .build();
+    PathWorkBudget budget;
+    FindFilledArea(path, FillRule::NonZero, Transform2d::Scale(0.01), Box2d::FromXYWH(-1, -1, 6, 3),
+                   PathBooleanOptions().maxIntersections, &budget);
+    return PathWorkBudget().remaining() - budget.remaining();
+  };
+  EXPECT_THAT(workOf({150, 15}), testing::Gt(20 * workOf({150, 150})));
+}
+
 /// Matches the \ref FilledArea of a path that is not too complex.
 auto FilledAreaIs(auto boundsMatcher) {
   return AllOf(Field("bounds", &FilledArea::bounds, boundsMatcher),

@@ -13,6 +13,7 @@
 #include "donner/base/ParseDiagnostic.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Path.h"
+#include "donner/base/PathOps.h"
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
 #include "donner/css/MediaEnvironment.h"
@@ -127,6 +128,12 @@ public:
 private:
   std::size_t remaining_;
   std::size_t visitedCommands_ = 0;
+};
+
+/// The work that is left for one rectangle query, for all elements that it tests.
+struct RectQueryBudget {
+  StrokeHitBudget strokes = StrokeHitBudget::ForRectQuery();  ///< To build stroke outlines.
+  PathWorkBudget paths = PathWorkBudget();  ///< To compare fills and outlines with the rectangle.
 };
 
 /**
@@ -358,11 +365,12 @@ public:
    * @param rect Rectangle in the space that \p rectFromDocument maps to.
    * @param rectFromDocument Transform from document space to the space of \p rect.
    * @param match How the geometry has to lie relative to the rectangle.
-   * @param budget Outline work left for the query this call belongs to, see
-   *   \ref StrokeHitBudget::ForRectQuery.
+   * @param budget Work left for the query this call belongs to. When it is used up, elements are
+   *   judged by the bounds of their path segments. An element near the rectangle can then count as
+   *   intersecting it, and one that it encloses as not enclosed, but not the other way round.
    */
   bool matchesRect(Entity entity, const Box2d& rect, const Transform2d& rectFromDocument,
-                   RectMatch match, StrokeHitBudget& budget);
+                   RectMatch match, RectQueryBudget& budget);
 
   /// Light DOM counterparts of the hit's shadow ancestors, in event order.
   static std::vector<Entity> ShadowEventPath(const Registry& registry, Entity hit);

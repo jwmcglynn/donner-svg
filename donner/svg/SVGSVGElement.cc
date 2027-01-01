@@ -315,7 +315,7 @@ std::vector<SVGGraphicsElement> SVGSVGElement::elementsMatchingRect(
   }
   components::RenderingContext context(*handle_.registry());
   const components::StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(*handle_.registry());
-  components::StrokeHitBudget budget = components::StrokeHitBudget::ForRectQuery();
+  components::RectQueryBudget budget;
   VisitRectQueryElements(root.unsafeEntityHandle(), [&](EntityHandle handle) {
     if (handle.entity() != root.unsafeEntityHandle().entity() &&
         context.matchesRect(handle.entity(), rect, *rectFromDocument, match, budget)) {
@@ -338,7 +338,7 @@ bool SVGSVGElement::allContentMatchesRect(const SVGElement& element, const Box2d
   }
   components::RenderingContext context(*handle_.registry());
   const components::StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(*handle_.registry());
-  components::StrokeHitBudget budget = components::StrokeHitBudget::ForRectQuery();
+  components::RectQueryBudget budget;
   bool foundAny = false;
   bool allMatch = true;
   VisitRectQueryElements(element.unsafeEntityHandle(), [&](EntityHandle handle) {
