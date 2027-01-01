@@ -674,16 +674,16 @@ TEST_F(DocumentScriptsTest, FocusSeesChangesOfDisplayAtOnce) {
 TEST_F(DocumentScriptsTest, DrawAfterAScriptResizesAChildMatchesANewDocument) {
   // The group turns around a corner of its bounds, which change with the width of the child.
   const auto source = [](std::string_view width) {
-    return Source(R"(<g style="transform-box: fill-box; transform-origin: 100% 0;
-                               transform: rotate(30deg)" >
-                      <rect x = "10" y = "20" width = "8" height = "8" fill = "orange" /> <
-                      rect id = "child" x = "22" y = "20" height = "8" fill = "teal" width =
-                      ")" + std::string(width) + R"("/></g>
-                     <script>
-                       document.getElementById('root').addEventListener('click', () => {
-                         document.getElementById('child').setAttribute('width', '24');
-                       });
-                     </script>)",
+    return Source(R"svg(<g style="transform-box: fill-box; transform-origin: 100% 0;
+                                  transform: rotate(30deg)">
+                          <rect x="10" y="20" width="8" height="8" fill="orange"/>
+                          <rect id="child" x="22" y="20" height="8" fill="teal" width=")svg" +
+                      std::string(width) + R"svg("/></g>
+                        <script>
+                          document.getElementById('root').addEventListener('click', () => {
+                            document.getElementById('child').setAttribute('width', '24');
+                          });
+                        </script>)svg",
                   "width=\"64\" height=\"64\"");
   };
   const auto draw = [](svg::Renderer& renderer, SVGDocument& document) {
