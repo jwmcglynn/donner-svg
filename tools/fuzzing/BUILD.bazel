@@ -1,0 +1,33 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "fuzzing_tools",
+    srcs = glob(["*.py"]),
+)
+
+py_library(
+    name = "tool_test_case",
+    testonly = True,
+    srcs = ["tests/tool_test_case.py"],
+)
+
+# One target for each test file, so a new file runs in CI without a change here.
+#
+# tests/test_trigger_fuzz.py is not in the list. It starts trigger_fuzz.sh, which fetches
+# origin/main in the checkout of the caller.
+[
+    py_test(
+        name = test_file.removeprefix("tests/").removesuffix(".py"),
+        size = "small",
+        srcs = [test_file],
+        main = test_file,
+        deps = [
+            ":fuzzing_tools",
+            ":tool_test_case",
+        ],
+    )
+    for test_file in glob(
+        ["tests/test_*.py"],
+        exclude = ["tests/test_trigger_fuzz.py"],
+    )
+]
