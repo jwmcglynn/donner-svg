@@ -112,10 +112,11 @@ class FindFixedWaitsTest(unittest.TestCase):
                 self.assertEqual([(2, "sleep")], _find(path, code))
 
     def test_a_template_literal_of_several_lines_does_not_hide_code(self):
-        code = "const page = `<a href=\n'http://localhost/'>\n\\`//`; setTimeout(resolve, 5);"
-        self.assertEqual([(4, "sleep")], _find("donner/editor/wasm/tests/helper.mjs", code))
-        # Elsewhere a backtick is no literal. Two of them in comments enclose no text.
-        self.assertEqual([(3, "sleep")], _find(_TEST, "// a ` here\nusleep(1);  // usleep ` there"))
+        code = "const page = `<p>\nhttp://localhost/ \\`//`; setTimeout(resolve, 5);"
+        self.assertEqual([(3, "sleep")], _find("donner/editor/wasm/tests/helper.mjs", code))
+        # In C++ a backtick starts no literal.
+        self.assertEqual([(3, "sleep")],
+                         _find(_TEST, "#error a ` here\nusleep(1);\n// usleep(1) ` there"))
 
     def test_reads_test_sources_only(self):
         for path in (
@@ -237,7 +238,7 @@ class TablesTest(unittest.TestCase):
         note = (f"NOTE: {_TEST}: 1 fixed wait, but {check._OWN_PATH} lists 2\n"
                 "    Lower the number of this file in BACKLOG by 1")
         merged = self._git("rev-parse", "HEAD")
-        for result in (self._check(first, {_TEST: 2}, options=["--stale-is-note"]),
+        for result in (self._check(first, {_TEST: 2}, options=["--mismatch-is-note"]),
                        self._check(merged, {_TEST: 2})):
             self.assertEqual(0, result[0], result[1])
             self.assertIn(note, result[1])
@@ -267,7 +268,7 @@ class TablesTest(unittest.TestCase):
         note = (f"NOTE: {_TEST}: 2 fixed waits, but {check._OWN_PATH} allows 1\n"
                 f"  {_TEST}:1: sleep: {_SLEEP}  {_TEST}:2: sleep: {_SLEEP}")
         self._assert_passes(
-            self._check(check_landed, {_TEST: 1}, options=["--stale-is-note"]), note,
+            self._check(check_landed, {_TEST: 1}, options=["--mismatch-is-note"]), note,
             "Replace the wait that is too many. The number in BACKLOG may not grow.")
 
         # 3. Later changes that touch a test did nothing wrong.
@@ -326,7 +327,7 @@ class TablesTest(unittest.TestCase):
         gone = f"{_TEST}: listed in {check._OWN_PATH}, but there is no such test source"
         self._assert_fails(self._check(before, {_TEST: 1, _OTHER: 1}), gone, "1 problem(s)")
         self._assert_passes(self._check(before, {_TEST: 1, _OTHER: 1},
-                                        options=["--stale-is-note"]), "NOTE: " + gone)
+                                        options=["--mismatch-is-note"]), "NOTE: " + gone)
         self._git("commit", "-q", "-m", "remove a test")
         self._assert_passes(self._check("HEAD", {_TEST: 1, _OTHER: 1}), "NOTE: " + gone)
         # An entry that is new since the base is a mistake of this change.

@@ -190,7 +190,7 @@ class LintChangesTest(unittest.TestCase):
             with self.subTest(path=path), mock.patch.dict(os.environ, {"GITHUB_REF": ""}):
                 checks = dict(lint.commands([path], self.base))
                 self.assertEqual(checks.get("Check fixed waits in tests"), command)
-        for ref, options in (("refs/heads/main", ["--stale-is-note"]),
+        for ref, options in (("refs/heads/main", ["--mismatch-is-note"]),
                              ("refs/pull/1/merge", []), ("refs/heads/feature", [])):
             with self.subTest(ref=ref), mock.patch.dict(os.environ, {"GITHUB_REF": ref}):
                 checks = dict(lint.commands(["tools/example_tests.py"], self.base))

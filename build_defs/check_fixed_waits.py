@@ -10,18 +10,26 @@ two tables:
   BACKLOG  Waits from before this check that somebody still has to replace. It may only shrink. A
            number that grew since the base commit fails, and so does a new file.
 
-The change that removes a wait also lowers the number, or the check fails. But two changes can each
-remove a wait from one file and lower the number from 3 to 2. Git merges them without a conflict,
-and then the number is too high by one. That is only a note on main (--stale-is-note) and for
-changes that did not cause it. A new wait fails also under a number that is too high.
+The change that removes a wait also lowers the number, or the check fails. A new wait fails also
+under a number that is too high.
 
-Usage: python3 build_defs/check_fixed_waits.py --base-ref COMMIT [--stale-is-note]
+A change fails only for what it did itself. Two changes that are right by themselves can leave a
+wrong number on main:
+  - Too high: each removes a wait from one file and lowers the number from 3 to 2. Git merges them
+    without a conflict.
+  - Too low: one adds a wait, and merges with a lint result from before this check or before a
+    change of its patterns.
+That is a note for later changes, and on main (--mismatch-is-note).
+
+Usage: python3 build_defs/check_fixed_waits.py --base-ref COMMIT [--mismatch-is-note]
 Run it from the repository root. tools/lint.sh passes the commit that it compares complexity and
 comments with, and the Lint workflow passes the base of the tested merge. A base that cannot be read
 is an error.
 
 It does not find:
   - a wait behind a function of the test, such as `settle(200)`, where only the function counts;
+  - a time limit behind a name, `wait_for(kStuck)` or `wait_for(lock, timeout, ...)`, because most
+    of these names are guards that only end a hang;
   - a loop that spins, yields or runs frames until a clock has passed;
   - a timer with an arrow function, `setTimeout(() => ...)`, which is often a deadline;
   - a wait in measuring programs (see _MEASURING) and in product code.
@@ -139,7 +147,7 @@ BACKLOG = {
     "donner/svg/renderer/tests/RendererSnapshot_tests.cc": 3,
     "donner/svg/tests/SVGDocumentConcurrency_tests.cc": 1,
     "donner/svg/tool/DonnerSvgTool_tests.cc": 2,
-    "examples/svg_viewer_test.mjs": 1,
+    "examples/svg_viewer_test.mjs": 2,
     "tools/cmake/gen_cmakelists_test.py": 1,
     "tools/fuzzing/tests/test_run_continuous_fuzz.py": 4,
     "tools/mcp-servers/editor-control/EditorControlSession_tests.cc": 2,
@@ -219,13 +227,15 @@ _RULES = (
 _SOURCE_SUFFIXES = _CPP + _JS + _PYTHON + _SHELL
 
 # Whichever starts first wins, so a comment marker inside a literal is text.
-_C_LEXEME = re.compile(
+_C_LEXEME_PATTERN = (
     r"//[^\n]*|/\*.*?(?:\*/|\Z)"
     r'|R"(?P<delimiter>[^()\\\s"]{0,16})\(.*?\)(?P=delimiter)"'
     r'|"(?:\\.|[^"\\\n])*"'
-    r"|(?<!\w)'(?:\\.|[^'\\\n])*'",
-    re.DOTALL,
+    r"|(?<!\w)'(?:\\.|[^'\\\n])*'"
 )
+_C_LEXEME = re.compile(_C_LEXEME_PATTERN, re.DOTALL)
+# A template literal inside the ${} of another one ends the outer one too early.
+_JS_LEXEME = re.compile(_C_LEXEME_PATTERN + r"|`(?:\\.|[^`\\])*`", re.DOTALL)
 _HASH_COMMENT_LINE = re.compile(r"^[ \t]*#[^\n]*", re.MULTILINE)
 
 FixedWait = collections.namedtuple("FixedWait", "line kind advice text")
@@ -250,7 +260,7 @@ def _blank_comments(path, source):
     """Blanks the comments and keeps every line. Literals stay, because they can hold a script."""
     if path.endswith(_PYTHON + _SHELL):
         return _HASH_COMMENT_LINE.sub(_blank, source)
-    return _C_LEXEME.sub(
+    return (_JS_LEXEME if path.endswith(_JS) else _C_LEXEME).sub(
         lambda match: _blank(match) if match.group(0).startswith("/") else match.group(0), source
     )
 
@@ -287,7 +297,7 @@ def _source_files():
 
 
 def _table_problems(found):
-    """Entries that are malformed or name no file with fixed waits."""
+    """Entries that are malformed."""
     problems = []
     for path in sorted(set(ALLOWED) | set(BACKLOG)):
         allowed, reason = ALLOWED.get(path, (None, "none needed"))
@@ -295,10 +305,18 @@ def _table_problems(found):
             problems.append(f"{path}: the number in {_OWN_PATH} is 0; remove the entry")
         if not reason.strip():
             problems.append(f"{path}: the entry in ALLOWED needs a reason")
-        if path not in found:
-            problems.append(f"{path}: listed in {_OWN_PATH}, but there is no such test source; "
-                            "remove the entry or move it to the new path")
     return problems
+
+
+def _check_files(found, base, mismatch_is_note):
+    """(problem, note) for each entry that names no test source; one of the two is None."""
+    results = []
+    for path in sorted((set(ALLOWED) | set(BACKLOG)) - set(found)):
+        message = (f"{path}: listed in {_OWN_PATH}, but there is no such test source; "
+                   "remove the entry or move it to the new path")
+        is_note = mismatch_is_note or (base and base.was_listed_without_file(path))
+        results.append((None, message) if is_note else (message, None))
+    return results
 
 
 def _plural(number):
@@ -340,6 +358,10 @@ class _Base:
         self._backlog = _table_of(source, "BACKLOG")
         self._renames = {}
         self._changed = set()
+        listed = _git("ls-tree", "-r", "-z", "--name-only", ref)
+        if listed.returncode:
+            raise ValueError(listed.stderr.decode().strip())
+        self._files = {os.fsdecode(path) for path in listed.stdout.split(b"\0") if path}
         diff = _git("diff", "--name-status", "--find-renames", "-z", ref, "--")
         if diff.returncode:
             raise ValueError(diff.stderr.decode().strip())
@@ -362,12 +384,18 @@ class _Base:
 
     def count(self, path, number):
         """The fixed waits of this file at the base. `number` is the count now."""
+        if self._path(path) not in self._files:
+            return 0
         if path not in self._changed and path not in self._renames:
             return number
         shown = _git("show", f"{self.ref}:{self._path(path)}")
         if shown.returncode:
-            return 0
+            raise SystemExit(f"ERROR: cannot read {self._path(path)} at {self.ref}: "
+                             + shown.stderr.decode().strip())
         return len(find_fixed_waits(path, shown.stdout.decode(errors="replace")))
+
+    def was_listed_without_file(self, path):
+        return path not in self._files and (path in self._allowed or path in self._backlog)
 
 
 def _read_base(ref):
@@ -389,28 +417,35 @@ def _read_base(ref):
                          f"{_OWN_PATH} at {ref}: {error}") from error
 
 
-def _check_count(path, waits, base, stale_is_note):
+def _check_count(path, waits, base, mismatch_is_note):
     """(problem, note) about the number of fixed waits of one file; each can be None."""
     number = len(waits)
     allowed = ALLOWED.get(path, (0, ""))[0]
     expected = allowed + BACKLOG.get(path, 0)
+    # How far the number in the tables was off before this change, and the waits that it adds.
+    mismatch_before = added = 0
+    if base:
+        before = base.count(path, number)
+        mismatch_before = before - base.allowed(path) - base.backlog(path)
+        added = number - before - max(0, allowed - base.allowed(path))
+
     if number > expected:
-        return _listing(f"{path}: {_plural(number)}, but {_OWN_PATH} allows {expected}",
-                        path, waits), None
-
-    before = base.count(path, number) if base else number
-    listed_again = base and BACKLOG.get(path, 0) > base.backlog(path)  # See _growth_problems().
-    if base and not listed_again and number - before > max(0, allowed - base.allowed(path)):
+        message = _listing(f"{path}: {_plural(number)}, but {_OWN_PATH} allows {expected}",
+                           path, waits)
+        is_problem = number - expected > max(0, mismatch_before)
+        if not is_problem or mismatch_is_note:
+            message += ("\n    Replace the wait that is too many. The number in BACKLOG may not "
+                        "grow.")
+    elif added > 0 and BACKLOG.get(path, 0) <= base.backlog(path):  # Or see _growth_problems().
         # The listed number was too high, so it does not show the new wait.
-        return _listing(f"{path}: {_plural(number)}, but {before} at {base.ref}", path, waits), None
-    if number == expected:
+        message = _listing(f"{path}: {_plural(number)}, but {before} at {base.ref}", path, waits)
+        is_problem = True
+    elif number < expected:
+        message = _too_high(path, number, expected)
+        is_problem = expected - number > max(0, -mismatch_before)
+    else:
         return None, None
-
-    stale_before = base.allowed(path) + base.backlog(path) - before if base else 0
-    message = _too_high(path, number, expected)
-    if stale_is_note or expected - number <= stale_before:
-        return None, message
-    return message, None
+    return (message, None) if is_problem and not mismatch_is_note else (None, message)
 
 
 def _growth_problems(base):
@@ -424,8 +459,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--base-ref", required=True, help="commit to compare with")
-    parser.add_argument("--stale-is-note", action="store_true",
-                        help="a number that is too high never fails; for runs on main")
+    parser.add_argument("--mismatch-is-note", action="store_true",
+                        help="a number in the tables that does not fit its file never fails; for "
+                             "runs on main")
     args = parser.parse_args(argv)
 
     base = _read_base(args.base_ref)
@@ -433,7 +469,8 @@ def main(argv=None):
     for path in _source_files():
         with open(path, encoding="utf-8", errors="replace") as file:
             found[path] = find_fixed_waits(path, file.read())
-    results = [_check_count(path, found[path], base, args.stale_is_note) for path in found]
+    results = _check_files(found, base, args.mismatch_is_note)
+    results += [_check_count(path, found[path], base, args.mismatch_is_note) for path in found]
     problems = _table_problems(found) + [problem for problem, _ in results if problem]
     problems += _growth_problems(base) if base else []
     for problem in problems:

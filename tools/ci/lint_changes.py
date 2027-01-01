@@ -154,9 +154,9 @@ def fixed_wait_commands(paths, base):
     # The check compares whole files with its tables, also for a deleted file, and takes about 2 s.
     if "build_defs/check_fixed_waits.py" not in paths and not any(fixed_wait_path(p) for p in paths):
         return
-    # Two pull requests can each lower a number from the same value. Nobody can fix that before
-    # main has both, so it must not turn main red.
-    on_main = ["--stale-is-note"] if os.environ.get("GITHUB_REF") == "refs/heads/main" else []
+    # A number in the tables can be wrong because of two pull requests, each right by itself. Nobody
+    # can fix that before main has both, so it must not turn main red.
+    on_main = ["--mismatch-is-note"] if os.environ.get("GITHUB_REF") == "refs/heads/main" else []
     yield "Check fixed waits in tests", [sys.executable, "build_defs/check_fixed_waits.py", "--base-ref", base,
                                          *on_main]
 
