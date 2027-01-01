@@ -66,10 +66,6 @@ struct GeodeGpuContext {
   /// lazily-built pipeline through \ref geodeDevice.
   GeodeMaskPipeline* maskPipelineOverride = nullptr;
 
-  // Counter helpers: exact forwarders to the GeodeDevice counter hooks so counter behavior is
-  // unchanged by the migration; cheap no-ops when `geodeDevice` is null. Defined in
-  // GeodeDevice.cc, where GeodeDevice is complete.
-
   /// Forwards to `GeodeDevice::countBuffer` when wired.
   void countBuffer() const;
   /// Forwards to `GeodeDevice::countTexture` when wired.
@@ -101,8 +97,8 @@ struct GeodeGpuContext {
  * fails closed on a destroyed handle, so this keepalive is mandatory-by-validation.
  */
 struct GeodeTransientResources {
-  // Deques, not vectors: `retain` hands out references that stay bound until the frame's submit
-  // returns, and a vector's reallocation on push_back would dangle every earlier one.
+  // INVARIANT: Keep these as deques. `retain` returns references that callers use after they retain
+  // more handles, and a vector that grows would leave them dangling.
   std::deque<gpu::Buffer> buffers;        //!< Retained transient buffers.
   std::deque<gpu::Texture> textures;      //!< Retained transient textures.
   std::deque<gpu::TextureView> views;     //!< Retained transient texture views.

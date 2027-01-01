@@ -497,7 +497,8 @@ tiny_skia::filter::GraphPrimitive ConvertPrimitive(const fp::ConvolveMatrix& pri
   convolveMatrix.targetY = primitive.targetY.value_or(primitive.orderY / 2);
   ApplyConvolveKernelUnitLength(convolveMatrix, primitive, state);
 
-  // Filter Effects 1 section 9.9: a specified divisor of 0 uses the default value.
+  // SPEC: Filter Effects 1, section 9.9 (Filter primitive feConvolveMatrix): a divisor of 0 uses
+  // the default value.
   if (primitive.divisor.has_value() && *primitive.divisor != 0.0) {
     convolveMatrix.divisor = *primitive.divisor;
   } else {
@@ -820,8 +821,9 @@ tiny_skia::filter::FilterGraph CreateExecutableGraph(const FilterConversionConte
 void SetSubregionFromUserRect(double userX, double userY, double userWidth, double userHeight,
                               const FilterConversionContext& context,
                               tiny_skia::filter::GraphNode& graphNode) {
-  // Filter Effects 1 section 9.4: a zero or negative width/height disables the primitive.
-  // Reject before transformBox so negative sizes are not normalized into a positive region.
+  // SPEC: Filter Effects 1, section 9.4 (Filter primitive subregion): a zero or negative width or
+  // height disables the primitive. Reject it before transformBox, which would normalize a negative
+  // size into a positive region.
   if (!(userWidth > 0.0) || !(userHeight > 0.0)) {
     graphNode.subregion = tiny_skia::filter::PixelRect{0.0, 0.0, 0.0, 0.0};
     graphNode.userSpaceSubregion = tiny_skia::filter::PixelRect{userX, userY, 0.0, 0.0};
@@ -958,8 +960,9 @@ bool ApplyTransformedShadowToPixmap(tiny_skia::Pixmap& pixmap,
                                     const Box2d& localFilterRegion, const Vector2d& paddedSize) {
   Box2d workRegion = localFilterRegion;
   if (graphs.preservePaddedBlur) {
-    // Crop the input to the native touched-pixel region. The synthetic primitive stages of an
-    // explicit drop shadow can then retain the blur in the padding until the offset moves it.
+    // INVARIANT: The internal stages of an explicit drop shadow run on the whole padded raster, so
+    // that the padding keeps the blur until the offset moves it. Crop the input to the pixels that
+    // the filter region touches here, because that work region no longer does it.
     const Box2d source = localFromFilter.transformBox(localFilterRegion);
     const Box2d touchedPixels(
         Vector2d(std::floor(source.topLeft.x), std::floor(source.topLeft.y)),
@@ -1015,8 +1018,8 @@ void ClipFilterOutputToRegion(tiny_skia::Pixmap& pixmap, const std::optional<Box
   const Box2d pixelRegion = deviceFromFilter.transformBox(*filterRegion);
   const int width = static_cast<int>(pixmap.width());
   const int height = static_cast<int>(pixmap.height());
-  // Clamp both sides so a fully offscreen region collapses to an empty kept rectangle without an
-  // out-of-bounds clear.
+  // INVARIANT: Clamp both sides to the raster. A region that is fully offscreen then keeps nothing,
+  // and the clears below stay in bounds.
   const auto firstPixelAtOrBeyond = [](double edge, int limit) {
     if (std::isnan(edge) || edge <= 0.5) {
       return 0;

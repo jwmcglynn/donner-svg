@@ -189,10 +189,10 @@ bool envMatchesValue(std::string_view value, std::string_view expectation) {
   return !value.empty() && containsIgnoreCase(value, expectation);
 }
 
+/// The size of the terminal that a standard stream is connected to. Stderr comes first, because it
+/// is the most likely to reach the terminal when tests run. `isatty` is not checked, because some
+/// terminals answer the ioctl even if it returns false.
 std::optional<winsize> tryGetWindowSize() {
-  // Try stderr first (most likely to be connected to the terminal when running tests),
-  // then stdout, then stdin. Try ioctl even if isatty returns false, as some terminals
-  // may still respond.
   for (int fd : {STDERR_FILENO, STDOUT_FILENO, STDIN_FILENO}) {
     struct winsize w;
     if (ioctl(fd, TIOCGWINSZ, &w) == 0 && w.ws_col > 0 && w.ws_row > 0) {
@@ -233,36 +233,34 @@ double calculateAutoScale(int imageWidth, int imageHeight, const TerminalImageVi
   const int cellHeight =
       mode == TerminalPixelMode::kQuarterPixel ? kQuarterPixelHeight : kHalfPixelHeight;
 
-  // Adjust vertical scale factor based on cell width to maintain consistent aspect ratio across
-  // pixel modes. Quarter-pixel mode (2x2) uses the configured factor, while half-pixel mode (1x2)
-  // needs double the vertical scaling to compensate for the narrower cells.
+  // INVARIANT: sampleImage() must use the same vertical scale, or the scaled image does not fit the
+  // terminal. A half-pixel cell (1x2) has half the columns of a quarter-pixel cell (2x2), so its
+  // vertical scale is doubled to keep the aspect ratio.
   const double modeAdjustedVerticalScale =
       config.verticalScaleFactor * (static_cast<double>(kQuarterPixelWidth) / cellWidth);
 
-  // Target size: use the smaller of actual terminal size and configured max
-  // This ensures images fit within the terminal while respecting the max bounds
   const int targetColumns = std::min(terminalSize.columns, config.maxTerminalWidth);
   const int targetRows = std::min(terminalSize.rows, config.maxTerminalHeight);
 
-  // Calculate scale to fit within target, accounting for vertical scale factor
   const double scaleForWidth = (static_cast<double>(targetColumns) * cellWidth) / imageWidth;
   const double scaleForHeight =
       (static_cast<double>(targetRows) * cellHeight) / (imageHeight * modeAdjustedVerticalScale);
 
-  // Use the smaller scale to ensure image fits in both dimensions
   return std::min(scaleForWidth, scaleForHeight);
 }
 
+/// Detect the terminal's capabilities from the environment. Inline images are enabled only for
+/// terminals that support the iTerm2 protocol by default. VS Code is not one of them, because it
+/// needs the setting `terminal.integrated.enableImages`. `DONNER_FORCE_ITERM_IMAGES` overrides the
+/// detection of inline image support: `1` or `true` enables it, any other value disables it.
 TerminalCapabilities detectCapabilitiesFromEnvironment() {
   TerminalCapabilities capabilities{};
 
-  // Allow manual override via environment variable for testing
   const char* forceIterm = std::getenv("DONNER_FORCE_ITERM_IMAGES");
   if (forceIterm && *forceIterm != '\0') {
     const bool enabled = std::strcmp(forceIterm, "1") == 0 || std::strcmp(forceIterm, "true") == 0;
     capabilities.supportsITermInlineImages = enabled;
 
-    // Still detect true color support normally
     const char* colorTerm = std::getenv("COLORTERM");
     const std::string_view colorTermView =
         colorTerm == nullptr ? std::string_view() : std::string_view(colorTerm);
@@ -287,13 +285,10 @@ TerminalCapabilities detectCapabilitiesFromEnvironment() {
   const std::string_view lcTerminalView =
       lcTerminal == nullptr ? std::string_view() : std::string_view(lcTerminal);
 
-  // Detect terminals that support iTerm2 inline image protocol BY DEFAULT
-  // Note: VSCode requires terminal.integrated.enableImages=true, so we don't auto-enable it
   const bool isITerm =
       envMatchesValue(termProgramView, "iterm") || envMatchesValue(lcTerminalView, "iterm2");
   const bool isWezTerm = envMatchesValue(termProgramView, "wezterm");
 
-  // Only auto-enable for terminals that support images by default
   capabilities.supportsITermInlineImages = isITerm || isWezTerm;
 
   const char* colorTerm = std::getenv("COLORTERM");
@@ -353,7 +348,6 @@ TerminalCellSize TerminalImageViewer::DetectTerminalCellSize() {
 
 TerminalImage TerminalImageViewer::sampleImage(const TerminalImageView& image,
                                                const TerminalImageViewerConfig& config) const {
-  // Calculate the appropriate scale factor
   double effectiveScale = config.scale;
   if (config.autoScale) {
     const TerminalSize terminalSize = detectTerminalSize();
@@ -366,14 +360,11 @@ TerminalImage TerminalImageViewer::sampleImage(const TerminalImageView& image,
   const int cellHeight =
       mode == TerminalPixelMode::kQuarterPixel ? kQuarterPixelHeight : kHalfPixelHeight;
 
-  // Adjust vertical scale factor based on cell width to maintain consistent aspect ratio across
-  // pixel modes. Quarter-pixel mode (2x2) uses the configured factor, while half-pixel mode (1x2)
-  // needs double the vertical scaling to compensate for the narrower cells.
+  // INVARIANT: This must be the same vertical scale as in calculateAutoScale(), or an image that is
+  // scaled automatically does not fit the terminal.
   const double modeAdjustedVerticalScale =
       config.verticalScaleFactor * (static_cast<double>(kQuarterPixelWidth) / cellWidth);
 
-  // Apply overall scale factor and vertical scaling factor to account for terminal character
-  // aspect ratio
   const int scaledWidth = static_cast<int>(static_cast<double>(image.width) * effectiveScale);
   const int scaledHeight = static_cast<int>(static_cast<double>(image.height) * effectiveScale *
                                             modeAdjustedVerticalScale);
@@ -384,16 +375,13 @@ TerminalImage TerminalImageViewer::sampleImage(const TerminalImageView& image,
   std::vector<TerminalCell> cells;
   cells.reserve(static_cast<size_t>(columns * rows));
 
-  // Inverse scaling to map from terminal space back to image space
   const double xScale = 1.0 / effectiveScale;
   const double yScale = 1.0 / (effectiveScale * modeAdjustedVerticalScale);
 
   for (int row = 0; row < rows; ++row) {
-    // Map scaled row position back to original image coordinates
     const int startY = static_cast<int>(static_cast<double>(row * cellHeight) * yScale);
 
     for (int column = 0; column < columns; ++column) {
-      // Map scaled column position back to original image coordinates
       const int startX = static_cast<int>(static_cast<double>(column * cellWidth) * xScale);
 
       QuarterBlock quarters{};
@@ -546,41 +534,35 @@ void TerminalImageViewer::renderSampled(const TerminalImage& sampledImage, std::
 int TerminalImageViewer::calculateITermImageRows(int imageWidth, int imageHeight, int widthPercent,
                                                  const TerminalSize& terminalSize,
                                                  const TerminalCellSize& cellSize) const {
-  // Calculate display width in pixels based on percentage
   const int displayWidthPixels = (terminalSize.columns * cellSize.widthPixels * widthPercent) / 100;
 
-  // Calculate display height maintaining aspect ratio
   const double aspectRatio = static_cast<double>(imageHeight) / static_cast<double>(imageWidth);
   const int displayHeightPixels = static_cast<int>(displayWidthPixels * aspectRatio);
 
-  // Convert to rows, rounding up
   const int rows = (displayHeightPixels + cellSize.heightPixels - 1) / cellSize.heightPixels;
 
   return rows;
 }
 
+/// Write \p image as a PNG in one escape sequence of the iTerm2 inline images protocol,
+/// `ESC ] 1337 ; File = <arguments> : <base64 file> BEL`. The protocol requires the name to be
+/// base64 too. See https://iterm2.com/documentation-images.html.
 void TerminalImageViewer::renderITermInlineImage(const TerminalImageView& image,
                                                  std::ostream& output,
                                                  const TerminalImageViewerConfig& config) const {
-  // Encode to PNG in memory
   const std::vector<uint8_t> pngData = RendererImageIO::writeRgbaPixelsToPngMemory(
       image.data, image.width, image.height, image.strideInPixels);
 
-  // Build the iTerm2 inline image escape sequence
-  // Format: ESC ] 1337 ; File = inline=1[;name=<base64>][;width=N][;height=N] : <base64> BEL
   output << "\x1b]1337;File=inline=1";
 
-  // Include image name if provided (must be base64-encoded per iTerm2 spec)
   if (!config.imageName.empty()) {
     const std::string encodedName = EncodeBase64Data(std::span(
         reinterpret_cast<const uint8_t*>(config.imageName.data()), config.imageName.size()));
     output << ";name=" + encodedName;
   }
 
-  // Add size parameters (using percentage for width, auto for height for best quality)
   output << ";width=30%;height=auto:";
 
-  // Base64 encode the PNG data
   const std::string base64Data = EncodeBase64Data(std::span(pngData));
   output << base64Data;
   output << "\a";
