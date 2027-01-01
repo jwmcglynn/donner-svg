@@ -26,10 +26,31 @@ from run_continuous_fuzz import FuzzerTarget
 LABEL = "//donner/test:parser_fuzzer_bin"
 TOKEN = "token-of-the-reporter"
 
-FAKE_BAZEL = f"""#!/bin/sh
-echo "bazel ${{GH_TOKEN:-none}}" >> "$TEST_LOG/tokens"
-[ "$1" = query ] && echo "{LABEL}"
-exit 0
+# Knows the fuzzers of a file, and for each "built", "broken" or "incompatible". Like Bazel, it refuses
+# an incompatible target that is named, unless it may skip it, and stops at the first broken one,
+# unless it may go on.
+FAKE_BAZEL = """
+import json, os, sys
+log = os.environ["TEST_LOG"]
+with open(os.path.join(log, "tokens"), "a") as tokens:
+    print("bazel", os.environ.get("GH_TOKEN", "none"), file=tokens)
+fuzzers = json.load(open(os.path.join(log, "fuzzers.json")))
+if sys.argv[1] == "query":
+    print("\\n".join(fuzzers))
+    sys.exit(0)
+states = [fuzzers[argument] for argument in sys.argv if argument in fuzzers]
+if "incompatible" in states and "--skip_incompatible_explicit_targets" not in sys.argv:
+    sys.exit("ERROR: target is incompatible and cannot be built, but was explicitly requested")
+events = [a.split("=", 1)[1] for a in sys.argv if a.startswith("--build_event_json_file=")]
+with open(events[0] if events else os.devnull, "w") as file:
+    print(json.dumps({"id": {"started": {}}, "started": {}}), file=file)
+    for label, state in fuzzers.items():
+        outcome = {"built": {"completed": {"success": True}}, "broken": {"completed": {}},
+                   "incompatible": {"aborted": {"reason": "SKIPPED"}}}[state]
+        if state == "built" and "broken" in states and "--keep_going" not in sys.argv:
+            outcome = {"aborted": {"reason": "INCOMPLETE"}}
+        print(json.dumps({"id": {"targetCompleted": {"label": label}}, **outcome}), file=file)
+sys.exit("ERROR: Build did NOT complete successfully" if "broken" in states else 0)
 """
 
 # Keeps the issues in a file. Knows the call of `gh issue create` and the two calls of `gh api`.
@@ -139,7 +160,8 @@ class FuzzingToolsTest(unittest.TestCase):
         self.fuzzer = self.repo / "bazel-bin" / "donner" / "test" / "parser_fuzzer_bin"
         self.fuzzer.parent.mkdir(parents=True)
         self.script(self.fuzzer, FAKE_FUZZER)
-        self.script(self.bin / "bazel", FAKE_BAZEL)
+        self.python_script(self.bin / "bazel", FAKE_BAZEL)
+        self.set_fuzzers(parser_fuzzer="built")
         self.python_script(self.bin / "gh", FAKE_GH)
         self.python_script(self.bin / "bwrap", FAKE_BWRAP)
         self.script(self.bin / "python3", f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
@@ -165,6 +187,13 @@ class FuzzingToolsTest(unittest.TestCase):
 
     def commit(self) -> None:
         self.git("commit", "-q", "--allow-empty", "-m", "Fixture")
+
+    def set_fuzzers(self, **states: str) -> None:
+        """The fuzzers of the repository. Each has a binary, which can be left from an old build."""
+        self.log.joinpath("fuzzers.json").write_text(json.dumps(
+            {f"//donner/test:{name}_bin": state for name, state in states.items()}))
+        for name in states:
+            self.script(self.fuzzer.with_name(f"{name}_bin"), FAKE_FUZZER)
 
     def set_github(self, **changes) -> None:
         path = self.log / "github.json"
@@ -560,6 +589,39 @@ exit 77
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("Another trigger is running", result.stdout)
         self.assertNotIn("would start fuzzing", result.stdout)
+
+    def run_fuzzers(self) -> tuple[subprocess.CompletedProcess, dict]:
+        """A soak without crashes, and its report. An empty report if there was no soak."""
+        self.set_found("fine")
+        result = self.run_tool("run_continuous_fuzz.py", "--fuzzer-time=5")
+        reports = list((self.state / "runs").glob("*/run_report.json"))
+        return result, json.loads(reports[0].read_text()) if reports else {}
+
+    def test_fuzzers_of_another_configuration_are_named_and_the_others_run(self):
+        self.set_fuzzers(first_fuzzer="built", other_fuzzer="incompatible", last_fuzzer="built")
+        result, report = self.run_fuzzers()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual([fuzzer["name"] for fuzzer in report.get("fuzzers", [])],
+                         ["first_fuzzer", "last_fuzzer"], "the old binary must not run")
+        self.assertEqual(report["skipped"], ["other_fuzzer"])
+        self.assertIn("cannot be built in this configuration: other_fuzzer", result.stdout)
+
+    def test_fuzzer_with_a_build_error_fails_the_run_but_the_others_run(self):
+        self.set_fuzzers(first_fuzzer="built", broken_fuzzer="broken")
+        result, report = self.run_fuzzers()
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual({fuzzer["name"]: fuzzer["exit_reason"] for fuzzer in report.get("fuzzers", [])},
+                         {"broken_fuzzer": "no_binary", "first_fuzzer": "completed"}, result.stdout)
+        self.assertIn("not built: //donner/test:broken_fuzzer_bin", result.stdout)
+
+    def test_run_without_any_fuzzer_fails(self):
+        for state in ("broken", "incompatible"):
+            with self.subTest(state):
+                self.set_fuzzers(only_fuzzer=state)
+                result, report = self.run_fuzzers()
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertEqual(report, {})
+                self.assertIn("No fuzzer to run", result.stdout)
 
     def test_run_fails_when_a_fuzzer_does_not_start(self):
         self.script(self.fuzzer, "#!/bin/sh\nexit 127\n")
