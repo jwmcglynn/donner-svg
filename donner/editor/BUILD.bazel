@@ -1342,6 +1342,7 @@ donner_cc_library(
     srcs = ["EditorImportDispatch.cc"],
     hdrs = ["EditorImportDispatch.h"],
     implementation_deps = [
+        ":browser_file_dialog",
         "//donner/editor/ai_import",
         "//donner/editor/psd_import",
         "//donner/svg/parser",

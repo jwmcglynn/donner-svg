@@ -4,12 +4,21 @@
 #include <cstring>
 #include <utility>
 
+#include "donner/editor/BrowserFileDialog.h"
 #include "donner/editor/ai_import/AiToSvgConverter.h"
 #include "donner/editor/psd_import/PsdImporter.h"
 #include "donner/svg/parser/SVGParser.h"
 
 namespace donner::editor {
 namespace {
+
+/// Largest SVG that an import may produce. The browser editor cannot save a larger one, and each
+/// character of the source pane takes several bytes of its small fixed heap.
+#ifdef __EMSCRIPTEN__
+constexpr std::size_t kMaximumImportedSvgBytes = BrowserFileDialog::kMaximumSourceBytes;
+#else
+constexpr std::size_t kMaximumImportedSvgBytes = svg::parser::SVGParser::kDefaultMaximumInputSize;
+#endif
 
 char ToAsciiLower(char ch) {
   return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch + ('a' - 'A')) : ch;
@@ -50,7 +59,11 @@ bool StartsWithPdfSignature(std::span<const uint8_t> bytes) {
 Expected<EditorImportedDocument, EditorImportError> ImportPsdBytes(std::span<const uint8_t> bytes,
                                                                    std::string_view /*filename*/) {
   psd_import::PsdImportOptions options;
-  options.limits.maxOutputSvgBytes = svg::parser::SVGParser::kDefaultMaximumInputSize;
+#ifdef __EMSCRIPTEN__
+  options.limits = psd_import::BrowserPsdImportLimits();
+#endif
+  options.limits.maxOutputSvgBytes =
+      std::min(options.limits.maxOutputSvgBytes, kMaximumImportedSvgBytes);
   auto result = psd_import::ImportPsdToSvg(bytes, options);
   if (!result) {
     return Unexpected(EditorImportError{
@@ -72,8 +85,7 @@ Expected<EditorImportedDocument, EditorImportError> ImportPsdBytes(std::span<con
 Expected<EditorImportedDocument, EditorImportError> ImportAiBytes(std::span<const uint8_t> bytes,
                                                                   std::string_view /*filename*/) {
   ai_import::AiImportLimits limits;
-  limits.maxSvgOutputBytes =
-      std::min(limits.maxSvgOutputBytes, svg::parser::SVGParser::kDefaultMaximumInputSize);
+  limits.maxSvgOutputBytes = std::min(limits.maxSvgOutputBytes, kMaximumImportedSvgBytes);
   auto result = ai_import::ConvertAiToSvg(bytes, limits);
   if (!result) {
     return Unexpected(EditorImportError{
@@ -145,7 +157,7 @@ Expected<EditorImportedDocument, EditorImportError> EditorImportDispatch::import
     if (!imported) {
       return imported;
     }
-    if (imported->svg.size() > svg::parser::SVGParser::kDefaultMaximumInputSize) {
+    if (imported->svg.size() > kMaximumImportedSvgBytes) {
       return Unexpected(EditorImportError{
           .format = format,
           .message = "Converted SVG exceeds the maximum supported size.",

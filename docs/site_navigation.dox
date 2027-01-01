@@ -107,6 +107,7 @@ kept separate from project-internal developer notes, design history, tooling, an
 
 - \subpage EditorArchitecture
 - \subpage StructuredSourceEditing
+- \subpage PhotoshopImport
 - \subpage EditorSourceFocus
 - \subpage EditorDesignLanguage
 - \subpage EditorVisualDebugging
