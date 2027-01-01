@@ -21,6 +21,9 @@
 namespace donner::svg {
 namespace {
 
+using editor::tests::CompareBitmapToBitmap;
+using editor::tests::PixelmatchIdentityParams;
+
 /// Draws a 32x32 document that holds \p content.
 RendererBitmap Draw(std::string_view content) {
   ParseWarningSink warnings = ParseWarningSink::Disabled();
@@ -35,14 +38,6 @@ RendererBitmap Draw(std::string_view content) {
   return renderer.takeSnapshot();
 }
 
-void ExpectSameDrawing(std::string_view content, std::string_view expectedContent,
-                       std::string_view label) {
-  SCOPED_TRACE(label);
-  editor::tests::CompareBitmapToBitmap(Draw(content), Draw(expectedContent),
-                                       "nesting_limit_" + std::string(label),
-                                       editor::tests::PixelmatchIdentityParams());
-}
-
 /// A square that covers the document and the tile of a pattern.
 std::string Square(std::string_view paint) {
   return "<rect width=\"64\" height=\"64\" fill=\"" + std::string(paint) + "\"/>";
@@ -54,22 +49,36 @@ std::string SpanSquare(std::string_view paint) {
          std::string(paint) + "\">I</tspan></text>";
 }
 
-/// What a chain is made of. `Mixed` takes turns with patterns, masks and markers.
-enum class Kind { Pattern, SpanPattern, Mask, Marker, Mixed };
+/// What a chain is made of. `Mixed` takes turns with patterns, masks and markers. In `Mask`, each
+/// third reference is a pattern. In `MaskLayers`, each third one is one of two mask layers and the
+/// others are patterns. With masks only, a chain would reach the limit of surfaces first.
+enum class Kind { Pattern, SpanPattern, Mask, MaskLayers, Marker, Mixed };
 
 /// The kind of the reference \p index of a chain of \p kind.
 Kind KindAt(Kind kind, int index) {
   constexpr std::array<Kind, 3> kMixed = {Kind::Pattern, Kind::Mask, Kind::Marker};
-  return kind == Kind::Mixed ? kMixed[static_cast<size_t>(index) % kMixed.size()] : kind;
+  constexpr std::array<Kind, 3> kMasks = {Kind::Mask, Kind::Mask, Kind::Pattern};
+  constexpr std::array<Kind, 3> kMaskLayers = {Kind::MaskLayers, Kind::Pattern, Kind::Pattern};
+  const size_t turn = static_cast<size_t>(index) % 3;
+  switch (kind) {
+    case Kind::Mixed: return kMixed[turn];
+    case Kind::Mask: return kMasks[turn];
+    case Kind::MaskLayers: return kMaskLayers[turn];
+    default: return kind;
+  }
 }
 
-/// An element that uses \p id. It looks like a white square if what it uses holds one.
-std::string Use(Kind kind, const std::string& id) {
-  const std::string url = "url(#" + id + ")";
-  switch (KindAt(kind, 0)) {
+/// An element that uses the reference \p index of a chain of \p kind, whose ID is \p name and the
+/// index. It looks like a white square if what it uses holds one.
+std::string Use(Kind kind, std::string_view name, int index = 0) {
+  const std::string url = "url(#" + std::string(name) + std::to_string(index) + ")";
+  const std::string square = "<rect width=\"64\" height=\"64\" fill=\"white\" ";
+  switch (KindAt(kind, index)) {
     case Kind::SpanPattern: return SpanSquare(url);
-    case Kind::Mask:
-      return "<rect width=\"64\" height=\"64\" fill=\"white\" mask=\"" + url + "\"/>";
+    case Kind::Mask: return square + "mask=\"" + url + "\"/>";
+    case Kind::MaskLayers:
+      return square + "style=\"mask: " + url +
+             ", linear-gradient(white, white); mask-composite: intersect\"/>";
     case Kind::Marker: return "<path d=\"M0 0\" marker-start=\"" + url + "\"/>";
     default: return Square(url);
   }
@@ -80,6 +89,7 @@ std::string Use(Kind kind, const std::string& id) {
 std::string Define(Kind kind, const std::string& id, std::string_view content) {
   switch (kind) {
     case Kind::Mask:
+    case Kind::MaskLayers:
       return "<mask id=\"" + id +
              "\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"64\" height=\"64\">" +
              std::string(content) + "</mask>";
@@ -98,11 +108,10 @@ std::string Define(Kind kind, const std::string& id, std::string_view content) {
 /// \p length masks, markers or patterns, of which each one uses the next one and the last one holds
 /// \p content. The IDs are \p name and a number from 0.
 std::string Chain(Kind kind, std::string_view name, int length, std::string_view content) {
-  const auto id = [&](int index) { return std::string(name) + std::to_string(index); };
   std::string result;
   for (int i = 0; i < length; ++i) {
-    result += Define(KindAt(kind, i), id(i),
-                     i + 1 == length ? std::string(content) : Use(KindAt(kind, i + 1), id(i + 1)));
+    result += Define(KindAt(kind, i), std::string(name) + std::to_string(i),
+                     i + 1 == length ? std::string(content) : Use(kind, name, i + 1));
   }
   return result;
 }
@@ -125,59 +134,68 @@ protected:
   void SetUp() override {
     if (GetParam() == Kind::SpanPattern) {
       DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
-      ExpectSameDrawing(SpanSquare("lime"), Square("lime"), "span_covers_the_square");
+      CompareBitmapToBitmap(Draw(SpanSquare("lime")), Draw(Square("lime")),
+                            "span_covers_the_square", PixelmatchIdentityParams());
     }
   }
 };
 
 TEST_P(NestingLimitTests, ContentPastTheLimitIsNotDrawn) {
   const auto chain = [](int length) {
-    return Chain(GetParam(), "c", length, Square("white")) + Use(GetParam(), "c0");
+    return Chain(GetParam(), "c", length, Square("white")) + Use(GetParam(), "c");
   };
-  ExpectSameDrawing(chain(64), Square("white"), "at_limit");
-  ExpectSameDrawing(chain(65), "", "past_limit");
+  CompareBitmapToBitmap(Draw(chain(64)), Draw(Square("white")), "at_limit",
+                        PixelmatchIdentityParams());
+  CompareBitmapToBitmap(Draw(chain(65)), Draw(""), "past_limit", PixelmatchIdentityParams());
 }
 
 /// What the limit refuses could hide something, so the mask hides the lime square.
 TEST_P(NestingLimitTests, MaskWithContentPastTheLimitShowsNothing) {
   const auto masked = [](int length) {
-    return Chain(GetParam(), "c", length, Square("white")) + MaskedSquare(Use(GetParam(), "c0"));
+    return Chain(GetParam(), "c", length, Square("white")) + MaskedSquare(Use(GetParam(), "c"));
   };
-  ExpectSameDrawing(masked(63), Square("lime"), "in_mask_at_limit");
-  ExpectSameDrawing(masked(64), "", "in_mask_past_limit");
+  CompareBitmapToBitmap(Draw(masked(63)), Draw(Square("lime")), "in_mask_at_limit",
+                        PixelmatchIdentityParams());
+  CompareBitmapToBitmap(Draw(masked(64)), Draw(""), "in_mask_past_limit",
+                        PixelmatchIdentityParams());
 }
 
 /// The upper half instantiates the end of the chain. The lower half draws it again inside the rest
 /// of the chain.
 TEST_P(NestingLimitTests, LimitCountsWhereContentIsDrawn) {
   const auto halves = [](int length, bool inMask) {
-    const std::string lower = Use(GetParam(), "c0");
+    const std::string lower = Use(GetParam(), "c");
     return Chain(GetParam(), "end", 40, Square("white")) +
-           Chain(GetParam(), "c", length, Use(GetParam(), "end0")) +
-           Halves(Use(GetParam(), "end0"), inMask ? MaskedSquare(lower) : lower);
+           Chain(GetParam(), "c", length, Use(GetParam(), "end")) +
+           Halves(Use(GetParam(), "end"), inMask ? MaskedSquare(lower) : lower);
   };
   const std::string onlyUpper = Halves(Square("white"), "");
-  ExpectSameDrawing(halves(24, false), Square("white"), "drawn_at_limit");
-  ExpectSameDrawing(halves(25, false), onlyUpper, "drawn_past_limit");
-  ExpectSameDrawing(halves(23, true), Halves(Square("white"), Square("lime")),
-                    "drawn_in_mask_at_limit");
-  ExpectSameDrawing(halves(24, true), onlyUpper, "drawn_in_mask_past_limit");
+  CompareBitmapToBitmap(Draw(halves(24, false)), Draw(Square("white")), "drawn_at_limit",
+                        PixelmatchIdentityParams());
+  CompareBitmapToBitmap(Draw(halves(25, false)), Draw(onlyUpper), "drawn_past_limit",
+                        PixelmatchIdentityParams());
+  CompareBitmapToBitmap(Draw(halves(23, true)), Draw(Halves(Square("white"), Square("lime"))),
+                        "drawn_in_mask_at_limit", PixelmatchIdentityParams());
+  CompareBitmapToBitmap(Draw(halves(24, true)), Draw(onlyUpper), "drawn_in_mask_past_limit",
+                        PixelmatchIdentityParams());
+}
+
+std::string KindName(const testing::TestParamInfo<Kind>& info) {
+  constexpr std::array<const char*, 6> kNames = {"Pattern",    "SpanPattern", "Mask",
+                                                 "MaskLayers", "Marker",      "Mixed"};
+  return kNames[static_cast<size_t>(info.param)];
 }
 
 INSTANTIATE_TEST_SUITE_P(Kinds, NestingLimitTests,
-                         testing::Values(Kind::Pattern, Kind::SpanPattern, Kind::Mask, Kind::Marker,
-                                         Kind::Mixed),
-                         [](const testing::TestParamInfo<Kind>& info) {
-                           constexpr std::array<const char*, 5> kNames = {
-                               "Pattern", "SpanPattern", "Mask", "Marker", "Mixed"};
-                           return std::string(kNames[static_cast<size_t>(info.param)]);
-                         });
+                         testing::Values(Kind::Pattern, Kind::SpanPattern, Kind::Mask,
+                                         Kind::MaskLayers, Kind::Marker, Kind::Mixed),
+                         KindName);
 
 TEST(NestingLimitFallbackTests, PatternPastTheLimitUsesItsFallback) {
-  ExpectSameDrawing(Define(Kind::Pattern, "end", Square("red")) +
-                        Chain(Kind::Pattern, "c", 64, Square("url(#end) green")) +
-                        Use(Kind::Pattern, "c0"),
-                    Square("green"), "fallback");
+  CompareBitmapToBitmap(
+      Draw(Define(Kind::Pattern, "end", Square("red")) +
+           Chain(Kind::Pattern, "c", 64, Square("url(#end) green")) + Use(Kind::Pattern, "c")),
+      Draw(Square("green")), "fallback", PixelmatchIdentityParams());
 }
 
 }  // namespace
