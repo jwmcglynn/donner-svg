@@ -24,4 +24,15 @@ void FinalizeAnimationReferences(Registry& registry, AnimationPass pass);
 /// @return False if restoration storage exceeds the shared animation budget.
 bool ApplyAnimationReferences(Registry& registry);
 
+/// Release the loaded pictures of images whose reference changed since the last preparation, so
+/// that the pictures of their present references can be loaded.
+/// @param registry Document storage with write access held.
+void PreparePicturesForLoad(Registry& registry);
+
+/// Apply the references that the next preparation will apply, so that the files that it needs can
+/// be loaded before it. Computed styles and layout are not needed.
+/// @param registry Document storage with write access held.
+/// @return False if the next preparation changes no reference, and nothing was done.
+bool ApplyAnimationReferencesForLoad(Registry& registry);
+
 }  // namespace donner::svg::components

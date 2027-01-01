@@ -5,6 +5,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <vector>
 
@@ -12,6 +13,7 @@
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
+#include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/EvaluatedReferenceComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
@@ -164,6 +166,7 @@ bool SynchronizeImageCachePolicy(Registry& registry, Entity entity) {
 struct PendingReferenceChange {
   ElementType type;
   std::optional<RcString> previous;
+  std::optional<RcString> picture;  ///< Reference whose picture an image element has loaded.
 };
 
 struct AuthoredHrefEntry {
@@ -255,8 +258,7 @@ void InvalidateReference(Registry& registry, Entity entity, ElementType type) {
   EntityHandle handle(registry, entity);
   ShadowTreeSystem().teardownInstances(handle);
   registry.remove<ComputedShadowTreeComponent, ExternalUseComponent, RefusedExternalUseComponent,
-                  LoadedImageComponent, LoadedSVGImageComponent, LoadedLottieImageComponent,
-                  DeferredDecodedImageComponent, EvaluatedReferenceComponent<PaintSystem>>(entity);
+                  EvaluatedReferenceComponent<PaintSystem>>(entity);
   if (type == ElementType::LinearGradient || type == ElementType::RadialGradient ||
       type == ElementType::Pattern) {
     registry.remove<ShadowTreeComponent>(entity);
@@ -289,8 +291,8 @@ void WriteReference(Registry& registry, Entity entity, const std::optional<RcStr
 void SetReference(Registry& registry, Entity entity, ElementType type,
                   const std::optional<RcString>& value) {
   if (!registry.all_of<PendingReferenceChange>(entity)) {
-    registry.emplace<PendingReferenceChange>(entity, type,
-                                             AnimationReferenceValue(registry, entity));
+    const std::optional<RcString> previous = AnimationReferenceValue(registry, entity);
+    registry.emplace<PendingReferenceChange>(entity, type, previous, previous);
   }
   switch (type) {
     case ElementType::Use:
@@ -339,6 +341,40 @@ void RestoreReference(Registry& registry, Entity entity) {
 
 bool IsImageReferenceType(ElementType type) {
   return type == ElementType::Image || type == ElementType::FeImage;
+}
+
+/// Release the picture of an image unless it is the one of its present reference, and take back the
+/// one that an earlier frame kept for that reference.
+/// @param registry Document storage with write access held.
+/// @param entity Image element.
+/// @param change The change of its reference.
+/// @param mayKeep Whether the loaded picture may still be used.
+/// @return True if the loaded picture was released.
+bool ReplacePicture(Registry& registry, Entity entity, PendingReferenceChange& change,
+                    bool mayKeep) {
+  const std::optional<RcString> current = AnimationReferenceValue(registry, entity);
+  const bool reuseAllowed = SynchronizeImageCachePolicy(registry, entity);
+  if (change.picture == current && (reuseAllowed || mayKeep)) {
+    return false;
+  }
+  if (reuseAllowed) {
+    RetainDecodedImage(registry, entity, change.picture);
+  }
+  registry.remove<LoadedImageComponent, LoadedSVGImageComponent, LoadedLottieImageComponent,
+                  DeferredDecodedImageComponent>(entity);
+  if (reuseAllowed) {
+    ReuseDecodedImage(registry, entity, current);
+  }
+  change.picture = current;
+  LayoutSystem().invalidate(EntityHandle(registry, entity));
+  return true;
+}
+
+/// Whether the next preparation evaluates the animations again.
+bool WillRebuildComponents(const Registry& registry) {
+  const auto* state = registry.ctx().find<RenderTreeState>();
+  return state == nullptr || !state->hasBeenBuilt || state->needsFullRebuild ||
+         state->needsFullStyleRecompute || !registry.view<const DirtyFlagsComponent>().empty();
 }
 
 bool ReserveReferenceBackupBudget(AnimationResourceBudget& budget, const std::string& value,
@@ -416,20 +452,36 @@ void FinalizeAnimationReferences(Registry& registry, AnimationPass pass) {
   for (Entity entity : registry.view<PendingReferenceChange>()) {
     auto pending = std::move(registry.get<PendingReferenceChange>(entity));
     registry.remove<PendingReferenceChange>(entity);
-    const auto current = AnimationReferenceValue(registry, entity);
-    const bool image = pending.type == ElementType::Image || pending.type == ElementType::FeImage;
-    const bool reuseAllowed = image && SynchronizeImageCachePolicy(registry, entity);
-    const bool mayBeFromEarlierFrame = pass == AnimationPass::BeforeResources;
-    if (current != pending.previous || (image && !reuseAllowed && mayBeFromEarlierFrame)) {
-      if (reuseAllowed) {
-        RetainDecodedImage(registry, entity, pending.previous);
-      }
+    const bool isFromThisFrame = pass != AnimationPass::BeforeResources;
+    const bool replaced = IsImageReferenceType(pending.type) &&
+                          ReplacePicture(registry, entity, pending, /*mayKeep=*/isFromThisFrame);
+    if (replaced || AnimationReferenceValue(registry, entity) != pending.previous) {
       InvalidateReference(registry, entity, pending.type);
-      if (reuseAllowed) {
-        ReuseDecodedImage(registry, entity, current);
-      }
     }
   }
+}
+
+void PreparePicturesForLoad(Registry& registry) {
+  for (auto [entity, change] : registry.view<PendingReferenceChange>().each()) {
+    if (IsImageReferenceType(change.type)) {
+      std::ignore = ReplacePicture(registry, entity, change, /*mayKeep=*/false);
+    }
+  }
+}
+
+bool ApplyAnimationReferencesForLoad(Registry& registry) {
+  if (!WillRebuildComponents(registry) || (!AnimationSystem().mayAnimateReferences(registry) &&
+                                           registry.view<AnimationReferenceBackup>().empty())) {
+    return false;
+  }
+  RestoreAnimationReferences(registry);
+  AnimationSystem().advanceReferences(registry,
+                                      registry.ctx().get<SVGDocumentContext>().documentTime);
+  if (!ApplyAnimationReferences(registry)) {
+    RestoreAnimationReferences(registry);
+  }
+  PreparePicturesForLoad(registry);
+  return true;
 }
 
 void RestoreAnimationReferences(Registry& registry, Entity target) {

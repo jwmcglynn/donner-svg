@@ -62,6 +62,23 @@ public:
                std::vector<ParseDiagnostic>* outWarnings = nullptr);
 
   /**
+   * Evaluate only the animations of `href` and `xlink:href`, and keep the last values of all other
+   * attributes. This needs no computed styles and no layout, unlike \ref advance.
+   *
+   * @param registry Document storage (caller must hold write access), with authored references.
+   * @param documentTime The current document time in seconds.
+   */
+  void advanceReferences(Registry& registry, double documentTime);
+
+  /**
+   * Return whether an animation may change the `href` of an element. This only looks at the
+   * attribute name, so the animation can still be without a target.
+   *
+   * @param registry Document storage.
+   */
+  bool mayAnimateReferences(const Registry& registry) const;
+
+  /**
    * Return true when any animation element targets \p targetEntity.
    *
    * An animation targets the entity named by its `href`, or its own parent when `href` is absent,

@@ -4150,6 +4150,12 @@ RendererDriver::PendingExternalResources CollectOwnExternalResources(
   } while (pending.fetches.urls.empty() &&
            ReloadCachedStylesheetImports(registry, *resourceManager, warningSink));
   if (pending.fetches.urls.empty()) {
+    components::PreparePicturesForLoad(registry);
+    pending = CollectReadyExternalBatch(registry, *resourceManager, warningSink, fontWarnings);
+  }
+  // INVARIANT: Load the files of the authored references first. The preparation goes back to them
+  // if the animations exceed a limit.
+  if (pending.empty() && components::ApplyAnimationReferencesForLoad(registry)) {
     pending = CollectReadyExternalBatch(registry, *resourceManager, warningSink, fontWarnings);
   }
   pending.document = document;

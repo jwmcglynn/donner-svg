@@ -1159,7 +1159,8 @@ struct SVGDocument::Settings {
    * document refer to more files while another thread can draw it.
    *
    * The program stops if an SVG file that is not loaded yet is needed while a thread already holds
-   * access, or for a bounding box or a hit test. Draw the document once before.
+   * access, or for a bounding box or a hit test. Draw the document once before, and again after
+   * \ref setTime if an animation can choose another file.
    */
   SvgParseCallback svgParseCallback;
 
