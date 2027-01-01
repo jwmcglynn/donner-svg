@@ -27236,12 +27236,18 @@ TEST_F(RendererRegressionTests, LimitOnStyleWorkWarnsOnceInADraw) {
     SVGDocument document = ParseSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64"
         height="64"><g style="font-size: 2ex"><rect id="s" width="4em" height="8" style=")svg" +
                                     (refusesStyleRules ? "" : variable) +
-                                    R"svg("/><use href="#s" y="16"/></g></svg>)svg");
+                                    R"svg("/><use href="#s" y="16"/></g>
+        <defs><use id="unused" href="#s"/></defs></svg>)svg");
     if (refusesStyleRules) {
       RefuseStyleRules(document);
     }
     EXPECT_THAT(CountWarningsOfADraw(document, "style work limit"), testing::Eq(1));
     EXPECT_THAT(CountWarningsOfADraw(document, "style work limit"), testing::Eq(0));
+    if (refusesStyleRules) {
+      // This query computes styles that no draw needs.
+      std::ignore = document.querySelector("#unused")->cast<SVGGraphicsElement>().getBBox();
+      EXPECT_THAT(CountWarningsOfADraw(document, "style work limit"), testing::Eq(0));
+    }
   }
 }
 
@@ -27267,14 +27273,21 @@ TEST_F(RendererRegressionTests, LimitReachedByAQueryWarnsInTheNextDraw) {
     SVGSVGElement root = document.svgElement();
     std::ignore = root.checkIntersection(root, Box2d::FromXYWH(0, 0, 8, 8));
   };
+  // A picture of an element uses the frame of a draw without a place for warnings.
+  const auto takePicture = [](SVGDocument& document) {
+    CreateRendererInstance(ActiveRendererBackend())->draw(document);
+    std::ignore = Renderer().renderElement(document.querySelector("#s").value(), Vector2i(8, 8));
+  };
   for (const Case& c : {
            Case{"style", "style work limit", queryStyle},
            Case{"box", "style work limit", queryBox},
            Case{"hit", "style work limit", queryHit},
+           Case{"picture", "style work limit", takePicture},
            Case{"animation", "Animation work limit", queryHit},
+           Case{"picture with animation", "Animation work limit", takePicture},
        }) {
     SCOPED_TRACE(c.label);
-    const bool isAnimated = c.label == "animation";
+    const bool isAnimated = c.limit == "Animation work limit";
     SVGDocument document =
         ParseSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64"
         height="64"><rect id="s" width="40" height="64"/>)svg" +

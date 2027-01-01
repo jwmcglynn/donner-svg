@@ -1293,7 +1293,7 @@ RendererImage RenderElementSubtreeToImage(RendererInterface& offscreenRenderer, 
   }
   ScopedRenderInvalidationRestore restoreInvalidation(registry);
 
-  ParseWarningSink warnings;
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
   RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings,
                                              offscreenRenderer.preparationScheduler());
   const components::StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry);
@@ -1491,7 +1491,7 @@ std::vector<RendererImage> Renderer::renderElements(std::span<const SVGElement> 
   // INVARIANT: Prepare the document once here. Each image restores the state that it found and
   // would otherwise prepare the document again.
   const ScopedRenderInvalidationRestore restoreInvalidation(document.registry());
-  ParseWarningSink warnings;
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
   RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings,
                                              impl_->preparationScheduler());
 

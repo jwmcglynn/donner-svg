@@ -20,6 +20,7 @@
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
+#include "donner/svg/components/style/StyleCascadeMetrics.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/compositor/CompositorControllerInternal.h"
 #include "donner/svg/compositor/ComputedLayerAssignmentComponent.h"
@@ -326,6 +327,77 @@ TEST_F(CompositorControllerTest, ConstructsWithDocumentAndRenderer) {
   CompositorController compositor(document, renderer_);
   EXPECT_EQ(compositor.layerCount(), 0u);
   EXPECT_EQ(compositor.totalBitmapMemory(), 0u);
+}
+
+/// The compositor prepares the document without a caller that reads the warnings. The next draw
+/// with such a caller must give them.
+TEST_F(CompositorControllerTest, PreparingTheDocumentKeepsTheStyleLimitWarning) {
+  enum class Prepare { Frame, PromotionWithFilterHints };
+  for (const Prepare prepare : {Prepare::Frame, Prepare::PromotionWithFilterHints}) {
+    SCOPED_TRACE(static_cast<int>(prepare));
+    SVGDocument document = makeDocument(R"svg(
+      <style>rect { fill: red; stroke: blue }</style>
+      <rect id="target" width="10" height="10"/>
+    )svg");
+    Registry& registry = document.registry();
+    components::StyleResourceBudget::Limits limits;
+    limits.declarationApplications = 1;
+    registry.ctx().erase<components::StyleResourceBudget>();
+    registry.ctx().emplace<components::StyleResourceBudget>(limits);
+    const Entity target = document.querySelector("#target")->unsafeEntityHandle().entity();
+    CompositorConfig config;
+    if (prepare == Prepare::PromotionWithFilterHints) {
+      config.mandatoryHintScope = MandatoryHintScope::FilterOnly;
+    }
+    CompositorController compositor(document, renderer_, config);
+    ASSERT_TRUE(compositor.promoteEntity(target));
+    if (prepare == Prepare::Frame) {
+      compositor.renderFrame(RenderViewport{kTestSvgDefaultSize});
+    }
+    ASSERT_THAT(registry.ctx().get<components::StyleCascadeMetrics>().counters.budgetRejections,
+                testing::Gt(0u));
+
+    ParseWarningSink warnings;
+    RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+    EXPECT_THAT(warnings.warnings(),
+                testing::ElementsAre(testing::Field(
+                    &ParseDiagnostic::reason,
+                    testing::Eq(RcString(
+                        "CSS rules exceed the style work limit; some elements lack styles")))));
+  }
+}
+
+/// In direct mode the compositor prepares an edited document on another path. The next draw
+/// must give the warning there, too.
+TEST_F(CompositorControllerTest, PreparingAnEditInDirectModeKeepsTheStyleLimitWarning) {
+  SVGDocument document = makeDocument(R"svg(
+    <style>rect { fill: red; stroke: blue }</style>
+    <rect id="target" width="10" height="10"/>
+  )svg");
+  Registry& registry = document.registry();
+  components::StyleResourceBudget::Limits limits;
+  limits.declarationApplications = 1;
+  registry.ctx().erase<components::StyleResourceBudget>();
+  registry.ctx().emplace<components::StyleResourceBudget>(limits);
+  CompositorConfig config;
+  config.promotionPolicy = PromotionPolicy::DirectFirst;
+  CompositorController compositor(document, renderer_, config);
+  compositor.renderFrame(RenderViewport{kTestSvgDefaultSize});
+  ASSERT_THAT(compositor.lastRenderFrameStats().directModeFrame, testing::IsTrue());
+  ASSERT_THAT(registry.ctx().get<components::StyleCascadeMetrics>().counters.budgetRejections,
+              testing::Gt(0u));
+
+  document.querySelector("#target").value().setAttribute("width", "12");
+  compositor.renderFrame(RenderViewport{kTestSvgDefaultSize});
+  ASSERT_THAT(compositor.lastRenderFrameStats().directModeFrame, testing::IsTrue());
+
+  ParseWarningSink warnings;
+  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+  EXPECT_THAT(warnings.warnings(),
+              testing::ElementsAre(testing::Field(
+                  &ParseDiagnostic::reason,
+                  testing::Eq(RcString(
+                      "CSS rules exceed the style work limit; some elements lack styles")))));
 }
 
 TEST_F(CompositorControllerTest, GeometryDebugForcesFlatRootPresentation) {
