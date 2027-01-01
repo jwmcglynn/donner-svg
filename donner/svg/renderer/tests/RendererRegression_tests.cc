@@ -27301,6 +27301,47 @@ TEST_F(RendererRegressionTests, LimitReachedByAQueryWarnsInTheNextDraw) {
   }
 }
 
+/// A query about a text computes the styles of a few elements, and the next draw keeps them. The
+/// draw reaches no limit itself, but it must warn about the limit that the query reached.
+TEST_F(RendererRegressionTests, LimitReachedByATextQueryWarnsInTheNextDraw) {
+  if (!IsTextBuiltIn()) {
+    GTEST_SKIP() << "Text is disabled in this renderer variant";
+  }
+  struct Case {
+    std::string_view label;
+    std::string_view content;  ///< The element with the class `limited` needs too much style work.
+    void (*query)(const SVGTextElement& text);
+  };
+  const auto queryLength = [](const SVGTextElement& text) {
+    std::ignore = text.getComputedTextLength();
+  };
+  const auto queryStyle = [](const SVGTextElement& text) { std::ignore = text.getComputedStyle(); };
+  for (const Case& c : {
+           Case{"length", R"svg(<text class="limited" y="20">A</text>)svg", queryLength},
+           Case{"path of a first letter",
+                R"svg(<style>text::first-letter { stroke: red }</style>
+                      <rect class="limited" id="r" width="40" height="40"/>
+                      <text><textPath href="#r">A</textPath></text>)svg",
+                queryStyle},
+           Case{"span of a text with a first letter",
+                R"svg(<style>text::first-letter { stroke: red }</style>
+                      <text y="20">A<tspan class="limited">B</tspan></text>)svg",
+                queryStyle},
+       }) {
+    SCOPED_TRACE(c.label);
+    SVGDocument document = ParseSvg(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><style>.limited { )svg" +
+        RepeatJoined("fill: red;", 40, " ") + " }</style>" + std::string(c.content) + "</svg>");
+    components::StyleResourceBudget::Limits limits;
+    limits.declarationApplications = 20;
+    document.registry().ctx().erase<components::StyleResourceBudget>();
+    document.registry().ctx().emplace<components::StyleResourceBudget>(limits);
+    c.query(document.querySelector("text")->cast<SVGTextElement>());
+    EXPECT_THAT(CountWarningsOfADraw(document, "style work limit"), testing::Eq(1));
+    EXPECT_THAT(CountWarningsOfADraw(document, "style work limit"), testing::Eq(0));
+  }
+}
+
 /// Past a limit on animation work no animation has an effect. The mask must not show what an
 /// animated element would hide.
 TEST_F(RendererRegressionTests, MaskWithAnAnimatedElementPastTheAnimationLimitHidesItsElement) {
