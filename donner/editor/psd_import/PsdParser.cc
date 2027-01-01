@@ -1388,7 +1388,7 @@ void ParseDeepLayers(ByteReader* deepLayers, const PsdImportOptions& options,
   doc->layers.clear();
   doc->warnings.erase(doc->warnings.begin() + warningCount, doc->warnings.end());
   *totalDecompressedBytes = 0;
-  AddWarning(&doc->warnings, options.limits, "unreadable_16_bit_layers",
+  AddWarning(&doc->warnings, options.limits, "unreadable_layers",
              "Imported one flat picture, because the 16-bit layers could not be read: " +
                  status.error().message);
   doc->deepLayerError = status.error();

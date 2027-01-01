@@ -2040,17 +2040,17 @@ std::optional<PsdImportWarning> FlatPictureWarning(
     return std::nullopt;
   }
   if (result) {
-    return PsdImportWarning{"omitted_16_bit_layers",
+    return PsdImportWarning{"omitted_layers",
                             "Imported one flat picture, because a 16-bit layer is too large or of "
                             "a kind that the import does not support"};
   }
   if (result.error().code == PsdImportErrorCode::OutputTooLarge) {
     return PsdImportWarning{
-        "oversized_16_bit_layers",
+        "oversized_layers",
         "Imported one flat picture, because the SVG of the 16-bit layers would be too large"};
   }
   return PsdImportWarning{
-      "unreadable_16_bit_layers",
+      "unreadable_layers",
       "Imported one flat picture, because the 16-bit layers could not be read: " +
           result.error().message};
 }

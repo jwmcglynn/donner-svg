@@ -37,9 +37,9 @@ planes and uses it for a file without layers, and for a 16-bit file in these cas
 
 | Case | Warning |
 | ---- | ------- |
-| The layers cannot be read, or their groups are nested too deep. | `unreadable_16_bit_layers` |
-| A visible layer is too large, or is an adjustment layer or a pattern fill. | `omitted_16_bit_layers` |
-| The SVG of the layers would be too large. | `oversized_16_bit_layers` |
+| The layers cannot be read, or their groups are nested too deep. | `unreadable_layers` |
+| A visible layer is too large, or is an adjustment layer or a pattern fill. | `omitted_layers` |
+| The SVG of the layers would be too large. | `oversized_layers` |
 
 If the flat picture cannot be used, because it is damaged or has more pixels than
 `maxRasterEmbedPixels`, the import behaves as it does for 8-bit files. It leaves out visible layers

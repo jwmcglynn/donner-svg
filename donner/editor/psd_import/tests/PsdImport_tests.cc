@@ -1288,8 +1288,8 @@ TEST(PsdImportTest, FallsBackToTheFlatPictureWhenThe16BitLayersCannotBeRead) {
   };
   for (const std::vector<uint8_t>& file : files) {
     const auto result = ImportPsdToSvg(file, options);
-    EXPECT_THAT(result, HoldsValue(AllOf(IsFlatPicture(),
-                                         HasWarnings(ElementsAre("unreadable_16_bit_layers")))));
+    EXPECT_THAT(result,
+                HoldsValue(AllOf(IsFlatPicture(), HasWarnings(ElementsAre("unreadable_layers")))));
   }
 }
 
@@ -1303,8 +1303,8 @@ TEST(PsdImportTest, FallsBackToTheFlatPictureWhenThe16BitLayersMakeTooLargeAnSvg
   PsdImportOptions options;
   options.limits.maxOutputSvgBytes = 2048;
   const auto result = ImportPsdToSvg(psd, options);
-  EXPECT_THAT(result, HoldsValue(AllOf(IsFlatPicture(),
-                                       HasWarnings(ElementsAre("oversized_16_bit_layers")))));
+  EXPECT_THAT(result,
+              HoldsValue(AllOf(IsFlatPicture(), HasWarnings(ElementsAre("oversized_layers")))));
 
   options.limits.maxOutputSvgBytes = 64;
   ExpectErrorCode(ImportPsdToSvg(psd, options), PsdImportErrorCode::OutputTooLarge);
@@ -1318,8 +1318,8 @@ TEST(PsdImportTest, FlatPictureOfA16BitFileKeepsItsTransparency) {
     std::string_view warning;
     std::vector<LayerSpec> layers;
   } cases[] = {
-      {"unreadable_16_bit_layers", {cut}},
-      {"oversized_16_bit_layers", std::vector<LayerSpec>(40, MakeGrayPixelLayer("Layer", sample))},
+      {"unreadable_layers", {cut}},
+      {"oversized_layers", std::vector<LayerSpec>(40, MakeGrayPixelLayer("Layer", sample))},
   };
   for (const auto& testCase : cases) {
     SCOPED_TRACE(testCase.warning);
@@ -1393,7 +1393,7 @@ TEST(PsdImportTest, DropsTheWarningsOfDiscarded16BitLayers) {
 
   const auto result = ImportPsdToSvg(
       BuildPsdWithGlobalBlocks(1, 16, MakeLr16Block(MakeLayerInfoBody({adjustment, cut}))));
-  EXPECT_THAT(result, HoldsValue(HasWarnings(ElementsAre("unreadable_16_bit_layers"))));
+  EXPECT_THAT(result, HoldsValue(HasWarnings(ElementsAre("unreadable_layers"))));
 }
 
 std::vector<uint8_t> MakeUserMaskMeta(int32_t top, int32_t left, int32_t bottom, int32_t right,
@@ -1433,8 +1433,8 @@ TEST(PsdImportTest, UsesTheFlatPictureWhenAVisible16BitLayerWouldBeMissing) {
     const std::vector<LayerSpec> layers = {MakeGrayPixelLayer("Small", sample), missing};
     const auto result = ImportPsdToSvg(
         BuildPsdWithGlobalBlocks(4, 16, MakeLr16Block(MakeLayerInfoBody(layers))), options);
-    EXPECT_THAT(result, HoldsValue(AllOf(IsFlatPicture(),
-                                         HasWarnings(ElementsAre("omitted_16_bit_layers")))));
+    EXPECT_THAT(result,
+                HoldsValue(AllOf(IsFlatPicture(), HasWarnings(ElementsAre("omitted_layers")))));
   }
 }
 
@@ -1448,8 +1448,8 @@ TEST(PsdImportTest, UsesTheFlatPictureWhenAll16BitLayersTogetherExceedTheImageBu
   PsdImportOptions options;
   options.limits.maxTotalRasterEmbedBytes = 100;
   const auto result = ImportPsdToSvg(psd, options);
-  EXPECT_THAT(result, HoldsValue(AllOf(IsFlatPicture(),
-                                       HasWarnings(ElementsAre("omitted_16_bit_layers")))));
+  EXPECT_THAT(result,
+              HoldsValue(AllOf(IsFlatPicture(), HasWarnings(ElementsAre("omitted_layers")))));
 }
 
 TEST(PsdImportTest, KeepsThe16BitLayersWhenTheMissingOneIsHiddenOrThereIsNoFlatPicture) {
@@ -1501,8 +1501,8 @@ TEST(PsdImportTest, UsesTheFlatPictureWhen16BitGroupsAreNestedTooDeep) {
       BuildPsdWithGlobalBlocks(
           1, 16, MakeLr16Block(MakeLayerInfoBody(std::vector<LayerSpec>(3, divider)))),
       options);
-  EXPECT_THAT(result, HoldsValue(AllOf(IsFlatPicture(),
-                                       HasWarnings(ElementsAre("unreadable_16_bit_layers")))));
+  EXPECT_THAT(result,
+              HoldsValue(AllOf(IsFlatPicture(), HasWarnings(ElementsAre("unreadable_layers")))));
 }
 
 TEST(PsdImportTest, ReportsTheErrorOfThe16BitLayersWhenTheFlatPictureIsDamagedToo) {
