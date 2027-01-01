@@ -90,7 +90,7 @@ export async function stopCompositedProbe(page, testInfo, gesture) {
     };
     const deadline = performance.now() + 5_000;
     while (shown.length > 0 && !isRecorded() && performance.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await new Promise((resolve) => requestAnimationFrame(resolve));
     }
     return {
       samples: probe.samples.slice(),
