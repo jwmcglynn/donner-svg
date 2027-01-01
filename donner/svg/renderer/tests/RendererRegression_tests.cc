@@ -19219,20 +19219,6 @@ void ExpectMaskedPixelInEachFrame(std::string_view maskElement,
       R"svg(<rect width="64" height="64" fill="white"/>)svg" + std::string(maskElement), expected);
 }
 
-/// Draws \p document three times with one renderer, and compares each whole image with
-/// \p expected.
-void ExpectImageInEachFrame(SVGDocument& document, const RendererBitmap& expected,
-                            std::string_view label) {
-  const std::unique_ptr<RendererInterface> renderer =
-      CreateRendererInstance(ActiveRendererBackend());
-  for (int frame = 0; frame < 3; ++frame) {
-    SCOPED_TRACE(testing::Message() << "frame=" << frame);
-    renderer->draw(document);
-    editor::tests::CompareBitmapToBitmap(renderer->takeSnapshot(), expected, label,
-                                         editor::tests::PixelmatchIdentityParams());
-  }
-}
-
 /// The images of three frames that one renderer draws of \p document. The later frames draw from
 /// what the renderer kept of the first.
 std::vector<RendererBitmap> DrawThreeFrames(SVGDocument& document) {
@@ -19252,9 +19238,11 @@ void ExpectWholeMaskedImageInEachFrame(std::string_view maskElement, bool shown,
                                        std::string_view label) {
   SVGDocument document = DocumentWithMask(R"svg(<rect width="64" height="64" fill="white"/>)svg" +
                                           std::string(maskElement));
-  ExpectImageInEachFrame(
-      document, ImageOf(shown ? R"svg(<rect width="64" height="64" fill="#008000"/>)svg" : ""),
-      label);
+  for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+    editor::tests::CompareBitmapToBitmap(
+        frame, ImageOf(shown ? R"svg(<rect width="64" height="64" fill="#008000"/>)svg" : ""),
+        label, editor::tests::PixelmatchIdentityParams());
+  }
 }
 
 /// A `stroke-dasharray` of \p entries values, with dashes of no length and long gaps. It draws
@@ -20074,7 +20062,11 @@ void ExpectMaskedImageWithFewPathBytes(std::string_view maskElement, bool refuse
   SVGDocument document = DocumentWithMask(R"svg(<rect width="64" height="64" fill="white"/>)svg" +
                                           std::string(maskElement));
   const auto& budget = LimitPreparedPaths(document, kPreparedPathBytes);
-  ExpectImageInEachFrame(document, ImageOfTheLeft(shown ? 64 : 0), "mask_with_few_path_bytes");
+  for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+    editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(shown ? 64 : 0),
+                                         "mask_with_few_path_bytes",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
   EXPECT_THAT(budget.rejected(), testing::Eq(refused));
 }
 
@@ -20155,7 +20147,10 @@ TEST_F(RendererRegressionTests, MaskWithACopyWithoutItsPathDoesNotShowWhatItHide
   constexpr std::string_view kContent =
       R"svg(<path d="M0 0H64V64H0Z" fill="white"/><rect x="40" width="24" height="64"/>)svg";
   SVGDocument withinLimits = DocumentWithMask(kContent);
-  ExpectImageInEachFrame(withinLimits, ImageOfTheLeft(40), "copy_within_the_limits");
+  for (const RendererBitmap& frame : DrawThreeFrames(withinLimits)) {
+    editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(40), "copy_within_the_limits",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
   const std::size_t neededBytes = withinLimits.registry()
                                       .ctx()
                                       .get<components::GeometryPreparationResourceBudget>()
@@ -20165,7 +20160,10 @@ TEST_F(RendererRegressionTests, MaskWithACopyWithoutItsPathDoesNotShowWhatItHide
   // The copy in the mask gets its path after all other shapes.
   SVGDocument document = DocumentWithMask(kContent);
   const auto& budget = LimitPreparedPaths(document, neededBytes - 1);
-  ExpectImageInEachFrame(document, ImageOfTheLeft(0), "copy_over_the_limit");
+  for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+    editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(0), "copy_over_the_limit",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
   EXPECT_THAT(budget.rejected(), testing::IsTrue());
 }
 
@@ -20210,7 +20208,10 @@ TEST_F(RendererRegressionTests, MaskShowsItsContentAgainWhenItsShapeFitsInTheLim
                               <polygon id="box" points=")svg" +
                               points + R"svg("/>)svg";
   SVGDocument withinLimits = DocumentWithMask(content);
-  ExpectImageInEachFrame(withinLimits, ImageOfTheLeft(40), "polygon_within_the_limits");
+  for (const RendererBitmap& frame : DrawThreeFrames(withinLimits)) {
+    editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(40), "polygon_within_the_limits",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
   const std::size_t neededBytes = withinLimits.registry()
                                       .ctx()
                                       .get<components::GeometryPreparationResourceBudget>()
@@ -20231,13 +20232,20 @@ TEST_F(RendererRegressionTests, MaskShowsItsContentAgainWhenItsShapeFitsInTheLim
     SCOPED_TRACE(testing::Message() << c.selector << " " << c.attribute << "=" << c.value);
     SVGDocument document = DocumentWithMask(content);
     const auto& budget = LimitPreparedPaths(document, neededBytes * 3 / 4);
-    ExpectImageInEachFrame(document, ImageOfTheLeft(0), "polygon_over_the_limit");
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(0), "polygon_over_the_limit",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
     EXPECT_THAT(budget.rejected(), testing::IsTrue());
 
     auto element = document.querySelector(c.selector);
     ASSERT_TRUE(element.has_value());
     element->setAttribute(c.attribute, c.value);
-    ExpectImageInEachFrame(document, ImageOfTheLeft(c.shownWidth), "polygon_after_the_change");
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(c.shownWidth),
+                                           "polygon_after_the_change",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
   }
 }
 
@@ -20251,7 +20259,11 @@ TEST_F(RendererRegressionTests, MaskWithAnAnimatedPathHidesItsContentWhileThePat
   for (const double time : {0.5, 1.5, 0.5, 2.5}) {
     SCOPED_TRACE(testing::Message() << "time=" << time);
     document.setTime(time);
-    ExpectImageInEachFrame(document, ImageOfTheLeft(time < 1 ? 0 : 40), "animated_path");
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(time < 1 ? 0 : 40),
+                                           "animated_path",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
   }
   EXPECT_THAT(budget.rejected(), testing::IsTrue());
 }
@@ -20353,7 +20365,11 @@ void ExpectRightHalfOrAllIsHidden(std::string_view before, std::string_view afte
     SVGDocument document = DocumentWithMask(R"svg(<rect width="64" height="64" fill="white"/>)svg" +
                                             std::string(before) + path + std::string(after));
     const auto& budget = LimitPreparedPaths(document, kPreparedPathBytes);
-    ExpectImageInEachFrame(document, ImageOfTheLeft(refused ? 0 : 32), "right_half_hidden");
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(refused ? 0 : 32),
+                                           "right_half_hidden",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
     EXPECT_THAT(budget.rejected(), testing::Eq(refused));
   }
 }
@@ -20553,10 +20569,12 @@ TEST_F(RendererRegressionTests, GroupWithAMaskOnItsBoxIsHiddenWithoutItsPath) {
                  : std::string(R"svg(<path d="M0 0H64V64H0Z" fill="none"/>)svg")) +
         R"svg(<rect x="32" width="32" height="64" fill="#008000"/></g></svg>)svg");
     const auto& budget = LimitPreparedPaths(document, kPreparedPathBytes);
-    ExpectImageInEachFrame(
-        document,
-        ImageOf(refused ? "" : R"svg(<rect x="32" width="16" height="64" fill="#008000"/>)svg"),
-        "mask_on_the_box_of_a_group");
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(
+          frame,
+          ImageOf(refused ? "" : R"svg(<rect x="32" width="16" height="64" fill="#008000"/>)svg"),
+          "mask_on_the_box_of_a_group", editor::tests::PixelmatchIdentityParams());
+    }
     EXPECT_THAT(budget.rejected(), testing::Eq(refused));
   }
 }
@@ -20572,10 +20590,12 @@ TEST_F(RendererRegressionTests, GroupWithAMaskGradientIsHiddenWithoutItsPath) {
                  : std::string(R"svg(<path d="M0 0H64V64H0Z" fill="none"/>)svg")) +
         R"svg(<rect x="32" width="32" height="64" fill="#008000"/></g></svg>)svg");
     const auto& budget = LimitPreparedPaths(document, kPreparedPathBytes);
-    ExpectImageInEachFrame(
-        document,
-        ImageOf(refused ? "" : R"svg(<rect x="32" width="16" height="64" fill="#008000"/>)svg"),
-        "mask_gradient_on_the_box_of_a_group");
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(
+          frame,
+          ImageOf(refused ? "" : R"svg(<rect x="32" width="16" height="64" fill="#008000"/>)svg"),
+          "mask_gradient_on_the_box_of_a_group", editor::tests::PixelmatchIdentityParams());
+    }
     EXPECT_THAT(budget.rejected(), testing::Eq(refused));
   }
 }
@@ -20590,9 +20610,11 @@ TEST_F(RendererRegressionTests, GroupWithAMaskGradientOnTheViewBoxIsShownWithout
       PathOverTheLimit(R"svg(fill="none")svg") +
       R"svg(<rect x="32" width="32" height="64" fill="#008000"/></g></svg>)svg");
   const auto& budget = LimitPreparedPaths(document, kPreparedPathBytes);
-  ExpectImageInEachFrame(document,
-                         ImageOf(R"svg(<rect x="32" width="16" height="64" fill="#008000"/>)svg"),
-                         "mask_gradient_on_the_view_box");
+  for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+    editor::tests::CompareBitmapToBitmap(
+        frame, ImageOf(R"svg(<rect x="32" width="16" height="64" fill="#008000"/>)svg"),
+        "mask_gradient_on_the_view_box", editor::tests::PixelmatchIdentityParams());
+  }
   EXPECT_TRUE(budget.rejected());
 }
 
@@ -22068,9 +22090,12 @@ TEST_F(RendererRegressionTests, MaskWithAWhiteGradientOfOneStopShowsItsContent) 
     SCOPED_TRACE(gradient.label);
     SVGDocument document = DocumentWithMask(
         gradient.element("white") + R"svg(<rect width="64" height="64" fill="url(#g)"/>)svg");
-    ExpectImageInEachFrame(document,
-                           ImageOf(R"svg(<rect width="64" height="64" fill="#008000"/>)svg"),
-                           "mask_one_stop_" + std::string(gradient.label));
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(
+          frame, ImageOf(R"svg(<rect width="64" height="64" fill="#008000"/>)svg"),
+          "mask_one_stop_" + std::string(gradient.label),
+          editor::tests::PixelmatchIdentityParams());
+    }
   }
 }
 
@@ -25182,10 +25207,16 @@ TEST_F(RendererRegressionTests, MaskShowsItsContentAgainWhenAPathOfANestedFileFi
     ASSERT_THAT(parsed, NoParseError());
     SVGDocument& document = parsed.result();
     if (drawnBefore) {
-      ExpectImageInEachFrame(document, ImageOfTheLeft(0), "path_over_the_limit");
+      for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+        editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(0), "path_over_the_limit",
+                                             editor::tests::PixelmatchIdentityParams());
+      }
     }
     document.setMediaSettings({.colorScheme = css::ColorScheme::Dark});
-    ExpectImageInEachFrame(document, ImageOfTheLeft(40), "path_within_the_limit");
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(40), "path_within_the_limit",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
   }
 }
 
@@ -25221,10 +25252,16 @@ TEST_F(RendererRegressionTests, ExternalUseWithAClipPathOnItsBoxIsHiddenWithoutI
       ASSERT_THAT(parsed, NoParseError());
       SVGDocument& document = parsed.result();
       if (drawnBefore) {
-        ExpectImageInEachFrame(document, ImageOf(""), "path_over_the_limit");
+        for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+          editor::tests::CompareBitmapToBitmap(frame, ImageOf(""), "path_over_the_limit",
+                                               editor::tests::PixelmatchIdentityParams());
+        }
       }
       document.setMediaSettings({.colorScheme = css::ColorScheme::Dark});
-      ExpectImageInEachFrame(document, whole, "path_within_the_limit");
+      for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+        editor::tests::CompareBitmapToBitmap(frame, whole, "path_within_the_limit",
+                                             editor::tests::PixelmatchIdentityParams());
+      }
     }
   }
 }
@@ -25296,7 +25333,10 @@ TEST_F(RendererRegressionTests, ElementWithoutItsMaskOrClipPathFromALostStyleIsN
         warnings, parser::SVGParser::Options(), SettingsWithFiles({}, family));
     ASSERT_THAT(parsed, NoParseError());
     SVGDocument& document = parsed.result();
-    ExpectImageInEachFrame(document, ImageOfTheLeft(40), "with_its_style");
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(40), "with_its_style",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
 
     ASSERT_FALSE(family->reserve(components::DocumentResourceFamilyBudget::Kind::Geometry,
                                  std::numeric_limits<std::size_t>::max()));
@@ -25305,7 +25345,10 @@ TEST_F(RendererRegressionTests, ElementWithoutItsMaskOrClipPathFromALostStyleIsN
     // bytes are already counted, so it loses nothing.
     SVGElement changed = *document.querySelector("#e");
     changed.setAttribute("fill", "red");
-    ExpectImageInEachFrame(document, ImageOfTheLeft(8), "without_its_style");
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(8), "without_its_style",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
     const auto* style = changed.entityHandle().try_get<components::ComputedStyleComponent>();
     ASSERT_THAT(style, testing::NotNull());
     EXPECT_TRUE(style->isRefused());
@@ -25332,8 +25375,11 @@ TEST_F(RendererRegressionTests, MaskWithAPathWithoutItsAttributesDoesNotShowWhat
           SourceWithMask(R"svg(<rect width="64" height="64" fill="white"/>)svg" +
                          (inFile ? std::string(R"svg(<use href="icons.svg#g"/>)svg") : path)),
           files, limits);
-      ExpectImageInEachFrame(document, ImageOfTheLeft(refused ? 0 : 40),
-                             "path_without_its_attributes");
+      for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+        editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(refused ? 0 : 40),
+                                             "path_without_its_attributes",
+                                             editor::tests::PixelmatchIdentityParams());
+      }
     }
   }
 }
@@ -25352,8 +25398,11 @@ TEST_F(RendererRegressionTests, MaskWithAClipPathWithoutItsAttributesDoesNotShow
                        PathOverTheLimit("") +
                        R"svg(</clipPath><rect width="64" height="64" clip-path="url(#c)"/>)svg"),
         {}, limits);
-    ExpectImageInEachFrame(document, ImageOfTheLeft(refused ? 0 : 40),
-                           "clip_path_without_its_attributes");
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(refused ? 0 : 40),
+                                           "clip_path_without_its_attributes",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
   }
 }
 
@@ -25399,7 +25448,11 @@ void ExpectNothingWithoutLongAttributes(std::string_view source) {
       limits.parsedPayloadBytes = kFewPayloadBytes;
     }
     SVGDocument document = ParseSvgWithFiles(WithLongAttributes(source), {}, limits);
-    ExpectImageInEachFrame(document, ImageOfTheLeft(refused ? 0 : 40), "without_long_attributes");
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(refused ? 0 : 40),
+                                           "without_long_attributes",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
   }
 }
 
@@ -25497,13 +25550,19 @@ TEST_F(RendererRegressionTests, ReferencesDoNotVisitEachElementWithoutItsAttribu
   const auto attached = registry.view<components::AttachedWithoutAttributesTag>();
   ASSERT_THAT(marked.size(), testing::Eq(std::size_t{kCount}));
   EXPECT_THAT(attached.size(), testing::Eq(std::size_t{kCount}));
-  ExpectImageInEachFrame(document, ImageOfTheLeft(0), "with_lost_elements");
+  for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+    editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(0), "with_lost_elements",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
   const std::uint64_t visits = LostValueVisits(document);
   EXPECT_THAT(visits, testing::Gt(0u));
 
   // Twice as many elements and references need about twice as many visits, and not four times.
   SVGDocument larger = ParseWithManyLostElements(2 * kCount);
-  ExpectImageInEachFrame(larger, ImageOfTheLeft(0), "with_more_lost_elements");
+  for (const RendererBitmap& frame : DrawThreeFrames(larger)) {
+    editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(0), "with_more_lost_elements",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
   EXPECT_THAT(LostValueVisits(larger), testing::Le(3 * visits));
 
   SVGElement lost = *document.querySelector("#lost");
@@ -25512,12 +25571,18 @@ TEST_F(RendererRegressionTests, ReferencesDoNotVisitEachElementWithoutItsAttribu
   EXPECT_THAT(marked.size(), testing::Eq(std::size_t{kCount}));
   EXPECT_THAT(attached.size(), testing::Eq(0u));
   const std::uint64_t visitsBefore = LostValueVisits(document);
-  ExpectImageInEachFrame(document, ImageOfTheLeft(40), "without_lost_elements");
+  for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+    editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(40), "without_lost_elements",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
   EXPECT_THAT(LostValueVisits(document), testing::Eq(visitsBefore));
 
   EXPECT_TRUE(parent.appendChild(lost).has_value());
   EXPECT_THAT(attached.size(), testing::Eq(std::size_t{kCount}));
-  ExpectImageInEachFrame(document, ImageOfTheLeft(0), "with_lost_elements_again");
+  for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+    editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(0), "with_lost_elements_again",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
 }
 
 /// A clip path whose only child is a `<use>` of an element without its id has no shape, so it hides
@@ -25584,8 +25649,11 @@ TEST_F(RendererRegressionTests, MaskWithLostAttributesThatAShadowMovesIntoViewHi
             WithLongAttributes(SourceWithMask(
                 GroupWithAShadow(group) + R"svg(<rect width="64" height="64" fill="white"/>)svg")),
             {}, limits);
-        ExpectImageInEachFrame(document, ImageOfTheLeft(refused && offset == -64 ? 0 : 64),
-                               "lost_attributes_moved_by_a_shadow");
+        for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+          editor::tests::CompareBitmapToBitmap(
+              frame, ImageOfTheLeft(refused && offset == -64 ? 0 : 64),
+              "lost_attributes_moved_by_a_shadow", editor::tests::PixelmatchIdentityParams());
+        }
       }
     }
   }
@@ -25623,7 +25691,11 @@ TEST_F(RendererRegressionTests, MaskWithATextWithoutThePartsOverALimitHidesItsEl
           ParseSvgWithFiles(source(R"svg(<text x="44" y="40" font-size="8">M<tspan>M)svg" + spaces +
                                    "</tspan></text>"),
                             {}, limits);
-      ExpectImageInEachFrame(document, ImageOfTheLeft(refused ? 0 : 40), "characters_of_a_text");
+      for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+        editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(refused ? 0 : 40),
+                                             "characters_of_a_text",
+                                             editor::tests::PixelmatchIdentityParams());
+      }
     }
   }
   {
@@ -25638,7 +25710,11 @@ TEST_F(RendererRegressionTests, MaskWithATextWithoutThePartsOverALimitHidesItsEl
                  std::string(refused ? "M" : "") + "</text>"),
           warnings, options);
       ASSERT_THAT(parsed, NoParseError());
-      ExpectImageInEachFrame(parsed.result(), ImageOfTheLeft(refused ? 0 : 40), "parts_of_a_text");
+      for (const RendererBitmap& frame : DrawThreeFrames(parsed.result())) {
+        editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(refused ? 0 : 40),
+                                             "parts_of_a_text",
+                                             editor::tests::PixelmatchIdentityParams());
+      }
     }
   }
   for (const bool hasRule : {false, true}) {
@@ -25647,7 +25723,11 @@ TEST_F(RendererRegressionTests, MaskWithATextWithoutThePartsOverALimitHidesItsEl
         ParseSvg(source(R"svg(<text x="44" y="40" font-size="8"><tspan )svg" +
                         std::string(hasRule ? "class=\"x\"" : "") + ">M</tspan></text>"));
     RefuseStyleRulesOfMaskContent(document);
-    ExpectImageInEachFrame(document, ImageOfTheLeft(hasRule ? 0 : 40), "style_of_a_text");
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(hasRule ? 0 : 40),
+                                           "style_of_a_text",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
   }
 }
 
@@ -25665,12 +25745,18 @@ TEST_F(RendererRegressionTests, TextPartWithoutItsMaskFromALostStyleIsNotDrawn) 
       warnings, parser::SVGParser::Options(), SettingsWithFiles({}, family));
   ASSERT_THAT(parsed, NoParseError());
   SVGDocument& document = parsed.result();
-  ExpectImageInEachFrame(document, ImageOfTheLeft(8), "with_its_style");
+  for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+    editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(8), "with_its_style",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
 
   ASSERT_FALSE(family->reserve(components::DocumentResourceFamilyBudget::Kind::Geometry,
                                std::numeric_limits<std::size_t>::max()));
   document.querySelector("#e")->setAttribute("fill", "green");
-  ExpectImageInEachFrame(document, ImageOfTheLeft(8), "without_its_style");
+  for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+    editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(8), "without_its_style",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
 }
 
 /// A `<style>` without room for its style sheet can have changed any element, so no mask knows what
@@ -25691,7 +25777,10 @@ TEST_F(RendererRegressionTests, MaskIsLostInADocumentWithoutAllOfItsStyleSheets)
       limits.parsedPayloadBytes = kFewPayloadBytes;
     }
     SVGDocument document = ParseSvgWithFiles(source, {}, limits);
-    ExpectImageInEachFrame(document, ImageOfTheLeft(refused ? 0 : 40), "style_sheet");
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(refused ? 0 : 40), "style_sheet",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
   }
 }
 
@@ -25710,19 +25799,31 @@ TEST_F(RendererRegressionTests, MaskIsLostWithAStyleSheetOfTooManyParts) {
   auto refused = parser::SVGParser::ParseSVG(
       source(std::string(kPart) + "<!-- -->" + std::string(kPart)), warnings, options);
   ASSERT_THAT(refused, NoParseError());
-  ExpectImageInEachFrame(refused.result(), ImageOfTheLeft(0), "parsed_with_too_many_parts");
+  for (const RendererBitmap& frame : DrawThreeFrames(refused.result())) {
+    editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(0), "parsed_with_too_many_parts",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
 
   auto whole = parser::SVGParser::ParseSVG(source(kPart), warnings, options);
   ASSERT_THAT(whole, NoParseError());
   SVGDocument document = std::move(whole.result());
-  ExpectImageInEachFrame(document, ImageOfTheLeft(40), "parsed");
+  for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+    editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(40), "parsed",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
   xml::XMLDocument tree = document.xmlDocument();
   xml::XMLNode style = *xml::XMLNode::TryCast(document.querySelector("style")->entityHandle());
   const xml::XMLNode part = xml::XMLNode::CreateDataNode(tree, " ");
   style.appendChild(part);
-  ExpectImageInEachFrame(document, ImageOfTheLeft(0), "edited_to_too_many_parts");
+  for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+    editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(0), "edited_to_too_many_parts",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
   style.removeChild(part);
-  ExpectImageInEachFrame(document, ImageOfTheLeft(40), "edited_back");
+  for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+    editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(40), "edited_back",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
 }
 
 /// Free bytes do not help a style sheet with too many parts. So only the first change after a parse
@@ -25746,7 +25847,10 @@ TEST_F(RendererRegressionTests, StyleSheetOfTooManyPartsIsReadAgainOnlyAfterItsO
     path.setAttribute("data-b", "1");
     // A search for room ends with `clearChanged`.
     EXPECT_TRUE(budget.hasChanged());
-    ExpectImageInEachFrame(document, ImageOfTheLeft(0), "other_changes");
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(0), "other_changes",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
 
     SVGElement style = *document.querySelector("style");
     if (changesType) {
@@ -25755,7 +25859,10 @@ TEST_F(RendererRegressionTests, StyleSheetOfTooManyPartsIsReadAgainOnlyAfterItsO
       xml::XMLNode node = *xml::XMLNode::TryCast(style.entityHandle());
       node.removeChild(*node.lastChild());
     }
-    ExpectImageInEachFrame(document, ImageOfTheLeft(changesType ? 64 : 40), "own_change");
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(changesType ? 64 : 40),
+                                           "own_change", editor::tests::PixelmatchIdentityParams());
+    }
   }
 }
 
@@ -25897,15 +26004,29 @@ TEST_F(RendererRegressionTests, MaskIsLostWithAStyleAttributeOfTooManyDeclaratio
     tooMany += ";r:0";
   }
   SVGDocument refused = ParseSvg(SourceWithMaskAndStyle(tooMany));
-  ExpectImageInEachFrame(refused, ImageOfTheLeft(0), "parsed_with_too_many_declarations");
+  for (const RendererBitmap& frame : DrawThreeFrames(refused)) {
+    editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(0),
+                                         "parsed_with_too_many_declarations",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
 
   SVGDocument document = ParseSvg(SourceWithMaskAndStyle(kBlack));
-  ExpectImageInEachFrame(document, ImageOfTheLeft(40), "parsed");
+  for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+    editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(40), "parsed",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
   SVGElement path = document.querySelector("path + path").value();
   path.setStyle(tooMany);
-  ExpectImageInEachFrame(document, ImageOfTheLeft(0), "edited_to_too_many_declarations");
+  for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+    editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(0),
+                                         "edited_to_too_many_declarations",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
   path.setStyle(kBlack);
-  ExpectImageInEachFrame(document, ImageOfTheLeft(40), "edited_back");
+  for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+    editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(40), "edited_back",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
 }
 
 /// A `style` that makes its element black, and whose values need many bytes.
@@ -25942,7 +26063,10 @@ TEST_F(RendererRegressionTests, MaskIsLostWithAStyleAttributeWithoutRoom) {
   const std::string style = LongBlackStyle();
   const std::string source = SourceWithMaskAndStyle(style);
   SVGDocument whole = ParseSvg(source);
-  ExpectImageInEachFrame(whole, ImageOfTheLeft(40), "style_with_room");
+  for (const RendererBitmap& frame : DrawThreeFrames(whole)) {
+    editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(40), "style_with_room",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
   using Budget = components::ParsedPayloadResourceBudget;
   const Budget& budget = whole.registry().ctx().get<Budget>();
   const std::size_t styleBytes = budget.reservedBytes(
@@ -25956,7 +26080,10 @@ TEST_F(RendererRegressionTests, MaskIsLostWithAStyleAttributeWithoutRoom) {
   EXPECT_THAT(refused.result().registry().ctx().get<Budget>().refusedContents(),
               testing::IsEmpty());
   EXPECT_FALSE(components::HasElementWithoutAttributes(refused.result().registry()));
-  ExpectImageInEachFrame(refused.result(), ImageOfTheLeft(0), "style_without_room");
+  for (const RendererBitmap& frame : DrawThreeFrames(refused.result())) {
+    editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(0), "style_without_room",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
 }
 
 /// A change of one property does not bring back the other values of a `style` attribute that found
@@ -25967,19 +26094,31 @@ TEST_F(RendererRegressionTests, StyleUpdateKeepsTheMarkOfAStyleAttributeWithoutR
   {
     SCOPED_TRACE("no room");
     SVGDocument document = ParseWithoutRoomForStyleOf(SourceWithMaskAndStyle(style), kSelector, 2);
-    ExpectImageInEachFrame(document, ImageOfTheLeft(0), "style_without_room");
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(0), "style_without_room",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
     document.querySelector(kSelector)->updateStyle("stroke: none");
-    ExpectImageInEachFrame(document, ImageOfTheLeft(0), "updated_without_room");
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(0), "updated_without_room",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
   }
   {
     SCOPED_TRACE("room");
     std::string source = SourceWithMaskAndStyle(style);
     source.insert(source.find("<mask"), "<g id=\"other\" style=\"" + style + "\"/>");
     SVGDocument document = ParseWithoutRoomForStyleOf(source, kSelector, 2);
-    ExpectImageInEachFrame(document, ImageOfTheLeft(0), "style_without_room");
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(0), "style_without_room",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
     document.querySelector("#other")->removeAttribute("style");
     document.querySelector(kSelector)->updateStyle("stroke: none");
-    ExpectImageInEachFrame(document, ImageOfTheLeft(40), "updated_with_room");
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(40), "updated_with_room",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
   }
 }
 
@@ -26017,9 +26156,15 @@ TEST_F(RendererRegressionTests, ElementWithAMaskAttributeWithoutRoomIsNotDrawn) 
     SCOPED_TRACE(content);
     const std::string source = SourceWithMaskAttribute(content);
     SVGDocument whole = ParseSvg(source);
-    ExpectImageInEachFrame(whole, ImageOfTheLeft(40), "mask_with_room");
+    for (const RendererBitmap& frame : DrawThreeFrames(whole)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(40), "mask_with_room",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
     SVGDocument refused = ParseWithoutRoomForStyleOf(source, "#e", 8);
-    ExpectImageInEachFrame(refused, ImageOfTheLeft(0), "mask_without_room");
+    for (const RendererBitmap& frame : DrawThreeFrames(refused)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(0), "mask_without_room",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
   }
 }
 
@@ -26030,9 +26175,15 @@ TEST_F(RendererRegressionTests, MaskAttributeWithoutRoomDoesNotHideDisplayConten
       R"svg(<g id="e" display="contents" MASK>
               <rect width="64" height="64" fill="#008000"/></g>)svg");
   SVGDocument whole = ParseSvg(source);
-  ExpectImageInEachFrame(whole, ImageOfTheLeft(64), "mask_with_room");
+  for (const RendererBitmap& frame : DrawThreeFrames(whole)) {
+    editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(64), "mask_with_room",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
   SVGDocument refused = ParseWithoutRoomForStyleOf(source, "#e", 8);
-  ExpectImageInEachFrame(refused, ImageOfTheLeft(64), "mask_without_room");
+  for (const RendererBitmap& frame : DrawThreeFrames(refused)) {
+    editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(64), "mask_without_room",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
 }
 
 /// The element is drawn again once it has no `mask` attribute, an invalid one, or one with room.
@@ -26042,18 +26193,33 @@ TEST_F(RendererRegressionTests, MaskAttributeWithoutRoomIsForgottenAfterAChange)
   {
     SCOPED_TRACE("removed");
     SVGDocument document = ParseWithoutRoomForStyleOf(source, "#e", 8);
-    ExpectImageInEachFrame(document, ImageOfTheLeft(0), "without_room");
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(0), "without_room",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
     document.querySelector("#e")->removeAttribute("mask");
-    ExpectImageInEachFrame(document, ImageOfTheLeft(64), "removed");
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(64), "removed",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
   }
   {
     SCOPED_TRACE("invalid, then valid");
     SVGDocument document = ParseWithoutRoomForStyleOf(source, "#e", 8);
-    ExpectImageInEachFrame(document, ImageOfTheLeft(0), "without_room");
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(0), "without_room",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
     document.querySelector("#e")->setAttribute("mask", "bogus");
-    ExpectImageInEachFrame(document, ImageOfTheLeft(64), "invalid");
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(64), "invalid",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
     document.querySelector("#e")->setAttribute("mask", "url(#n)");
-    ExpectImageInEachFrame(document, ImageOfTheLeft(40), "valid");
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(40), "valid",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
   }
 }
 
@@ -26061,7 +26227,10 @@ TEST_F(RendererRegressionTests, MaskAttributeWithoutRoomIsForgottenAfterAChange)
 TEST_F(RendererRegressionTests, ElementWithAnInvalidMaskAttributeIsDrawnWithoutAMask) {
   SVGDocument document = ParseSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64"
       height="64"><rect width="64" height="64" fill="#008000" mask="bogus"/></svg>)svg");
-  ExpectImageInEachFrame(document, ImageOfTheLeft(64), "invalid_mask");
+  for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+    editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(64), "invalid_mask",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
 }
 
 /// A `calc()` with \p value in \p depth pairs of parentheses.
@@ -26084,10 +26253,16 @@ TEST_F(RendererRegressionTests, MaskWithAVariableOverTheLimitDoesNotShowWhatItHi
   for (const bool inOtherVariable : {false, true}) {
     SCOPED_TRACE(testing::Message() << "inOtherVariable=" << inOtherVariable);
     SVGDocument whole = ParseSvg(source(10, inOtherVariable));
-    ExpectImageInEachFrame(whole, ImageOfTheLeft(40), "variable_within_the_limit");
+    for (const RendererBitmap& frame : DrawThreeFrames(whole)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(40), "variable_within_the_limit",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
     // Together the two values are deeper than the 64 levels that a substitution can have.
     SVGDocument refused = ParseSvg(source(40, inOtherVariable));
-    ExpectImageInEachFrame(refused, ImageOfTheLeft(0), "variable_over_the_limit");
+    for (const RendererBitmap& frame : DrawThreeFrames(refused)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(0), "variable_over_the_limit",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
   }
 }
 
@@ -26112,10 +26287,16 @@ TEST_F(RendererRegressionTests, ElementWithALostStyleAndAClipPathOnItsBoxIsHidde
     for (const std::string_view clip : {"box", "user"}) {
       SCOPED_TRACE(testing::Message() << clip << ", inGroup=" << inGroup);
       SVGDocument whole = ParseSvg(source(variable(10), clip, inGroup));
-      ExpectImageInEachFrame(whole, ImageOfTheLeft(40), "variable_within_the_limit");
+      for (const RendererBitmap& frame : DrawThreeFrames(whole)) {
+        editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(40), "variable_within_the_limit",
+                                             editor::tests::PixelmatchIdentityParams());
+      }
       SVGDocument refused = ParseSvg(source(variable(40), clip, inGroup));
-      ExpectImageInEachFrame(refused, ImageOfTheLeft(clip == "box" ? 0 : 40),
-                             "variable_over_the_limit");
+      for (const RendererBitmap& frame : DrawThreeFrames(refused)) {
+        editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(clip == "box" ? 0 : 40),
+                                             "variable_over_the_limit",
+                                             editor::tests::PixelmatchIdentityParams());
+      }
     }
   }
 
@@ -26131,8 +26312,11 @@ TEST_F(RendererRegressionTests, ElementWithALostStyleAndAClipPathOnItsBoxIsHidde
         limits.parsedPayloadBytes = kFewPayloadBytes;
       }
       SVGDocument document = ParseSvgWithFiles(text, {}, limits);
-      ExpectImageInEachFrame(document, ImageOfTheLeft(lost && clip == "box" ? 0 : 40),
-                             "style_sheet");
+      for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+        editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(lost && clip == "box" ? 0 : 40),
+                                             "style_sheet",
+                                             editor::tests::PixelmatchIdentityParams());
+      }
     }
   }
 }
@@ -26174,7 +26358,10 @@ TEST_F(RendererRegressionTests, MaskIsLostOnlyWithElementsThatLoseStyleRules) {
         std::string(c.attributes) + R"svg(/></mask>
           <g mask="url(#m)"><rect width="64" height="64" fill="#008000"/></g></svg>)svg");
     RefuseStyleRulesOfMaskContent(document);
-    ExpectImageInEachFrame(document, ImageOfTheLeft(c.width), c.label);
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(c.width), c.label,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
   }
 }
 
@@ -26211,7 +26398,11 @@ TEST_F(RendererRegressionTests, MaskWithAPaintServerWithoutItsFarTemplateDoesNot
       SVGDocument document =
           DocumentWithMask(source + R"svg(<rect width="64" height="64" fill="white"/>
                                           <path d="M40 0H64V64H40Z" fill="url(#t0)"/>)svg");
-      ExpectImageInEachFrame(document, ImageOfTheLeft(templates > kDepth ? 0 : 40), "far_template");
+      for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+        editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(templates > kDepth ? 0 : 40),
+                                             "far_template",
+                                             editor::tests::PixelmatchIdentityParams());
+      }
     }
   }
 }
@@ -26310,7 +26501,11 @@ TEST_F(RendererRegressionTests, MaskWithAFileWithoutTheUsedIdDoesNotShowWhatItHi
         ParseSvgWithFiles(SourceWithMask(R"svg(<rect width="64" height="64" fill="white"/>
                                                <use href="icons.svg#p"/>)svg"),
                           files, limits);
-    ExpectImageInEachFrame(document, ImageOfTheLeft(refused ? 0 : 40), "file_without_the_id");
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(refused ? 0 : 40),
+                                           "file_without_the_id",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
   }
 }
 
@@ -26324,9 +26519,15 @@ TEST_F(RendererRegressionTests, MaskShowsItsContentAgainWhenAnElementGetsItsIdBa
           R"svg(<defs><g id="first" LONG/><path id="p" LONG d="M40 0H64V64H40Z"/></defs>
                 <rect width="64" height="64" fill="white"/><use href="#p"/><use href="#no"/>)svg")),
       {}, limits);
-  ExpectImageInEachFrame(document, ImageOfTheLeft(0), "without_the_id");
+  for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+    editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(0), "without_the_id",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
   document.querySelector("#first")->removeAttribute("data-long");
-  ExpectImageInEachFrame(document, ImageOfTheLeft(40), "with_the_id");
+  for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+    editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(40), "with_the_id",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
 }
 
 /// A reference to an element that does not exist is no loss in a document that has all of its
@@ -26335,7 +26536,10 @@ TEST_F(RendererRegressionTests, MaskWithAReferenceToAMissingElementShowsItsConte
   constexpr std::string_view kContent =
       R"svg(<rect width="40" height="64" fill="white" clip-path="url(#no)"/><use href="#no"/>)svg";
   SVGDocument complete = ParseSvg(SourceWithMask(kContent));
-  ExpectImageInEachFrame(complete, ImageOfTheLeft(40), "missing_element");
+  for (const RendererBitmap& frame : DrawThreeFrames(complete)) {
+    editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(40), "missing_element",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
 
   components::DocumentResourceFamilyBudget::Limits limits;
   limits.parsedPayloadBytes = kFewPayloadBytes;
@@ -26343,7 +26547,10 @@ TEST_F(RendererRegressionTests, MaskWithAReferenceToAMissingElementShowsItsConte
                                             R"svg(<defs><path id="p" LONG/><g id="g"/></defs>
                 <rect width="40" height="64" fill="white"/><use href="#g"/>)svg")),
                                         {}, limits);
-  ExpectImageInEachFrame(other, ImageOfTheLeft(40), "found_element");
+  for (const RendererBitmap& frame : DrawThreeFrames(other)) {
+    editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(40), "found_element",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
 }
 
 /// A mask shows its content again when a style rule for dark colors hides the path of a nested file
@@ -26367,9 +26574,15 @@ TEST_F(RendererRegressionTests, MaskShowsItsContentAgainWhenAPathOfANestedFileIs
           files, std::make_shared<components::DocumentResourceFamilyBudget>()));
   ASSERT_THAT(parsed, NoParseError());
   SVGDocument& document = parsed.result();
-  ExpectImageInEachFrame(document, ImageOfTheLeft(0), "path_over_the_limit");
+  for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+    editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(0), "path_over_the_limit",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
   document.setMediaSettings({.colorScheme = css::ColorScheme::Dark});
-  ExpectImageInEachFrame(document, ImageOfTheLeft(64), "path_that_is_hidden");
+  for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+    editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(64), "path_that_is_hidden",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
 }
 
 /// The box in a file of \ref DocumentWithTheMostFiles.
@@ -26415,7 +26628,11 @@ TEST_F(RendererRegressionTests, DocumentWithTheMostFilesShowsTheShapeOfEachFile)
   for (const std::string_view element : {"use", "image"}) {
     SCOPED_TRACE(element);
     SVGDocument document = DocumentWithTheMostFiles(element, std::string(kBoxOfAFile));
-    ExpectImageInEachFrame(document, ImageOfTheLeft(64), "document_with_the_most_files");
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(64),
+                                           "document_with_the_most_files",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
 
     const std::unique_ptr<RendererInterface> renderer =
         CreateRendererInstance(ActiveRendererBackend());
@@ -26441,7 +26658,10 @@ TEST_F(RendererRegressionTests, CachesOfTheMostFilesLeaveRoomForALargePathInTheL
   for (const std::string_view element : {"use", "image"}) {
     SCOPED_TRACE(element);
     SVGDocument document = DocumentWithTheMostFiles(element, lastBox);
-    ExpectImageInEachFrame(document, ImageOfTheLeft(64), "large_path_in_the_last_file");
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(64), "large_path_in_the_last_file",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
     EXPECT_THAT(document.registry()
                     .ctx()
                     .get<components::DocumentResourceFamilyContext>()
@@ -27252,7 +27472,10 @@ TEST_F(RendererRegressionTests, BoxOfAClippedGroupLeavesOutTheContentOfItsPaintA
                                      R"svg(><path d="M0 0H32V32H0Z" )svg" + std::string(c.shape) +
                                      R"svg(/><rect width="1" height="1" fill="#008000"/></g>)svg"),
                             BoxIconFiles());
-      ExpectImageInEachFrame(document, expected, "box_without_drawn_content");
+      for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+        editor::tests::CompareBitmapToBitmap(frame, expected, "box_without_drawn_content",
+                                             editor::tests::PixelmatchIdentityParams());
+      }
     }
   }
 }
@@ -27273,14 +27496,21 @@ TEST_F(RendererRegressionTests, BasicShapeClipOnTheBoxOfAnExternalUseShowsItsCon
        }) {
     SCOPED_TRACE(content);
     SVGDocument document = ParseSvgWithFiles(IconFile(content), files);
-    ExpectImageInEachFrame(document, expected, "basic_shape_clip_on_an_external_use");
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, expected, "basic_shape_clip_on_an_external_use",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
   }
   SCOPED_TRACE("mask");
   SVGDocument document =
       ParseSvgWithFiles(SourceWithMask(R"svg(<rect width="64" height="64" fill="white"/>
                            <use href="icon.svg#black" style="clip-path: inset(0)"/>)svg"),
                         files);
-  ExpectImageInEachFrame(document, ImageOfTheLeft(40), "mask_with_a_clipped_external_use");
+  for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+    editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(40),
+                                         "mask_with_a_clipped_external_use",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
 }
 
 /// The box that places a clip around the content of another file has the size of that content, in
@@ -27311,9 +27541,12 @@ TEST_F(RendererRegressionTests, BasicShapeClipOnAnExternalUseHasTheSizeOfItsCont
        }) {
     SCOPED_TRACE(c.content);
     SVGDocument document = ParseSvgWithFiles(IconFile(c.content), BoxIconFiles());
-    ExpectImageInEachFrame(
-        document, ImageOf(R"svg(<rect fill="#008000" )svg" + std::string(c.expected) + "/>"),
-        "basic_shape_clip_with_the_size_of_an_external_use");
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(
+          frame, ImageOf(R"svg(<rect fill="#008000" )svg" + std::string(c.expected) + "/>"),
+          "basic_shape_clip_with_the_size_of_an_external_use",
+          editor::tests::PixelmatchIdentityParams());
+    }
   }
 }
 
@@ -27343,10 +27576,13 @@ TEST_F(RendererRegressionTests, MaskWithABasicShapeClipOverTheLimitOfADrawDoesNo
     SVGDocument document = ParseSvgWithFiles(
         IconFile(source),
         {{"black.svg", IconFile(R"svg(<path id="black" d="M40 0H64V64H40Z"/>)svg")}});
-    ExpectImageInEachFrame(document,
-                           ImageOf(R"svg(<rect width="40" fill="#008000" height=")svg" +
-                                   std::to_string(refused ? 32 : 64) + R"svg("/>)svg"),
-                           "mask_with_clips_over_the_limit");
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(
+          frame,
+          ImageOf(R"svg(<rect width="40" fill="#008000" height=")svg" +
+                  std::to_string(refused ? 32 : 64) + R"svg("/>)svg"),
+          "mask_with_clips_over_the_limit", editor::tests::PixelmatchIdentityParams());
+    }
   }
 }
 
@@ -27394,9 +27630,11 @@ TEST_F(RendererRegressionTests, ClippedFeImageTargetHasTheSizeOfAnExternalUse) {
                     color-interpolation-filters="sRGB"><feImage href="#g"/></filter></defs>
           <rect width="64" height="64" filter="url(#f)"/>)svg"),
         BoxIconFiles());
-    ExpectImageInEachFrame(
-        document, ImageOf(R"svg(<rect x="8" y="8" width="16" height="16" fill="#008000"/>)svg"),
-        "clipped_fe_image_target");
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(
+          frame, ImageOf(R"svg(<rect x="8" y="8" width="16" height="16" fill="#008000"/>)svg"),
+          "clipped_fe_image_target", editor::tests::PixelmatchIdentityParams());
+    }
   }
 }
 
@@ -27419,10 +27657,17 @@ TEST_F(RendererRegressionTests, BoxOfAClippedGroupLeavesOutTheTargetOfAnFeImage)
     const std::string group = "<g " + std::string(clip) + ">" + std::string(kShape);
     SVGDocument beside = ParseSvgWithFiles(
         IconFile(definitions + std::string(kFiltered) + group + "</g>"), BoxIconFiles());
-    ExpectImageInEachFrame(beside, ImageOf(clipped + filterOutput), "fe_image_beside_the_group");
+    for (const RendererBitmap& frame : DrawThreeFrames(beside)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOf(clipped + filterOutput),
+                                           "fe_image_beside_the_group",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
     SVGDocument inside = ParseSvgWithFiles(
         IconFile(definitions + group + std::string(kFiltered) + "</g>"), BoxIconFiles());
-    ExpectImageInEachFrame(inside, ImageOf(clipped), "fe_image_in_the_group");
+    for (const RendererBitmap& frame : DrawThreeFrames(inside)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOf(clipped), "fe_image_in_the_group",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
   }
 }
 
