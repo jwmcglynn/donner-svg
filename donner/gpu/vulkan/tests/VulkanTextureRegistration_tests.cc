@@ -349,7 +349,7 @@ TEST(VulkanTextureRegistration, ConcurrentUploadAndRegisteredReadStayWhole) {
             return false;
           }
           Result<uint64_t> serial = consumer->submit(std::move(commands).result());
-          if (serial.hasError() || !consumer->waitForSerial(serial.result(), 0.5)) {
+          if (serial.hasError() || !consumer->waitForSerial(serial.result(), kHangGuardSeconds)) {
             readerError = std::format("registered read {} did not complete", iteration);
             return false;
           }

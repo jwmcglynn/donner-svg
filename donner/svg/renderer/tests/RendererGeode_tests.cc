@@ -2944,12 +2944,14 @@ TEST_F(RendererGeodeTest, AbandoningOneFramePreservesItsUnsubmittedSibling) {
       beginFrame(*parent);
     }
 
-    ASSERT_THAT(device->runtimeDevice().waitForSerial(siblingPending.serial, 2.0),
-                testing::IsTrue());
+    ASSERT_THAT(
+        device->runtimeDevice().waitForSerial(siblingPending.serial, gpu::kHangGuardSeconds),
+        testing::IsTrue());
     sibling.endFrame();
     const uint64_t siblingFrameSerial = device->runtimeDevice().lastSubmittedSerial();
     ASSERT_THAT(siblingFrameSerial, testing::Gt(siblingPending.serial));
-    ASSERT_THAT(device->runtimeDevice().waitForSerial(siblingFrameSerial, 2.0), testing::IsTrue());
+    ASSERT_THAT(device->runtimeDevice().waitForSerial(siblingFrameSerial, gpu::kHangGuardSeconds),
+                testing::IsTrue());
     const RendererBitmap pixels = sibling.takeSnapshot();
     ASSERT_THAT(pixels.dimensions, testing::Eq(Vector2i(kViewportSize, kViewportSize)));
     EXPECT_THAT(PixelAt(pixels, 32, 32), Rgba(0, 0, 255, 255));
