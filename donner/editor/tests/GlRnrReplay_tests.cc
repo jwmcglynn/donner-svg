@@ -3860,8 +3860,6 @@ TEST(GlRnrReplayTest, ReplaysSourcePaneCharacterInput) {
   std::filesystem::remove(reproPath, ec);
 }
 
-// Regression coverage for #601: deterministic draining fixes the worker landing frame, and
-// content-only capture removes intentional selection-chrome settle from the pixel assertion.
 // Replays a drag from (500, 300) to (520, 310) through the window input and returns the document
 // source at the end. If \p focusIsLost is true, the loss of the focus ends the drag. ImGui has no
 // mouse position then, and the frames hold its value for that, as old recordings do.
@@ -3943,6 +3941,8 @@ TEST(GlRnrReplayTest, FocusLostDuringADragReplaysAsAReleaseAtTheLastPosition) {
       << "the element must stay where the mouse was when the focus was lost";
 }
 
+// Regression coverage for #601: deterministic draining fixes the worker landing frame, and
+// content-only capture removes intentional selection-chrome settle from the pixel assertion.
 TEST(GlRnrReplayTest, SecondDragActiveFrameMatchesMouseUpFrame) {
   constexpr std::string_view kRnrPath = "donner/editor/tests/filter_post_drag_jump.rnr";
   const std::filesystem::path archivedRnrPath = RunfilePath(kRnrPath);
