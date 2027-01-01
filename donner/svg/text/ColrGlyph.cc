@@ -1,6 +1,7 @@
 #include "donner/svg/text/ColrGlyph.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -20,6 +21,7 @@ namespace {
 constexpr std::size_t kMaximumColrLayers = 1024;
 constexpr std::size_t kMaximumColrV1Depth = 16;
 constexpr std::size_t kMaximumColrV1Visits = 4096;
+constexpr std::size_t kMaximumColorStops = 4096;  ///< Limit for all gradients of a glyph.
 constexpr std::uint16_t kForegroundPaletteIndex = 0xFFFFu;
 
 std::optional<std::size_t> CheckedAdd(std::size_t lhs, std::size_t rhs) {
@@ -322,6 +324,169 @@ private:
   std::size_t offset_;
 };
 
+/// Color stops of a gradient in the order of their offsets, which are as in the font.
+struct ColorLine {
+  GradientSpreadMethod spreadMethod = GradientSpreadMethod::Pad;
+  std::vector<GradientStop> stops;
+};
+
+/// Read one record of a `ColorLine`.
+std::optional<GradientStop> ReadColorStop(const Reader& colr, const CpalPalette& cpal,
+                                          std::size_t offset) {
+  const auto stopOffset = colr.f2dot14(offset);
+  const auto paletteIndex = colr.u16(offset + 2u);
+  const auto alpha = colr.f2dot14(offset + 4u);
+  if (!stopOffset || !paletteIndex || !alpha) {
+    return std::nullopt;
+  }
+  GradientStop stop;
+  stop.offset = NarrowToFloat(*stopOffset);
+  if (*paletteIndex == kForegroundPaletteIndex) {
+    stop.color = css::Color(css::Color::CurrentColor());
+    stop.opacity = NarrowToFloat(std::clamp(*alpha, 0.0, 1.0));
+    return stop;
+  }
+  const auto color = cpal.colorAt(*paletteIndex, *alpha);
+  if (!color) {
+    return std::nullopt;
+  }
+  stop.color = css::Color(*color);
+  return stop;
+}
+
+/// Read a `ColorLine`, and add its stops to \p stopsRead, which is for all lines of a glyph.
+std::optional<ColorLine> ReadColorLine(const Reader& colr, const CpalPalette& cpal,
+                                       std::size_t offset, std::size_t& stopsRead) {
+  const auto extend = colr.u8(offset);
+  const auto count = colr.u16(offset + 1u);
+  if (!extend || !count || *count > kMaximumColorStops - stopsRead) {
+    return std::nullopt;
+  }
+  stopsRead += *count;
+  ColorLine line;
+  // SPEC: An unknown extend mode means pad.
+  if (*extend == 1u) {
+    line.spreadMethod = GradientSpreadMethod::Repeat;
+  } else if (*extend == 2u) {
+    line.spreadMethod = GradientSpreadMethod::Reflect;
+  }
+  for (std::size_t i = 0; i < *count; ++i) {
+    const auto stop = ReadColorStop(colr, cpal, offset + 3u + i * 6u);
+    if (!stop) {
+      return std::nullopt;
+    }
+    line.stops.push_back(*stop);
+  }
+  // SPEC: Stops apply in the order of their offsets. Those with the same offset keep the order of
+  // the font, because the first one counts below the offset and the last one from it on.
+  std::ranges::stable_sort(line.stops, {}, &GradientStop::offset);
+  return line;
+}
+
+/// Scale the offsets of a color line with at least two stops to the range from 0 to 1.
+/// @param[in,out] line Color line to change.
+/// @return The offsets in the font that became 0 and 1, or `std::nullopt` if the line paints
+///   nothing.
+std::optional<std::pair<double, double>> NormalizeColorLine(ColorLine& line) {
+  const double first = line.stops.front().offset;
+  const double last = line.stops.back().offset;
+  if (first < last) {
+    for (GradientStop& stop : line.stops) {
+      stop.offset = NarrowToFloat((stop.offset - first) / (last - first));
+    }
+    return std::pair(first, last);
+  }
+  // SPEC: If all stops have one offset, the line has the color of the first one below it and the
+  // color of the last one from it on. It paints nothing if it repeats or reflects.
+  if (line.spreadMethod != GradientSpreadMethod::Pad) {
+    return std::nullopt;
+  }
+  const double start = std::min(first, 0.0);
+  const double end = std::max(first, 1.0);
+  const float edge = NarrowToFloat((first - start) / (end - start));
+  line.stops = {line.stops.front(), line.stops.front(), line.stops.back(), line.stops.back()};
+  line.stops[0].offset = 0.0f;
+  line.stops[1].offset = edge;
+  line.stops[2].offset = edge;
+  line.stops[3].offset = 1.0f;
+  return std::pair(start, end);
+}
+
+/// Result of reading the paint of a layer.
+enum class LayerPaintResult {
+  Paint,        ///< The layer has a paint.
+  Nothing,      ///< The font asks for a paint that paints nothing.
+  Unsupported,  ///< The paint cannot be drawn as the font asks for it.
+};
+
+/// Set the geometry of a linear gradient.
+/// @param points The points p0, p1 and p2 of `PaintLinearGradient`.
+/// @param[in,out] line Color line with at least two stops.
+/// @param[out] gradient Gradient to fill in, without its stops.
+LayerPaintResult ResolveLinearGradient(const std::array<Vector2d, 3>& points, ColorLine& line,
+                                       InlineGradient& gradient) {
+  const Vector2d axis = points[1] - points[0];
+  const Vector2d normal(points[2].y - points[0].y, points[0].x - points[2].x);
+  const double projection = axis.dot(normal);
+  // SPEC: Nothing is painted if p1 or p2 is p0, or if the lines to them are parallel. The numbers
+  // are integers, so the product is exact.
+  if (projection == 0.0) {
+    return LayerPaintResult::Nothing;
+  }
+  const auto range = NormalizeColorLine(line);
+  if (!range) {
+    return LayerPaintResult::Nothing;
+  }
+  // SPEC: Colors run along the projection of the line from p0 to p1 on the normal of the line from
+  // p0 to p2.
+  const Vector2d projected = normal * (projection / normal.lengthSquared());
+  gradient.type = InlineGradient::Type::Linear;
+  gradient.start = points[0] + projected * range->first;
+  gradient.end = points[0] + projected * range->second;
+  return LayerPaintResult::Paint;
+}
+
+/// Set the geometry of a radial gradient.
+/// @param centers Centers of the two circles of `PaintRadialGradient`.
+/// @param radii Radii of the two circles.
+/// @param[in,out] line Color line with at least two stops.
+/// @param[out] gradient Gradient to fill in, without its stops.
+LayerPaintResult ResolveRadialGradient(const std::array<Vector2d, 2>& centers,
+                                       const std::array<double, 2>& radii, ColorLine& line,
+                                       InlineGradient& gradient) {
+  // SPEC: Two equal circles paint nothing, and neither do two circles without a radius.
+  const bool sameCircle = centers[0] == centers[1] && radii[0] == radii[1];
+  if (sameCircle || (radii[0] == 0.0 && radii[1] == 0.0)) {
+    return LayerPaintResult::Nothing;
+  }
+  const auto range = NormalizeColorLine(line);
+  if (!range) {
+    return LayerPaintResult::Nothing;
+  }
+  const double growth = radii[1] - radii[0];
+  const double startRadius = radii[0] + growth * range->first;
+  const double endRadius = radii[0] + growth * range->second;
+  // INVARIANT: The renderers get no negative radius. Only offsets outside 0 to 1 give one.
+  if (startRadius < 0.0 || endRadius < 0.0) {
+    return LayerPaintResult::Unsupported;
+  }
+  const Vector2d axis = centers[1] - centers[0];
+  gradient.type = InlineGradient::Type::Radial;
+  gradient.focal = centers[0] + axis * range->first;
+  gradient.focalRadius = startRadius;
+  gradient.start = centers[0] + axis * range->second;
+  // INVARIANT: An SVG gradient with an end radius of zero is one color, but this one still shrinks
+  // to a point. A hundredth of a font unit looks like a point.
+  gradient.radius = std::max(endRadius, 0.01);
+  return LayerPaintResult::Paint;
+}
+
+/// Outline that the paints below a `PaintGlyph` table fill.
+struct PendingOutline {
+  std::uint16_t glyphId = 0;     ///< Glyph of the outline.
+  Transform2d glyphFromOutline;  ///< Transform of the `PaintGlyph` table.
+};
+
 struct ColrV1Context {
   const Reader& colr;
   const CpalPalette& cpal;
@@ -339,6 +504,7 @@ struct ColrV1Context {
   std::vector<std::optional<std::size_t>> clipListOfLayer;
   std::unordered_set<std::size_t> activeOffsets;
   std::size_t visitedPaints = 0;
+  std::size_t visitedStops = 0;
 
   std::optional<std::size_t> findBasePaintOffset(std::uint16_t glyphId) const {
     if (baseGlyphListOffset == 0u || baseGlyphListOffset > colr.size() ||
@@ -406,11 +572,10 @@ struct ColrV1Context {
     return true;
   }
 
-  bool evalSolid(std::size_t paintOffset, const Transform2d& glyphFromPaint,
-                 std::optional<std::uint16_t> pendingGlyph) {
+  bool evalSolid(std::size_t paintOffset, const std::optional<PendingOutline>& outline) {
     const auto paletteIndex = colr.u16(paintOffset + 1u);
     const auto alpha = colr.f2dot14(paintOffset + 3u);
-    if (!pendingGlyph || !paletteIndex || !alpha || layers.size() >= kMaximumColrLayers) {
+    if (!outline || !paletteIndex || !alpha || layers.size() >= kMaximumColrLayers) {
       return false;
     }
     std::optional<css::RGBA> color;
@@ -423,14 +588,67 @@ struct ColrV1Context {
     } else {
       foregroundAlpha = std::clamp(*alpha, 0.0, 1.0);
     }
-    layers.push_back(ColrGlyphLayer{
-        static_cast<int>(*pendingGlyph), color, foregroundAlpha, glyphFromPaint, {}});
-    clipListOfLayer.push_back(activeClipList);
+    addLayer(ColrGlyphLayer{.glyphIndex = static_cast<int>(outline->glyphId),
+                            .color = color,
+                            .foregroundAlpha = foregroundAlpha,
+                            .glyphFromLayer = outline->glyphFromOutline});
     return true;
   }
 
+  /// Read the paint of a gradient table.
+  /// @param format Format of the table: 4 for linear, 6 for radial.
+  /// @param paintOffset Offset of the table.
+  /// @param[out] layer Layer that gets the paint.
+  LayerPaintResult readGradient(std::uint8_t format, std::size_t paintOffset,
+                                ColrGlyphLayer& layer) {
+    const auto lineRel = colr.u24(paintOffset + 1u);
+    auto line =
+        lineRel ? ReadColorLine(colr, cpal, paintOffset + *lineRel, visitedStops) : std::nullopt;
+    if (!line || colr.size() - paintOffset < 16u) {
+      return LayerPaintResult::Unsupported;
+    }
+    // SPEC: A color line without stops is transparent.
+    if (line->stops.empty()) {
+      return LayerPaintResult::Nothing;
+    }
+
+    const auto point = [&](std::size_t offset) {
+      return Vector2d(*colr.i16(paintOffset + offset), *colr.i16(paintOffset + offset + 2u));
+    };
+    // SPEC: A color line with one stop has one color, whatever its offset and extend mode are.
+    if (line->stops.size() == 1u) {
+      line->stops.push_back(line->stops.front());
+      line->stops.front().offset = 0.0f;
+      line->stops.back().offset = 1.0f;
+      line->spreadMethod = GradientSpreadMethod::Pad;
+    }
+    InlineGradient gradient;
+    const LayerPaintResult result =
+        format == 4u ? ResolveLinearGradient({point(4u), point(8u), point(12u)}, *line, gradient)
+                     : ResolveRadialGradient({point(4u), point(10u)},
+                                             {static_cast<double>(*colr.u16(paintOffset + 8u)),
+                                              static_cast<double>(*colr.u16(paintOffset + 14u))},
+                                             *line, gradient);
+    gradient.spreadMethod = line->spreadMethod;
+    gradient.stops = std::move(line->stops);
+    layer.gradient = std::move(gradient);
+    return result;
+  }
+
+  bool evalGradient(std::uint8_t format, std::size_t paintOffset, const Transform2d& glyphFromPaint,
+                    const PendingOutline& outline) {
+    ColrGlyphLayer layer{.glyphIndex = static_cast<int>(outline.glyphId),
+                         .glyphFromLayer = outline.glyphFromOutline,
+                         .glyphFromGradient = glyphFromPaint};
+    const LayerPaintResult result = readGradient(format, paintOffset, layer);
+    if (result == LayerPaintResult::Paint && glyphFromPaint.determinant() != 0.0) {
+      addLayer(std::move(layer));
+    }
+    return result != LayerPaintResult::Unsupported;
+  }
+
   bool evalTransform(std::size_t paintOffset, const Transform2d& glyphFromPaint,
-                     std::optional<std::uint16_t> pendingGlyph, std::size_t depth) {
+                     const std::optional<PendingOutline>& outline, std::size_t depth) {
     const auto rel = colr.u24(paintOffset + 1u);
     const auto affRel = colr.u24(paintOffset + 4u);
     if (!rel || !affRel || *rel > colr.size() - paintOffset ||
@@ -452,7 +670,7 @@ struct ColrV1Context {
     if (!IsFiniteTransform(paintFromChild) || !IsFiniteTransform(glyphFromChild)) {
       return false;
     }
-    return evaluatePaint(paintOffset + *rel, glyphFromChild, pendingGlyph, depth + 1u);
+    return evaluatePaint(paintOffset + *rel, glyphFromChild, outline, depth + 1u);
   }
 
   std::optional<Transform2d> aroundCenter(const Transform2d& centeredPaintFromCenteredChild,
@@ -543,7 +761,7 @@ struct ColrV1Context {
 
   bool evalSimpleTransform(std::uint8_t format, std::size_t paintOffset,
                            const Transform2d& glyphFromPaint,
-                           std::optional<std::uint16_t> pendingGlyph, std::size_t depth) {
+                           const std::optional<PendingOutline>& outline, std::size_t depth) {
     const auto rel = colr.u24(paintOffset + 1u);
     const auto paintFromChild = rel && *rel <= colr.size() - paintOffset
                                     ? readSimpleTransform(format, paintOffset)
@@ -555,7 +773,7 @@ struct ColrV1Context {
     if (!IsFiniteTransform(*paintFromChild) || !IsFiniteTransform(glyphFromChild)) {
       return false;
     }
-    return evaluatePaint(paintOffset + *rel, glyphFromChild, pendingGlyph, depth + 1u);
+    return evaluatePaint(paintOffset + *rel, glyphFromChild, outline, depth + 1u);
   }
 
   bool evalGlyphOrRef(std::uint8_t format, std::size_t paintOffset,
@@ -566,7 +784,8 @@ struct ColrV1Context {
       if (!rel || !glyphId || *glyphId >= numGlyphs || *rel > colr.size() - paintOffset) {
         return false;
       }
-      return evaluatePaint(paintOffset + *rel, glyphFromPaint, *glyphId, depth + 1u);
+      return evaluatePaint(paintOffset + *rel, glyphFromPaint,
+                           PendingOutline{*glyphId, glyphFromPaint}, depth + 1u);
     }
     const auto glyphId = colr.u16(paintOffset + 1u);
     return glyphId && *glyphId < numGlyphs && evalBaseGlyph(*glyphId, glyphFromPaint, depth + 1u);
@@ -596,6 +815,12 @@ struct ColrV1Context {
     return result;
   }
 
+  /// Add a layer inside the clip boxes of the glyphs that are being evaluated.
+  void addLayer(ColrGlyphLayer layer) {
+    layers.push_back(std::move(layer));
+    clipListOfLayer.push_back(activeClipList);
+  }
+
   /// Return the layers with the clip boxes around them.
   std::vector<ColrGlyphLayer> takeLayers() {
     for (std::size_t i = 0; i < layers.size(); ++i) {
@@ -607,36 +832,37 @@ struct ColrV1Context {
   }
 
   bool dispatchTransform(std::uint8_t format, std::size_t paintOffset,
-                         const Transform2d& glyphFromPaint, std::size_t depth) {
+                         const Transform2d& glyphFromPaint,
+                         const std::optional<PendingOutline>& outline, std::size_t depth) {
     if (format == 12u) {
-      return evalTransform(paintOffset, glyphFromPaint, std::nullopt, depth);
+      return evalTransform(paintOffset, glyphFromPaint, outline, depth);
     }
     if (format >= 14u && format <= 30u && (format % 2u) == 0u) {
-      return evalSimpleTransform(format, paintOffset, glyphFromPaint, std::nullopt, depth);
+      return evalSimpleTransform(format, paintOffset, glyphFromPaint, outline, depth);
     }
     return false;
   }
 
   bool dispatchPaint(std::uint8_t format, std::size_t paintOffset,
-                     const Transform2d& glyphFromPaint, std::optional<std::uint16_t> pendingGlyph,
-                     std::size_t depth) {
+                     const Transform2d& glyphFromPaint,
+                     const std::optional<PendingOutline>& outline, std::size_t depth) {
     if (format == 2u) {
-      return evalSolid(paintOffset, glyphFromPaint, pendingGlyph);
+      return evalSolid(paintOffset, outline);
     }
-    if (pendingGlyph) {
-      return false;
+    if (format == 4u || format == 6u) {
+      return outline && evalGradient(format, paintOffset, glyphFromPaint, *outline);
     }
     if (format == 1u) {
-      return evalLayers(paintOffset, glyphFromPaint, depth);
+      return !outline && evalLayers(paintOffset, glyphFromPaint, depth);
     }
     if (format == 10u || format == 11u) {
-      return evalGlyphOrRef(format, paintOffset, glyphFromPaint, depth);
+      return !outline && evalGlyphOrRef(format, paintOffset, glyphFromPaint, depth);
     }
-    return dispatchTransform(format, paintOffset, glyphFromPaint, depth);
+    return dispatchTransform(format, paintOffset, glyphFromPaint, outline, depth);
   }
 
   bool evaluatePaint(std::size_t paintOffset, const Transform2d& glyphFromPaint,
-                     std::optional<std::uint16_t> pendingGlyph, std::size_t depth) {
+                     const std::optional<PendingOutline>& outline, std::size_t depth) {
     if (++visitedPaints > kMaximumColrV1Visits || depth > kMaximumColrV1Depth ||
         paintOffset >= colr.size() || layers.size() >= kMaximumColrLayers ||
         !activeOffsets.insert(paintOffset).second) {
@@ -649,7 +875,7 @@ struct ColrV1Context {
     } guard{activeOffsets, paintOffset};
 
     const auto format = colr.u8(paintOffset);
-    return format && dispatchPaint(*format, paintOffset, glyphFromPaint, pendingGlyph, depth);
+    return format && dispatchPaint(*format, paintOffset, glyphFromPaint, outline, depth);
   }
 };
 
@@ -672,8 +898,7 @@ std::optional<ColrV1Context> OpenColrV1(const Reader& colr, const CpalPalette& c
                        {},
                        std::nullopt,
                        {},
-                       {},
-                       0};
+                       {}};
 }
 
 std::optional<std::vector<ColrGlyphLayer>> QueryColrV1(const Reader& colr, const CpalPalette& cpal,
@@ -685,8 +910,8 @@ std::optional<std::vector<ColrGlyphLayer>> QueryColrV1(const Reader& colr, const
     return std::nullopt;
   }
   const bool isComplete = ctx->evalBaseGlyph(glyphId, Transform2d(), 0);
-  paintsRead += ctx->visitedPaints;
-  return isComplete && !ctx->layers.empty() ? std::optional(ctx->takeLayers()) : std::nullopt;
+  paintsRead += ctx->visitedPaints + ctx->visitedStops;
+  return isComplete ? std::optional(ctx->takeLayers()) : std::nullopt;
 }
 
 struct ColrFontTables {
@@ -884,6 +1109,20 @@ bool HasColrGlyphRecord(const FontManager& manager, FontHandle font, int glyphIn
   return tables &&
          FindColorRecord(Reader(tables->colr), *tables, static_cast<std::uint16_t>(glyphIndex))
              .found;
+}
+
+InlineGradient ResolveColrGradientColors(const InlineGradient& gradient,
+                                         const std::optional<css::RGBA>& foreground,
+                                         double opacity) {
+  InlineGradient resolved = gradient;
+  const css::RGBA textColor = foreground.value_or(css::RGBA(0, 0, 0, 0));
+  for (GradientStop& stop : resolved.stops) {
+    const double stopOpacity = stop.color.isCurrentColor() ? 1.0 : std::clamp(opacity, 0.0, 1.0);
+    stop.color =
+        css::Color(stop.color.resolve(textColor, NarrowToFloat(stop.opacity * stopOpacity)));
+    stop.opacity = 1.0f;
+  }
+  return resolved;
 }
 
 }  // namespace donner::svg

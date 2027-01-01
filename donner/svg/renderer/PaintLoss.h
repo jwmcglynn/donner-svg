@@ -38,6 +38,9 @@ bool CanLeaveMark(const components::ResolvedPaintServer& paint, const css::RGBA&
 bool CanLeaveMark(const components::PaintResolvedReference& paint, const css::RGBA& currentColor,
                   double opacity);
 
+/// \copydoc CanLeaveMark
+bool CanLeaveMark(const InlineGradient& paint, const css::RGBA& currentColor, double opacity);
+
 /// Whether the fill that a shape gets from \p paint can leave a mark.
 bool FillCanLeaveMark(const PaintParams& paint);
 

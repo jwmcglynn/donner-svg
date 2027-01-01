@@ -18,8 +18,8 @@ using Entry = SelectorDependencySummary::Entry;
 constexpr std::uint8_t kSiblingRelations = Bits::FollowingSiblings | Bits::PrecedingSiblings;
 constexpr std::uint8_t kVerticalRelations = Bits::Descendants | Bits::Ancestors;
 
-// Opposite directions can reach the edited element again. Keep this conservative even
-// when the particular selector would be unable to return along one of the paths.
+/// Add the element itself if \p relations has opposite directions, which can lead back to it. This
+/// is conservative: a particular selector may not be able to return.
 constexpr std::uint8_t IncludeSelfOnReturnPath(std::uint8_t relations) {
   if ((relations & kSiblingRelations) == kSiblingRelations ||
       (relations & kVerticalRelations) == kVerticalRelations) {
@@ -177,8 +177,8 @@ SelectorDependencySummary::SelectorDependencySummary(
     std::span<const css::Stylesheet* const> sheets) {
   SelectorDependencyBuilder builder(*this);
   for (const css::Stylesheet* sheet : sheets) {
-    // Rules in a media query that does not match are included, which keeps the summary complete for
-    // callers that ask which names the stylesheet mentions.
+    // INVARIANT: Include the rules in a media query that does not match. Callers ask which names
+    // the stylesheet mentions, and without those rules the answer is incomplete.
     for (const css::SelectorRule& rule : sheet->rulesInAnyMedia()) {
       builder.addSelector(rule.selector, Bits::Subject);
     }
