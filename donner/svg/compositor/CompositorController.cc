@@ -1356,7 +1356,7 @@ bool CompositorController::assignInteractionLayer(Registry& registry, Entity ent
 CompositorController::PromoteResult CompositorController::promoteEntity(
     Entity entity, InteractionHint interactionKind) {
   Registry& registry = document().registry();
-  // A preparation below would do this after the entity was checked.
+  // INVARIANT: Collect before the entity is checked. A preparation below would collect after that.
   components::NodeLifetimeCollector::CollectPutOff(registry);
   noteActiveDragPromote(entity, interactionKind);
   endOwningTilesDragUnlessContinuedBy(entity, interactionKind);
@@ -1375,7 +1375,6 @@ CompositorController::PromoteResult CompositorController::promoteEntity(
     failedExclusiveCanvasSize_ = Vector2i::Zero();
   }
 
-  // Filter-only mode needs resolved ancestor styles even on a cold editor selection.
   prepareColdFilterOnlyPromotion(registry);
   bool suspendBucketAncestors = false;
   if (const auto refusal = classifyPromotionContext(registry, entity, &suspendBucketAncestors)) {
@@ -1387,7 +1386,6 @@ CompositorController::PromoteResult CompositorController::promoteEntity(
   // INVARIANT: Retry the evicted spans when this cancels a queued demotion. The working-set cap
   // applied again since then, and the layer that is reused below never asks for those spans.
   retryEvictedSpansForInteraction_ |= pendingDemotions_.erase(entity) > 0;
-  // A selection hint can upgrade to ActiveDrag without dropping its retained tile.
   if (refreshExistingInteraction(entity, interactionKind)) {
     return PromoteResult{PromoteResult::PromotedLayer};
   }
@@ -1410,7 +1408,6 @@ CompositorController::PromoteResult CompositorController::promoteEntity(
     return refusePromotion(entity, PromoteRefusalReason::DescendantPromoted);
   }
 
-  // The preserving segment resync on the next frame retains every unaffected paint-order tile.
   lastPromoteRefusalReason_ = PromoteRefusalReason::None;
   lastPromoteRefusalEntity_ = entt::null;
   return PromoteResult{PromoteResult::PromotedLayer};
