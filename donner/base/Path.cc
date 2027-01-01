@@ -2844,7 +2844,7 @@ bool AllStrokePointsCoincident(std::span<const Vector2d> pts) {
 void EmitZeroLengthStroke(const FlatSubpath& subpath, double halfWidth, const StrokeStyle& style,
                           double flattenTolerance, PathBuilder& builder) {
   const auto& pts = subpath.points;
-  if (style.cap == LineCap::Butt) {
+  if (style.cap == LineCap::Butt || !style.pointsHaveCaps) {
     return;
   }
   const Vector2d p = pts[0];
@@ -3898,6 +3898,14 @@ bool StrokeStyle::isDashed() const {
 bool StrokeStyle::DescribesDashes(std::span<const double> dashArray) {
   return std::ranges::none_of(dashArray, [](double value) { return value < 0.0; }) &&
          std::ranges::any_of(dashArray, [](double value) { return value != 0.0; });
+}
+
+bool StrokeStyle::PointHasDash(const std::vector<double>& dashArray, double dashOffset) {
+  const std::optional<ResolvedDashPattern> pattern =
+      DescribesDashes(dashArray)
+          ? resolveDashPattern(dashArray, dashOffset, /*totalPathArc=*/0.0, /*pathLength=*/0.0)
+          : std::nullopt;
+  return !pattern.has_value() || pattern->pointHasDash;
 }
 
 bool Path::hasCurveShorterThan(double length) const {

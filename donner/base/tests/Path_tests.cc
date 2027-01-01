@@ -2865,7 +2865,30 @@ TEST(Path, StrokeToFillDashedPointHasCapsOnlyInsideADash) {
 
       EXPECT_THAT(closed.strokeToFill(dashed, kFlattenTolerance), testing::Eq(expected));
       EXPECT_THAT(line.strokeToFill(dashed, kFlattenTolerance), testing::Eq(expected));
+      EXPECT_THAT(StrokeStyle::PointHasDash(testCase.dashes, testCase.offset),
+                  testing::Eq(testCase.hasCaps));
     }
+  }
+}
+
+TEST(Path, StrokeToFillLeavesOutTheCapsOfPointsOnRequest) {
+  const Path line = PathBuilder().moveTo({0, 0}).lineTo({7, 0}).build();
+  const Path both = PathBuilder()
+                        .moveTo({50, 50})
+                        .lineTo({50, 50})
+                        .moveTo({0, 0})
+                        .lineTo({7, 0})
+                        .moveTo({90, 50})
+                        .closePath()
+                        .build();
+  for (const LineCap cap : {LineCap::Round, LineCap::Square}) {
+    SCOPED_TRACE(testing::Message() << "cap " << static_cast<int>(cap));
+    StrokeStyle style{.width = 4.0, .cap = cap};
+    EXPECT_THAT(countSubpaths(both.strokeToFill(style, kFlattenTolerance)),
+                testing::Eq(countSubpaths(line.strokeToFill(style, kFlattenTolerance)) + 2u));
+    style.pointsHaveCaps = false;
+    EXPECT_THAT(both.strokeToFill(style, kFlattenTolerance),
+                testing::Eq(line.strokeToFill(style, kFlattenTolerance)));
   }
 }
 

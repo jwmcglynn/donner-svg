@@ -79,6 +79,10 @@ struct StrokeStyle {
   /// Zero (the default) means use the actual path length unchanged.
   double pathLength = 0.0;
 
+  /// Whether a subpath without a length gets its round or square caps. A solid stroke in place of
+  /// dashes clears this if the dashes leave such a subpath empty (see \ref PointHasDash).
+  bool pointsHaveCaps = true;
+
   /// Whether \ref Path::strokeToFill strokes \ref dashArray as dashes: the array
   /// \ref DescribesDashes, its sum is finite, and it has at most \ref kMaxDashEntries entries, a
   /// guardrail against pathological allocations: real arrays are rarely longer than ~16 entries.
@@ -87,6 +91,10 @@ struct StrokeStyle {
   /// Whether \p dashArray stands for a dashed stroke. Any negative value or an all-zero pattern
   /// disables dashing per SVG, as if stroke-dasharray were none.
   [[nodiscard]] static bool DescribesDashes(std::span<const double> dashArray);
+
+  /// Whether a stroke with \p dashArray and \p dashOffset draws the caps of a subpath without a
+  /// length. It does if the offset is in a dash, and always if it is not dashed.
+  [[nodiscard]] static bool PointHasDash(const std::vector<double>& dashArray, double dashOffset);
 
   /// Defaulted memberwise equality. Used as a cache key by the Geode
   /// stroke-encode cache: a cached `Path::strokeToFill` result is reused only

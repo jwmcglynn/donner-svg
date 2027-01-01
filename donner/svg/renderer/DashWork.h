@@ -94,7 +94,7 @@ private:
 
 /// The longest dash pattern, in device pixels, that \ref ReplaceFineDashes replaces. On a straight
 /// part of a line that does not cross itself, the coverage of a pixel then differs from the mean
-/// coverage of the dashes by at most 1/32. At corners and crossings it can differ more.
+/// coverage of the dashes by at most 1/32. For corners and crossings see \ref ReplaceFineDashes.
 inline constexpr double kLongestFineDashPattern = 0.125;
 
 /// How a stroke draws its corners.
@@ -121,6 +121,27 @@ struct DrawnDashes {
  *
  * A stroke with such dashes looks like a solid stroke with a lower opacity. To draw each dash takes
  * much work, and a renderer can refuse the stroke because of a limit on dashes or on curves.
+ *
+ * On a straight part of a line, the solid stroke has the mean of the dashes over all dash offsets.
+ * Next to a corner, a crossing or the start of a closed subpath, in an area of about the width of
+ * the stroke, it can differ from its dashes. To draw these areas exactly takes each dash or several
+ * layers of different opacity, so the differences are accepted:
+ *
+ * - Where the dashes of two segments overlap, at the inner side of a corner and at a crossing, they
+ *   cover more than one segment does. If a segment has the coverage c, both have 2c - c * c, which
+ *   is at most 1/4 more than the c of the solid stroke.
+ * - The outer side of a corner is full if a dash lies on the corner. Otherwise it has only what
+ *   the caps reach. The solid stroke is the same for every offset. With butt caps it has the mean.
+ *   With round caps and a miter join, it has the tip if a dash lies on the corner for more than
+ *   half of the offsets.
+ * - Square caps fill exactly the miter tip of a right angle. At a smaller turn they reach a little
+ *   over the side of the stroke, and at a sharper one they leave a part of the tip empty. The solid
+ *   stroke has the tip up to the miter limit at every angle.
+ * - No dash goes on from the end of a closed subpath to its start, but the solid stroke has a join
+ *   there.
+ *
+ * The result does not say if a subpath without a length has caps. That depends on the dash offset,
+ * see \ref StrokeStyle::PointHasDash.
  *
  * @param dashes Lengths of the dashes and gaps in turn, in the units of the stroke. An odd number
  *   of lengths is repeated once, as SVG specifies.

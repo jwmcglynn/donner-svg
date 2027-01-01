@@ -61,6 +61,10 @@ struct RetainedSpanKey {
   /// zero-length-gap dash case does and which changes the outline the stroker expands.
   bool openDashSeam = false;
 
+  /// \ref StrokeParams::pointsHaveCaps of the stroke pass, which leaves contours without a length
+  /// out of the outline if it is false.
+  bool pointsHaveCaps = true;
+
   /// Compare keys for retained-span reuse.
   /// @param lhs Value to compare.
   /// @param rhs Value to compare.

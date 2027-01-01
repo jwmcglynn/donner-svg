@@ -615,6 +615,7 @@ StrokeStyle toStrokeStyle(const StrokeParams& params) {
   style.dashArray = params.dashArray;
   style.dashOffset = params.dashOffset;
   style.pathLength = params.pathLength;
+  style.pointsHaveCaps = params.pointsHaveCaps;
   return style;
 }
 
