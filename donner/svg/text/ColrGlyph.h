@@ -68,9 +68,22 @@ struct ColrGlyphLayer {
                                          double pixelsPerDesignUnit,
                                          const std::function<bool(std::size_t)>& admitClip = {});
 
-/// Returns the bounds of the outermost clip boxes of \p layers in the design units of the color
-/// glyph, with y pointing up, or `std::nullopt` if no layer has a box. Layers without a box are not
-/// part of the bounds.
-[[nodiscard]] std::optional<Box2d> ColrLayersClipBounds(std::span<const ColrGlyphLayer> layers);
+/// Returns the box that the `head` table of \p font gives for the outlines of all its glyphs, in
+/// design units with y pointing up, or `std::nullopt` if there is none or it is empty. The box is
+/// for the default values of the font variations. With other values, an outline can go past it.
+[[nodiscard]] std::optional<Box2d> QueryFontBounds(const FontManager& manager, FontHandle font);
+
+/**
+ * Returns a box around \p layers without a look at their outlines. It can be much larger than what
+ * the layers draw.
+ *
+ * @param layers Layers of one color glyph.
+ * @param fontBounds Result of \ref QueryFontBounds. It bounds the outline of each layer without a
+ * clip box. The other layers are inside their outermost clip box.
+ * @return The box in the design units of the color glyph, with y pointing up, or `std::nullopt` if
+ * nothing is known about any layer.
+ */
+[[nodiscard]] std::optional<Box2d> ColrLayersBounds(std::span<const ColrGlyphLayer> layers,
+                                                    const std::optional<Box2d>& fontBounds);
 
 }  // namespace donner::svg

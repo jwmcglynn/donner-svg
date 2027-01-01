@@ -890,17 +890,25 @@ TEST(ColrGlyphTest, OnlyBoxesThatCutAskForPermission) {
   EXPECT_THAT(PlaceColrLayerOutline(outline, layer, 1.0, refuse).empty(), testing::IsTrue());
 }
 
-TEST(ColrGlyphTest, ClipBoundsAreThoseOfTheOutermostBoxes) {
-  const ColrGlyphLayer plain;
-  EXPECT_THAT(ColrLayersClipBounds(std::array{plain}), testing::Eq(std::nullopt));
+TEST(ColrGlyphTest, BoundsOfLayersUseTheOutermostClipBoxOrTheFont) {
+  const std::optional<Box2d> font = Box2d({-1, -2}, {3, 4});
+  ColrGlyphLayer plain;
+  plain.glyphFromLayer = Transform2d::Translate(10, 20);
+  EXPECT_THAT(ColrLayersBounds({}, font), testing::Eq(std::nullopt));
+  EXPECT_THAT(ColrLayersBounds(std::array{plain}, std::nullopt), testing::Eq(std::nullopt));
+  EXPECT_THAT(ColrLayersBounds(std::array{plain}, font),
+              testing::Optional(Box2d({9, 18}, {13, 24})));
 
   ColrGlyphLayer nested;
   nested.clipBoxes = {{Box2d({0, 0}, {10, 10}), Transform2d::Translate(5, 0)},
                       {Box2d({-100, -100}, {100, 100}), {}}};
   ColrGlyphLayer other;
   other.clipBoxes = {{Box2d({20, -5}, {30, 5}), {}}};
-  EXPECT_THAT(ColrLayersClipBounds(std::array{plain, nested, other}),
+  EXPECT_THAT(ColrLayersBounds(std::array{nested, other}, font),
               testing::Optional(Box2d({5, -5}, {30, 10})));
+  // A layer without a box next to one with a box must also be inside.
+  EXPECT_THAT(ColrLayersBounds(std::array{plain, nested, other}, font),
+              testing::Optional(Box2d({5, -5}, {30, 24})));
 }
 
 }  // namespace

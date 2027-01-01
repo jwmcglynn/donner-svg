@@ -5984,8 +5984,8 @@ Box2d OpenTypeSvgGlyphExtent(const OpenTypeSvgGlyphResolution& svg, const Box2d&
 
 /// What is known about a glyph without decoding its color layers.
 struct ColrGlyphBounds {
-  bool isColorGlyph = false;        ///< Whether the glyph has color layers.
-  std::optional<Box2d> clipBounds;  ///< Result of \ref ColrLayersClipBounds.
+  bool isColorGlyph = false;         ///< Whether the glyph has color layers.
+  std::optional<Box2d> layerBounds;  ///< Result of \ref ColrLayersBounds.
 };
 
 struct TextGeometryWork {
@@ -14660,28 +14660,29 @@ void AddColrLayerExtent(TextEngine& engine, const FontManager& fonts, FontHandle
   addBox(charGeom.extent, charGeom.hasExtent, extent);
 }
 
-/// Add the clip boxes of a color glyph to the extent instead of its layers, and report whether it
-/// is a color glyph. A layer without a box adds nothing.
-bool AddColrClipBoxExtent(TextEngine& engine, const FontManager& fonts, FontHandle font,
-                          const TextRun& run, const TextGlyph& glyph, float glyphScale,
-                          TextGeometryWork& work,
-                          components::ComputedTextGeometryComponent::CharacterGeometry& charGeom,
-                          components::ComputedTextGeometryComponent& cache, bool& hasInkBounds) {
+/// Add a box around a color glyph to the extent instead of its layers, and report whether it is a
+/// color glyph. See \ref ColrLayersBounds.
+bool AddColrBoxExtent(TextEngine& engine, const FontManager& fonts, FontHandle font,
+                      const TextRun& run, const TextGlyph& glyph, float glyphScale,
+                      TextGeometryWork& work,
+                      components::ComputedTextGeometryComponent::CharacterGeometry& charGeom,
+                      components::ComputedTextGeometryComponent& cache, bool& hasInkBounds) {
   // INVARIANT: No budget limits these queries, so a text makes only one for each glyph of a font.
   const auto [entry, isNew] =
       work.colrGlyphBounds.try_emplace(std::pair(font.entity(), glyph.glyphIndex));
   ColrGlyphBounds& bounds = entry->second;
   if (isNew) {
     if (const auto colrLayers = QueryColrGlyphLayers(fonts, font, glyph.glyphIndex)) {
-      bounds = {.isColorGlyph = true, .clipBounds = ColrLayersClipBounds(*colrLayers)};
+      bounds = {.isColorGlyph = true,
+                .layerBounds = ColrLayersBounds(*colrLayers, QueryFontBounds(fonts, font))};
     }
   }
-  if (!bounds.clipBounds) {
+  if (!bounds.layerBounds) {
     return bounds.isColorGlyph;
   }
   const Box2d extent =
       PlaceCachedGlyphOutline(
-          engine.colrBoxOutline(font, glyph.glyphIndex, *bounds.clipBounds, glyphScale,
+          engine.colrBoxOutline(font, glyph.glyphIndex, *bounds.layerBounds, glyphScale,
                                 glyph.allowSyntheticOblique, run.fontVariationSettings),
           run, glyph)
           .bounds();
@@ -14714,11 +14715,11 @@ bool CacheColrGlyphGeometry(TextEngine& engine, const FontManager& fonts, FontHa
       }
     }
   }
-  // INVARIANT: The extent must not be too small when the budget has ended, because it decides what
-  // is painted again. This includes the glyph in which it ended.
-  return !work.colrBudgetExhausted ||
-         AddColrClipBoxExtent(engine, fonts, font, run, glyph, glyphScale, work, charGeom, cache,
-                              hasInkBounds);
+  // INVARIANT: When the budget has ended, the extent must not be too small, as far as the boxes in
+  // the font tell, because it decides what is painted again. This includes the glyph in which it
+  // ended.
+  return !work.colrBudgetExhausted || AddColrBoxExtent(engine, fonts, font, run, glyph, glyphScale,
+                                                       work, charGeom, cache, hasInkBounds);
 }
 #endif
 

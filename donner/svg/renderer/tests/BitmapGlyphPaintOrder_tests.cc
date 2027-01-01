@@ -400,19 +400,20 @@ TEST(BitmapGlyphPaintOrderTest, ClippedLayerIsChargedToTheTextBudget) {
 /// Clip box in font units: left, bottom, right and top side.
 using TestClipBox = std::array<std::int16_t, 4>;
 
-/// Draw \p text, where "A" is a version 1 color glyph with \p layers equal layers and a clip box.
-/// All glyphs are at (16, 80), except the last one, which is 40 user units further right.
+/// Draw \p text, where "A" is a version 1 color glyph with \p layers equal layers, and a clip box
+/// if there is a \p box. All glyphs are at (16, 80), except the last one, which is 40 user units
+/// further right.
 SceneRender RenderLayeredColorGlyphs(const std::string& text, std::uint8_t layers,
-                                     const TestClipBox& box,
+                                     const std::optional<TestClipBox>& box,
                                      std::optional<std::size_t> maximumDecodeWork = std::nullopt) {
   const std::vector<std::uint8_t> cpal = {0, 0, 0,  1, 0, 1, 0, 1,    0,
                                           0, 0, 14, 0, 0, 0, 0, 0xff, 0xff};
   // Behind the layer list: PaintColrLayers, PaintGlyph and PaintSolid.
   const std::size_t paints = 48u + layers * 4u;
   std::vector<std::uint8_t> colr = {0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
-  tests::AppendBe32(colr, 34);                                       // Base glyph list.
-  tests::AppendBe32(colr, 44);                                       // Layer list.
-  tests::AppendBe32(colr, static_cast<std::uint32_t>(paints + 17));  // Clip list.
+  tests::AppendBe32(colr, 34);                                                  // Base glyph list.
+  tests::AppendBe32(colr, 44);                                                  // Layer list.
+  tests::AppendBe32(colr, box ? static_cast<std::uint32_t>(paints + 17) : 0u);  // Clip list.
   tests::AppendBe32(colr, 0);
   tests::AppendBe32(colr, 0);
   colr.insert(colr.end(), {0, 0, 0, 1, 0, 2});  // Glyph 2 is painted by all layers.
@@ -423,9 +424,11 @@ SceneRender RenderLayeredColorGlyphs(const std::string& text, std::uint8_t layer
   }
   colr.insert(colr.end(), {1, layers, 0, 0, 0, 0});
   colr.insert(colr.end(), {10, 0, 0, 6, 0, 2, 2, 0, 0, 0x40, 0});
-  colr.insert(colr.end(), {1, 0, 0, 0, 1, 0, 2, 0, 2, 0, 0, 12, 1});
-  for (const std::int16_t side : box) {
-    tests::AppendBe16(colr, static_cast<std::uint16_t>(side));
+  if (box) {
+    colr.insert(colr.end(), {1, 0, 0, 0, 1, 0, 2, 0, 2, 0, 0, 12, 1});
+    for (const std::int16_t side : *box) {
+      tests::AppendBe16(colr, static_cast<std::uint16_t>(side));
+    }
   }
   std::string positions;
   for (std::size_t i = 0; i < text.size(); ++i) {
@@ -467,6 +470,18 @@ TEST(BitmapGlyphPaintOrderTest, ClipBoxesBoundColorGlyphsPastTheWorkLimit) {
   EXPECT_THAT(many.characterInk.front(), testing::Not(testing::Optional(Box2d({16, 0}, {96, 80}))));
   EXPECT_THAT(many.characterInk.back(), testing::Optional(Box2d({56, 0}, {136, 80})));
   EXPECT_THAT(many.inkBounds, testing::Eq(Box2d({16, 0}, {136, 80})));
+}
+
+TEST(BitmapGlyphPaintOrderTest, FontBoundsHoldColorGlyphsWithoutAClipBoxPastTheWorkLimit) {
+  // Layout measures at most 4096 layers.
+  const SceneRender many = RenderLayeredColorGlyphs(std::string(80, 'A'), 60, std::nullopt);
+  ASSERT_THAT(many.characterInk, testing::SizeIs(80));
+  EXPECT_THAT(many.characterInk, testing::Not(testing::Contains(std::nullopt)));
+  // The box of the font goes from (0, -200) to (949, 800) in units of 1/16 pixel.
+  EXPECT_THAT(many.characterInk.front(),
+              testing::Not(testing::Optional(Box2d({16, 30}, {75.3125, 92.5}))));
+  EXPECT_THAT(many.characterInk.back(), testing::Optional(Box2d({56, 30}, {115.3125, 92.5})));
+  EXPECT_THAT(many.inkBounds, testing::Eq(Box2d({16, 30}, {115.3125, 92.5})));
 }
 
 TEST(BitmapGlyphPaintOrderTest, PlainGlyphKeepsItsBoundsPastTheWorkLimitOfColorGlyphs) {

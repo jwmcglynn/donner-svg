@@ -760,18 +760,39 @@ Path PlaceColrLayerOutline(const Path& outline, const ColrGlyphLayer& layer,
   return placed;
 }
 
-std::optional<Box2d> ColrLayersClipBounds(std::span<const ColrGlyphLayer> layers) {
+std::optional<Box2d> QueryFontBounds(const FontManager& manager, FontHandle font) {
+  const auto headBytes = manager.sfntTable(font, "head");
+  if (!headBytes) {
+    return std::nullopt;
+  }
+  const Reader head(*headBytes);
+  const auto left = head.i16(36);
+  const auto bottom = head.i16(38);
+  const auto right = head.i16(40);
+  const auto top = head.i16(42);
+  if (!left || !bottom || !right || !top || *left >= *right || *bottom >= *top) {
+    return std::nullopt;
+  }
+  return Box2d(Vector2d(*left, *bottom), Vector2d(*right, *top));
+}
+
+std::optional<Box2d> ColrLayersBounds(std::span<const ColrGlyphLayer> layers,
+                                      const std::optional<Box2d>& fontBounds) {
   std::optional<Box2d> bounds;
   for (const ColrGlyphLayer& layer : layers) {
-    if (layer.clipBoxes.empty() || !IsFiniteTransform(layer.clipBoxes.front().glyphFromBox)) {
+    const bool hasBox = !layer.clipBoxes.empty();
+    const std::optional<Box2d> box =
+        hasBox ? std::optional(layer.clipBoxes.front().box) : fontBounds;
+    const Transform2d& glyphFromBox =
+        hasBox ? layer.clipBoxes.front().glyphFromBox : layer.glyphFromLayer;
+    if (!box || !IsFiniteTransform(glyphFromBox)) {
       continue;
     }
-    const ColrClipBox& outermost = layer.clipBoxes.front();
-    const Box2d box = outermost.glyphFromBox.transformBox(outermost.box);
+    const Box2d boxInGlyph = glyphFromBox.transformBox(*box);
     if (bounds) {
-      bounds->addBox(box);
+      bounds->addBox(boxInGlyph);
     } else {
-      bounds = box;
+      bounds = boxInGlyph;
     }
   }
   return bounds;
