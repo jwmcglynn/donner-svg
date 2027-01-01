@@ -28,7 +28,7 @@ TOKEN = "token-of-the-reporter"
 
 # Knows the fuzzers of a file, and for each "built", "broken" or "incompatible". Like Bazel, it refuses
 # an incompatible target that is named, unless it may skip it, and stops at the first broken one,
-# unless it may go on.
+# unless it may go on. "geode" needs --config=geode, and a query for the tag fuzz_geode finds it.
 FAKE_BAZEL = """
 import json, os, sys
 log = os.environ["TEST_LOG"]
@@ -36,8 +36,13 @@ with open(os.path.join(log, "tokens"), "a") as tokens:
     print("bazel", os.environ.get("GH_TOKEN", "none"), file=tokens)
 fuzzers = json.load(open(os.path.join(log, "fuzzers.json")))
 if sys.argv[1] == "query":
+    if '"fuzz_geode"' in sys.argv[2]:
+        fuzzers = [label for label in fuzzers if fuzzers[label] == "geode"]
     print("\\n".join(fuzzers))
     sys.exit(0)
+geode = "built" if "--config=geode" in sys.argv else "incompatible"
+fuzzers = {label: geode if state == "geode" else state
+           for label, state in fuzzers.items() if label in sys.argv}
 states = [fuzzers[argument] for argument in sys.argv if argument in fuzzers]
 if "incompatible" in states and "--skip_incompatible_explicit_targets" not in sys.argv:
     sys.exit("ERROR: target is incompatible and cannot be built, but was explicitly requested")
@@ -613,6 +618,45 @@ exit 77
         self.assertEqual({fuzzer["name"]: fuzzer["exit_reason"] for fuzzer in report.get("fuzzers", [])},
                          {"broken_fuzzer": "no_binary", "first_fuzzer": "completed"}, result.stdout)
         self.assertIn("not built: //donner/test:broken_fuzzer_bin", result.stdout)
+
+    def test_run_of_another_configuration_has_its_own_fuzzers_and_corpus(self):
+        self.set_fuzzers(first_fuzzer="built", other_fuzzer="geode")
+        self.set_found("fine")
+        corpora = self.state / "corpus"
+        for name in ("other_fuzzer", "other_fuzzer.geode"):
+            (corpora / name).mkdir(parents=True)
+            (corpora / name / "old").write_text("old")
+        result = self.run_tool("run_continuous_fuzz.py", "--configuration=geode",
+                               "--fuzzer-time=5", "--minimize")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        [path] = (self.state / "runs").glob("*/run_report.json")
+        report = json.loads(path.read_text())
+        self.assertEqual(report["configuration"], "geode")
+        self.assertEqual([fuzzer["name"] for fuzzer in report["fuzzers"]], ["other_fuzzer.geode"])
+        self.assertEqual(report["skipped"], [])
+        self.assertEqual(sorted(str(path.relative_to(corpora)) for path in corpora.glob("*/*")),
+                         ["other_fuzzer.geode/seed", "other_fuzzer/old"], result.stdout)
+
+    def test_crash_of_another_configuration_is_filed_with_it(self):
+        self.set_fuzzers(other_fuzzer="geode")
+        self.set_found(crash_report("donner::Foo::bar()"))
+        self.run_tool("run_continuous_fuzz.py", "--configuration=geode", "--fuzzer-time=5")
+        output = self.report()
+        self.assert_filed(
+            ["Fuzzing crash: other_fuzzer.geode - heap-buffer-overflow in donner::Foo::bar"],
+            output)
+        self.assertIn("bazel build --config=geode --config=asan-fuzzer "
+                      "//donner/test:other_fuzzer_bin", self.github()["requests"][0]["body"])
+
+    def test_trigger_runs_each_configuration(self):
+        self.set_fuzzers(first_fuzzer="built", other_fuzzer="geode")
+        self.set_found("fine")
+        result = self.run_tool("trigger_fuzz.sh", FUZZ_CONFIGURATIONS="default geode")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        reports = [json.loads(path.read_text())
+                   for path in sorted((self.state / "runs").glob("*/run_report.json"))]
+        self.assertEqual([[fuzzer["name"] for fuzzer in report["fuzzers"]] for report in reports],
+                         [["first_fuzzer"], ["other_fuzzer.geode"]], result.stdout)
 
     def test_run_without_any_fuzzer_fails(self):
         for state in ("broken", "incompatible"):
