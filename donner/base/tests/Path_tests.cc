@@ -1522,11 +1522,8 @@ TEST(Path, StrokeMiterBoundsClosedRect) {
                   .closePath()
                   .build();
   Box2d bounds = path.strokeMiterBounds(2.0, 4.0);
-  // Miter joins extend slightly past the corners.
-  EXPECT_LE(bounds.topLeft.x, 0.0);
-  EXPECT_LE(bounds.topLeft.y, 0.0);
-  EXPECT_GE(bounds.bottomRight.x, 10.0);
-  EXPECT_GE(bounds.bottomRight.y, 10.0);
+  // Each corner has its tip half the stroke width outside of both edges.
+  EXPECT_THAT(bounds, BoxEq(Vector2Near(-1.0, -1.0), Vector2Near(11.0, 11.0)));
 }
 
 TEST(Path, StrokeMiterBoundsAcuteAngle) {

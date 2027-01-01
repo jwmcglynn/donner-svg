@@ -6,8 +6,10 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <ostream>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include "donner/script/tests/DomBindingsTestUtils.h"
@@ -288,6 +290,49 @@ INSTANTIATE_TEST_SUITE_P(
                        " baseVal.value = 3; return baseVal.value; })()",
                        "3"}),
     CaseName);
+
+/// An element that is not inside a `<text>`, as an expression. `name` is the name of the element.
+struct PlaceOutsideText {
+  std::string_view name;
+  std::string_view element;
+};
+
+void PrintTo(const PlaceOutsideText& place, std::ostream* os) {
+  *os << place.name;
+}
+
+class TextLengthOutsideTextTest
+    : public DomBindingsTest,
+      public testing::WithParamInterface<std::tuple<std::string_view, PlaceOutsideText>> {};
+
+TEST_P(TextLengthOutsideTextTest, IsZero) {
+  const auto& [name, place] = GetParam();
+  load(R"(<path id="p" d="M 0 20 H 200"/><tspan>Hi</tspan><textPath href="#p">Hi</textPath>)"
+       R"(<text><tspan>Hi</tspan><textPath href="#p">Hi</textPath></text>)");
+  ASSERT_THAT(run("const name = '" + std::string(name) + "';"), Eq(std::nullopt));
+  EXPECT_THAT(evaluate("(() => { const { baseVal, animVal } = (" + std::string(place.element) +
+                       ").textLength; return [baseVal.value, baseVal.unitType, animVal.value];"
+                       " })()"),
+              Eq("0,1,0"));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Lengths, TextLengthOutsideTextTest,
+    testing::Combine(
+        testing::Values("tspan", "textPath"),
+        testing::Values(PlaceOutsideText{"WithoutParent",
+                                         "(() => { const element = document.createElementNS("
+                                         "    'http://www.w3.org/2000/svg', name);"
+                                         " element.textContent = 'Hi'; return element; })()"},
+                        PlaceOutsideText{"BelowSvg", "document.querySelector('svg > ' + name)"},
+                        PlaceOutsideText{
+                            "TakenOut",
+                            "(() => { const element = document.querySelector('text > ' + name);"
+                            " if (!(element.textLength.baseVal.value > 0)) return null;"
+                            " element.remove(); return element; })()"})),
+    [](const auto& info) {
+      return std::string(std::get<0>(info.param)) + "_" + std::string(std::get<1>(info.param).name);
+    });
 
 INSTANTIATE_TEST_SUITE_P(
     NumbersAndRectangles, DomExpressionTest,
