@@ -559,14 +559,14 @@ TEST(TextDecorationStyle, RotatedSegmentsTellWhenTheAllowanceRefusesOne) {
 
 /// The points of the lines of the `<text>` in \p body, one list for each path that they draw.
 std::vector<std::vector<Vector2d>> LinePoints(std::string_view body, TextDecoration line,
-                                              TextDecorationStyle style) {
+                                              TextDecorationStyle style, double thickness = 2) {
   auto document = DecorationDocument(body);
   (void)RenderDocumentWithBackend(document, ActiveRendererBackend());
   const auto& engine = document.registry().ctx().get<TextEngine>();
   components::TextDecorationOrigin origin;
   origin.lines = line;
   origin.style = style;
-  origin.thickness = {TextDecorationThickness::Kind::Length, Lengthd(2)};
+  origin.thickness = {TextDecorationThickness::Kind::Length, Lengthd(thickness)};
   std::size_t remaining = Path::kMaximumGeometryQueryWork;
   std::vector<std::vector<Vector2d>> points;
   for (const TextRun& run : engine
@@ -617,11 +617,14 @@ TEST(TextDecorationStyle, LineOnASlopedPathIsTheTurnedLineOfTheText) {
       return "<text font-size='20' " + std::string(c.attributes) + ">" + std::string(before) +
              std::string(c.content) + std::string(after) + "</text>";
     };
+    // With this thickness, no text here ends where a dash or a wave begins. There, rounding decides
+    // if a dash of no length follows.
+    constexpr double kThickness = 1.9;
     // The number of paths is not compared, because text without a path puts separate lines in one.
     const auto allPoints = [](std::string_view body, TextDecoration line,
                               TextDecorationStyle style) {
       std::vector<Vector2d> points;
-      for (const std::vector<Vector2d>& path : LinePoints(body, line, style)) {
+      for (const std::vector<Vector2d>& path : LinePoints(body, line, style, kThickness)) {
         points.insert(points.end(), path.begin(), path.end());
       }
       return points;
