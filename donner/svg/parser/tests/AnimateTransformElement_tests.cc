@@ -1,3 +1,4 @@
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include "donner/base/tests/ParseResultTestUtils.h"
@@ -419,20 +420,53 @@ TEST(SVGAnimateTransformElement, SingleNumberTranslatePadsTyToZero) {
   EXPECT_EQ(val.value(), "translate(50)");
 }
 
-TEST(SVGAnimateTransformElement, TwoNumberRotatePadsCenterY) {
-  // rotate with two numbers pads cy to 0; a nonzero cx keeps the center in the output.
-  auto document = parseSVGWithExperimental(R"(
-    <svg xmlns="http://www.w3.org/2000/svg">
-      <rect id="r" width="100" height="100">
-        <animateTransform attributeName="transform" type="rotate"
-                          from="0 25" to="90 25" begin="0s" dur="2s" />
-      </rect>
-    </svg>
-  )");
+// SVG Animations Level 2, 'type' attribute of 'animateTransform': the syntax of a rotate value is
+// `<rotate-angle> [<cx> <cy>]`, so a center needs both coordinates.
+// https://w3c.github.io/svgwg/specs/animations/#AnimateTransformElementTypeAttribute
+TEST(SVGAnimateTransformElement, TwoNumberRotateIsInvalid) {
+  for (const std::string_view operands : {
+           R"(from="0 25" to="90 25")",
+           R"(from="0" to="90 25")",
+           R"(from="0 25" to="90")",
+           R"(from="0" by="90 25")",
+           R"(by="90,25")",
+           R"(to="90 25")",
+           R"(values="0;90 25;0")",
+       }) {
+    SCOPED_TRACE(operands);
+    auto document = parseSVGWithExperimental(
+        R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r" width="100" height="100">
+           <animateTransform attributeName="transform" type="rotate" begin="0s" dur="2s" )" +
+        std::string(operands) + "/></rect></svg>");
 
-  auto val = getAnimatedTransform(document, "#r", 1.0);
-  ASSERT_TRUE(val.has_value());
-  EXPECT_EQ(val.value(), "rotate(45, 25, 0)");
+    EXPECT_THAT(getAnimatedTransform(document, "#r", 1.0), testing::Eq(std::nullopt));
+  }
+}
+
+TEST(SVGAnimateTransformElement, OptionalNumbersOfEachTypeStayOptional) {
+  struct Case {
+    std::string_view type;
+    std::string_view to;
+    std::string_view expected;
+  };
+  for (const Case& test : {
+           Case{"rotate", "90", "rotate(90)"},
+           Case{"rotate", "90 25 0", "rotate(90, 25, 0)"},
+           Case{"rotate", "90,25,10", "rotate(90, 25, 10)"},
+           Case{"translate", "10", "translate(10)"},
+           Case{"translate", "10 20", "translate(10, 20)"},
+           Case{"scale", "2", "scale(2)"},
+           Case{"scale", "2 3", "scale(2, 3)"},
+       }) {
+    SCOPED_TRACE(testing::Message() << test.type << " " << test.to);
+    auto document = parseSVGWithExperimental(
+        R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r" width="100" height="100">
+           <animateTransform attributeName="transform" begin="0s" dur="2s" type=")" +
+        std::string(test.type) + R"(" values=")" + std::string(test.to) + R"("/></rect></svg>)");
+
+    EXPECT_THAT(getAnimatedTransform(document, "#r", 1.0),
+                testing::Optional(testing::StrEq(std::string(test.expected))));
+  }
 }
 
 TEST(SVGAnimateTransformElement, RejectsMissingAndNonTransformAttributeNames) {

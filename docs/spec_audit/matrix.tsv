@@ -1395,7 +1395,7 @@ animation	val:to/to-overrides-by	conformant	-	-	yes
 animation	val:to/discrete-to-animation	conformant-untested	-	-	no
 animation	val:type/translate	conformant	-	-	yes
 animation	val:type/scale	conformant	-	-	yes
-animation	val:type/rotate	partial	low	S	yes
+animation	val:type/rotate	conformant	-	-	yes
 animation	val:type/skewX	conformant	-	-	yes
 animation	val:type/skewY	conformant	-	-	yes
 animation	val:rotate/auto	conformant	-	-	yes
