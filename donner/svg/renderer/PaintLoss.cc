@@ -113,19 +113,20 @@ bool CanLeaveMark(const components::PaintResolvedReference& paint, const css::RG
          });
 }
 
+bool CanLeaveMark(const InlineGradient& paint, const css::RGBA& currentColor, double opacity) {
+  const float narrowOpacity = NarrowToFloat(opacity);
+  return opacity > 0.0 && std::ranges::any_of(paint.stops, [&](const GradientStop& stop) {
+           return IsVisibleColor(stop.color, currentColor, stop.opacity * narrowOpacity);
+         });
+}
+
 bool CanLeaveMark(const components::ResolvedPaintServer& paint, const css::RGBA& currentColor,
                   double opacity) {
   if (const auto* solid = std::get_if<PaintServer::Solid>(&paint)) {
     return opacity > 0.0 && IsVisibleColor(solid->color, currentColor, NarrowToFloat(opacity));
   }
   if (const auto* inlineGradient = std::get_if<std::shared_ptr<const InlineGradient>>(&paint)) {
-    if (opacity <= 0.0 || *inlineGradient == nullptr) {
-      return false;
-    }
-    const float narrowOpacity = NarrowToFloat(opacity);
-    return std::ranges::any_of((*inlineGradient)->stops, [&](const GradientStop& stop) {
-      return IsVisibleColor(stop.color, currentColor, stop.opacity * narrowOpacity);
-    });
+    return *inlineGradient != nullptr && CanLeaveMark(**inlineGradient, currentColor, opacity);
   }
   const auto* reference = std::get_if<components::PaintResolvedReference>(&paint);
   return reference != nullptr && CanLeaveMark(*reference, currentColor, opacity);

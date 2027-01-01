@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import io
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -148,6 +151,26 @@ class PyTestShardingTests(unittest.TestCase):
                 environ={"TEST_TOTAL_SHARDS": "1", "TEST_SHARD_INDEX": "0"},
             )
         mocked_main.assert_called_once_with(module=__name__, argv=["prog"])
+
+    def test_run_unittest_main_names_the_stuck_case_before_the_time_limit(self) -> None:
+        program = (
+            "import time, unittest\n"
+            "from tools import py_test_sharding\n"
+            "class StuckTest(unittest.TestCase):\n"
+            "    def test_stuck(self):\n"
+            "        time.sleep(60)\n"
+            "py_test_sharding.run_unittest_main()\n"
+        )
+        for shards in ({}, {"TEST_TOTAL_SHARDS": "2", "TEST_SHARD_INDEX": "0"}):
+            with self.subTest(shards=shards):
+                env = {name: value for name, value in os.environ.items()
+                       if not name.startswith("TEST_")}
+                env.update(shards, PYTHONPATH=os.pathsep.join(filter(None, sys.path)),
+                           TEST_TIMEOUT=str(py_test_sharding._REPORT_MARGIN_SECONDS + 1))
+                run = subprocess.run([sys.executable, "-c", program], env=env, text=True,
+                                     capture_output=True, timeout=30, check=False)
+                self.assertEqual(run.returncode, 1, run.stderr)
+                self.assertIn("in test_stuck", run.stderr)
 
 
 if __name__ == "__main__":

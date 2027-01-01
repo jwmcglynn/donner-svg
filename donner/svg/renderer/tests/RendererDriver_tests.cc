@@ -2958,6 +2958,15 @@ TEST(RendererFilterPreparationBudgetTest, PreparedImageCacheKeyIncludesTheMediaE
   EXPECT_FALSE(key.matches(otherSettings));
 }
 
+TEST(RendererFilterPreparationBudgetTest, PreparedImageCacheKeyIncludesTheNesting) {
+  const renderer_detail::RendererFilterImageCacheKey key{};
+  renderer_detail::RendererFilterImageCacheKey deeper;
+  deeper.openOffscreenReferences = 1;
+  EXPECT_TRUE(key.matches(key));
+  EXPECT_FALSE(key.matches(deeper));
+  EXPECT_FALSE(key.sameSubject(deeper)) << "each nesting keeps an image of its own";
+}
+
 TEST(RendererFilterPreparationBudgetTest, PreparedImageCacheEvictsUnderPressureAndDropsDeadDocs) {
   using renderer_detail::RendererFilterImageCacheKey;
   using renderer_detail::RendererFilterImageDocumentRevision;

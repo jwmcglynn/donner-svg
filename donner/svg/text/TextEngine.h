@@ -274,6 +274,16 @@ public:
   /// @param variations Variation settings of the text.
   Path colrBoxOutline(FontHandle font, int glyphIndex, const Box2d& box, float scale,
                       bool allowSyntheticOblique, const FontVariationSettings& variations) const;
+  /// Transform from the coordinates of a color glyph layer's gradient to the pixels of
+  /// \ref colrLayerOutline.
+  /// @param font Face of the color glyph.
+  /// @param layer Layer from \ref QueryColrGlyphLayers that has a gradient.
+  /// @param scale Font-unit to pixel scale.
+  /// @param allowSyntheticOblique Per-glyph permission to synthesize an oblique outline.
+  /// @param variations Variation settings of the text.
+  Transform2d colrLayerPixelFromGradient(FontHandle font, const ColrGlyphLayer& layer, float scale,
+                                         bool allowSyntheticOblique,
+                                         const FontVariationSettings& variations) const;
   /// Result of shaping a short UTF-8 string into an outline with optional family fallback.
   struct ShapedTextOutlineResult {
     Path outline;     ///< Combined glyph outlines, or empty when unavailable or rejected.
