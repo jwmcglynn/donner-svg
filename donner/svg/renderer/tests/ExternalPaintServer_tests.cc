@@ -1411,7 +1411,7 @@ TEST(ExternalPaintServerTests, FeImageDrawsPaintFromTheParserOfTheApplication) {
 }
 
 /// Documents in which only the drawing of a filter reaches an element with the paint \p paint,
-/// through a `<use>`.
+/// through a `<use>` or another reference.
 std::vector<std::pair<std::string, std::string>> FeImageUses(const std::string& paint) {
   const std::string shape = "x=\"2\" y=\"2\" width=\"12\" height=\"20\"";
   const std::string painted = "<rect id=\"r\" " + shape + " fill=\"" + paint + "\"/>";
@@ -1421,7 +1421,9 @@ std::vector<std::pair<std::string, std::string>> FeImageUses(const std::string& 
   const auto with = [&](const std::string& definitions) {
     return "<defs>" + definitions + "</defs>" + filter;
   };
-  return {
+  const std::string square = " width=\"32\" height=\"32\"";
+  const std::string usesSymbol = "<use href=\"#y\"/>";
+  std::vector<std::pair<std::string, std::string>> result = {
       {"in_group", with(painted + "<g id=\"s\"><use href=\"#r\" x=\"4\"/></g>")},
       {"target", with(painted + "<use id=\"s\" href=\"#r\" x=\"4\"/>")},
       {"use_of_use",
@@ -1431,11 +1433,42 @@ std::vector<std::pair<std::string, std::string>> FeImageUses(const std::string& 
                          paint + "\" stroke-width=\"4\"/></g>")},
       {"symbol",
        with("<symbol id=\"y\">" + painted + "</symbol><g id=\"s\"><use href=\"#y\"/></g>")},
+      {"hidden_symbol", with("<symbol id=\"y\" display=\"none\">" + painted +
+                             "</symbol><g id=\"s\">" + usesSymbol + "</g>")},
+      {"symbol_in_target",
+       with("<g id=\"s\"><symbol id=\"y\">" + painted + "</symbol>" + usesSymbol + "</g>")},
+      {"nested_svg", with("<svg id=\"n\" width=\"20\" height=\"24\">" + painted +
+                          "</svg><g id=\"s\"><use href=\"#n\"/></g>")},
+      {"switch", with(painted + "<switch id=\"s\"><g systemLanguage=\"xx\"/><use href=\"#r\"/>"
+                                "<circle r=\"9\"/></switch>")},
       {"circle", with("<g id=\"s\">" + painted + "<use href=\"#s\"/></g>")},
+      {"mask", with("<mask id=\"m\" maskUnits=\"userSpaceOnUse\"" + square + ">" + painted +
+                    "</mask><rect id=\"s\"" + square + " mask=\"url(#m)\"/>")},
+      {"second_mask",
+       with("<mask id=\"all\" maskUnits=\"userSpaceOnUse\"" + square + "><rect" + square +
+            " fill=\"white\"/></mask><mask id=\"m\" maskUnits=\"userSpaceOnUse\"" + square + ">" +
+            painted + "</mask><rect id=\"s\"" + square +
+            " style=\"mask-image: url(#all), url(#m); mask-composite: intersect\"/>")},
+      {"pattern",
+       with("<pattern id=\"p\" display=\"none\" patternUnits=\"userSpaceOnUse\"" + square + ">" +
+            painted + "</pattern><rect id=\"s\"" + square + " fill=\"url(#p)\"/>")},
+      {"pattern_template",
+       with("<pattern id=\"q\">" + painted +
+            "</pattern><pattern id=\"p\" href=\"#q\" patternUnits=\"userSpaceOnUse\"" + square +
+            "/><rect id=\"s\"" + square + " fill=\"url(#p)\"/>")},
+      {"marker", with("<marker id=\"k\" markerUnits=\"userSpaceOnUse\" markerWidth=\"32\" "
+                      "markerHeight=\"32\">" +
+                      painted + "</marker><path id=\"s\" d=\"M0 0H9\" marker-start=\"url(#k)\"/>")},
   };
+  if (ActiveRendererSupportsFeature(RendererBackendFeature::Text)) {
+    result.emplace_back("first_letter",
+                        "<style>text::first-letter { fill: " + paint + " }</style>" +
+                            with("<text id=\"s\" x=\"2\" y=\"26\" font-size=\"28\">A</text>"));
+  }
+  return result;
 }
 
-/// The same for the copies that a `<use>` in such an element makes.
+/// The same for what such an element refers to.
 TEST(ExternalPaintServerTests, FeImageDrawsAUseWithPaintFromTheParserOfTheApplication) {
   if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
     GTEST_SKIP() << "Filter effects are not available";
@@ -1675,7 +1708,7 @@ TEST(ExternalPaintServerFileTests, ReachesAnElementThatOnlyFeImageDraws) {
   }
 }
 
-/// A `<use>` in such an element makes its copies only during the drawing. The file is there before.
+/// What such an element refers to is found only during the drawing. The file is there before.
 TEST(ExternalPaintServerFileTests, ReachesAUseThatOnlyFeImageDraws) {
   if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
     GTEST_SKIP() << "Filter effects are not available";
@@ -1705,18 +1738,35 @@ TEST(ExternalPaintServerFileTests, ReachesAUseThatOnlyFeImageDraws) {
   }
 }
 
-/// What the `<use>` does not show needs no file.
+/// What the drawing of the filter does not show needs no file.
 TEST(ExternalPaintServerFileTests, AUseThatOnlyFeImageDrawsRequestsNoHiddenPaint) {
-  const auto server = ServerWith({});
-  SVGDocument document = ParseWithFiles(
-      Host("<defs><g id=\"r\"><rect width=\"9\" height=\"9\" fill=\"url(hidden.svg#g)\" "
-           "display=\"none\"/></g><rect width=\"9\" height=\"9\" fill=\"url(unused.svg#g)\"/>"
-           "<g id=\"s\"><use href=\"#r\"/></g></defs><filter id=\"f\"><feImage "
-           "href=\"#s\"/></filter>"
-           "<rect width=\"32\" height=\"32\" filter=\"url(#f)\"/>"),
-      server);
-  Draw(document);
-  EXPECT_THAT(server->requests, IsEmpty());
+  const std::string unseen = "<rect width=\"9\" height=\"9\" fill=\"url(unseen.svg#g)\"/>";
+  const std::pair<std::string_view, std::string> cases[] = {
+      {"not displayed", "<g id=\"r\"><g display=\"none\">" + unseen + "</g></g>" + unseen +
+                            "<g id=\"s\"><use href=\"#r\"/></g>"},
+      {"symbol in the target", "<g id=\"s\"><symbol>" + unseen + "</symbol></g>"},
+      {"symbol in a symbol", "<symbol id=\"y\"><symbol>" + unseen +
+                                 "</symbol></symbol><g id=\"s\"><use href=\"#y\"/></g>"},
+      {"symbol as the target", "<symbol id=\"s\">" + unseen + "</symbol>"},
+      {"other child of a switch", "<switch id=\"s\"><circle r=\"9\"/>" + unseen + "</switch>"},
+      {"other language", "<g id=\"s\"><g systemLanguage=\"xx\">" + unseen + "</g></g>"},
+      {"definitions in the target",
+       "<g id=\"s\"><defs>" + unseen + "</defs><mask id=\"m\">" + unseen + "</mask></g>"},
+      {"clip path",
+       "<clipPath id=\"c\">" + unseen +
+           "</clipPath><rect id=\"s\" width=\"9\" height=\"9\" clip-path=\"url(#c)\"/>"},
+  };
+  for (const auto& [label, definitions] : cases) {
+    SCOPED_TRACE(label);
+    const auto server = ServerWith({});
+    SVGDocument document =
+        ParseWithFiles(Host("<defs>" + definitions +
+                            "</defs><filter id=\"f\"><feImage href=\"#s\"/></filter>"
+                            "<rect width=\"32\" height=\"32\" filter=\"url(#f)\"/>"),
+                       server);
+    Draw(document);
+    EXPECT_THAT(server->requests, IsEmpty());
+  }
 }
 
 /// A renderer keeps the images that `<feImage>` draws. They must not keep the fallback.

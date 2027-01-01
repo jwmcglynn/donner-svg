@@ -103,6 +103,7 @@
 #include "donner/svg/parser/TransformParser.h"
 #include "donner/svg/renderer/ExternalUseStyleRetention.h"
 #include "donner/svg/renderer/ImportedGradients.h"
+#include "donner/svg/renderer/RenderedElements.h"
 #include "donner/svg/renderer/RetainedRenderTreeUpdate.h"
 #include "donner/svg/text/BitmapGlyphSilhouette.h"
 #include "donner/svg/text/GraphemeBreak.h"
@@ -6991,39 +6992,160 @@ void AcquireImportedPaint(Registry& registry, const PropertyRegistry& properties
   }
 }
 
-/// Acquire the gradients of other documents for elements that an `<feImage>` draws, also through a
-/// `<use>`. Their instances are created while the document is drawn, when nothing can be loaded.
-void AcquireFeImagePaint(Registry& registry, ParseWarningSink& warningSink) {
-  std::vector<Entity> pending;
-  const auto addTarget = [&](const std::optional<ResolvedReference>& target) {
-    if (target) {
-      pending.push_back(target->handle.entity());
+/// Acquires the gradients of other documents for all that an `<feImage>` draws: its element, and
+/// what that refers to with `<use>`, or as a mask, pattern or marker. A clip path has no paint. The
+/// instances are created while the document is drawn, when nothing can be loaded.
+class FeImagePaintFinder {
+public:
+  FeImagePaintFinder(Registry& registry, ParseWarningSink& warningSink)
+      : registry_(registry),
+        warningSink_(warningSink),
+        conditions_{
+            .userLanguages = registry.ctx().get<SVGDocumentContext>().userLanguages,
+            .supportedExtensions = registry.ctx().get<SVGDocumentContext>().supportedExtensions} {}
+
+  void run() {
+    for (const auto& [entity, image] : registry_.view<const FEImageComponent>().each()) {
+      addTarget(Reference(image.href), Origin::FeImage);
     }
+    while (!pending_.empty()) {
+      const Content content = pending_.back();
+      pending_.pop_back();
+      // INVARIANT: Visit each element once. Elements can be used many times, and in a circle. One
+      // that is not drawn in its own place can still be drawn through a reference.
+      if (!visited_.contains(content.entity) && isDrawn(content)) {
+        visited_.insert(content.entity);
+        visit(content);
+      }
+    }
+  }
+
+private:
+  /// What leads to an element.
+  enum class Origin { Parent, FeImage, Use, Resource };
+
+  struct Content {
+    Entity entity;
+    Origin origin;
+    bool inText = false;  //!< Whether it is in a `<text>`.
   };
-  for (const auto& [entity, image] : registry.view<const FEImageComponent>().each()) {
-    addTarget(Reference(image.href).resolve(registry));
+
+  ElementType typeOf(Entity entity) const {
+    const auto* type = registry_.try_get<ElementTypeComponent>(entity);
+    return type != nullptr ? type->type() : ElementType::Unknown;
   }
-  // INVARIANT: Visit each element once. Elements can be used many times, and in a circle.
-  std::unordered_set<Entity> visited;
-  while (!pending.empty()) {
-    const Entity entity = pending.back();
-    pending.pop_back();
-    const auto* style = registry.try_get<ComputedStyleComponent>(entity);
-    if (!visited.insert(entity).second || !style ||
-        style->properties()->display.get() == Display::None) {
-      continue;
+
+  /// Whether the traversal of an instance tree enters the instance of \p content.
+  bool isDrawn(const Content& content) const {
+    const auto* style = registry_.try_get<ComputedStyleComponent>(content.entity);
+    if (style == nullptr) {
+      return false;
     }
-    AcquireImportedPaint(registry, *style->properties(), warningSink);
-    if (const auto* use = registry.try_get<ShadowTreeComponent>(entity)) {
-      addTarget(use->mainTargetEntity(registry));
+    const ElementType type = typeOf(content.entity);
+    const bool isMask = type == ElementType::Mask;
+    // SPEC: SVG 2 section 5.6.1 and the definitions of these elements: conditional processing and
+    // `display` have no effect on a mask, pattern or marker that an element refers to.
+    if (content.origin == Origin::Resource &&
+        (isMask || type == ElementType::Pattern || type == ElementType::Marker)) {
+      return true;
     }
-    const auto& tree = registry.get<donner::components::TreeComponent>(entity);
-    for (Entity child = tree.lastChild(); child != entt::null;
-         child = registry.get<donner::components::TreeComponent>(child).previousSibling()) {
-      pending.push_back(child);
+    if (!CanBeRendered(EntityHandle(registry_, content.entity), conditions_) ||
+        (content.origin == Origin::Parent && needsReference(content.entity))) {
+      return false;
+    }
+    return ignoresDisplay(type, content.origin) ||
+           style->properties()->display.get() != Display::None;
+  }
+
+  /// Whether the content of \p entity is drawn only where another element refers to it.
+  bool needsReference(Entity entity) const {
+    const auto* behavior = registry_.try_get<RenderingBehaviorComponent>(entity);
+    return behavior != nullptr && behavior->behavior == RenderingBehavior::ShadowOnlyChildren;
+  }
+
+  /// Whether the instance of an element of \p type is drawn even if the element has
+  /// `display: none`. The style sheet of the user agent sets that for each `<symbol>`, and the
+  /// style of an instance below a `<use>` replaces it.
+  static bool ignoresDisplay(ElementType type, Origin origin) {
+    return (type == ElementType::Symbol && origin == Origin::Use) ||
+           (type == ElementType::Mask && origin != Origin::Parent);
+  }
+
+  void visit(const Content& content) {
+    const Entity entity = content.entity;
+    AcquireImportedPaint(registry_, *registry_.get<ComputedStyleComponent>(entity).properties(),
+                         warningSink_);
+    if (const auto* pseudo = registry_.try_get<ComputedTextPseudoStylesComponent>(entity)) {
+      for (const auto* style : {pseudo->firstLine.get(), pseudo->firstLetter.get()}) {
+        if (style != nullptr) {
+          AcquireImportedPaint(registry_, *style, warningSink_);
+        }
+      }
+    }
+    addResources(entity);
+
+    // INVARIANT: A `<use>`, or a pattern without content, shows its target and not its children.
+    if (const auto* tree = registry_.try_get<ShadowTreeComponent>(entity)) {
+      if (const auto target = tree->mainTargetEntity(registry_)) {
+        pending_.push_back({target->handle.entity(),
+                            typeOf(entity) == ElementType::Use ? Origin::Use : Origin::Resource});
+      }
+      return;
+    }
+    addChildren(entity, content.inText || typeOf(entity) == ElementType::Text);
+  }
+
+  void addTarget(const Reference& reference, Origin origin) {
+    if (const auto target = reference.resolve(registry_)) {
+      pending_.push_back({target->handle.entity(), origin});
     }
   }
-}
+
+  /// Add the patterns, masks and markers of \p entity.
+  void addResources(Entity entity) {
+    const auto* offscreen = registry_.try_get<OffscreenShadowTreeComponent>(entity);
+    if (offscreen == nullptr) {
+      return;
+    }
+    for (const auto& [type, reference] : offscreen->branches()) {
+      addTarget(reference, Origin::Resource);
+    }
+    // INVARIANT: Read each list once. Many elements can share a long list of masks.
+    const std::span<const Reference> masks = offscreen->extraMaskBranches();
+    if (!masks.empty() && visitedMaskLists_.insert(masks.data()).second) {
+      for (const Reference& mask : masks) {
+        addTarget(mask, Origin::Resource);
+      }
+    }
+  }
+
+  /// Add the children of \p entity that can be drawn.
+  void addChildren(Entity entity, bool inText) {
+    // INVARIANT: Select the child of a `<switch>` once, and not again for each child. The selection
+    // looks at all of them.
+    if (!inText && typeOf(entity) == ElementType::Switch) {
+      if (const Entity child = SelectSwitchChild(registry_, entity, conditions_);
+          child != entt::null) {
+        pending_.push_back({child, Origin::Parent});
+      }
+      return;
+    }
+    for (Entity child = registry_.get<donner::components::TreeComponent>(entity).lastChild();
+         child != entt::null;
+         child = registry_.get<donner::components::TreeComponent>(child).previousSibling()) {
+      if (RendersChild(registry_, entity, inText, child, conditions_)) {
+        pending_.push_back({child, Origin::Parent, inText});
+      }
+    }
+  }
+
+  Registry& registry_;
+  ParseWarningSink& warningSink_;
+  ConditionalProcessingContext conditions_;
+  std::vector<Content> pending_;
+  std::unordered_set<Entity> visited_;
+  std::unordered_set<const Reference*> visitedMaskLists_;
+};
 
 }  // namespace
 
@@ -7068,7 +7190,7 @@ bool RenderingContext::instantiateRenderTreeWithPrecomputedTree(
     StyleSystem::discardComputedStylesForFullRestyle(registry_);
     return false;
   }
-  AcquireFeImagePaint(registry_, warningSink);
+  FeImagePaintFinder(registry_, warningSink).run();
   ImportedGradients::EndPass(registry_);
 
   registry_.sort<RenderingInstanceComponent>(

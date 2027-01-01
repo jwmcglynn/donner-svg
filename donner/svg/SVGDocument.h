@@ -1144,6 +1144,8 @@ struct SVGDocument::Settings {
   /**
    * Callback to parse SVG content into sub-documents.
    *
+   * It should not draw the document that it loads for.
+   *
    * It may return a document that other documents already use. Documents must not refer to each
    * other in a circle, directly or through others. A thread that draws a document, or refreshes its
    * fonts, keeps the access of that document while it waits for the access of the documents in it,

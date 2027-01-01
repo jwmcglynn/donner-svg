@@ -16,6 +16,20 @@ namespace donner::svg::components {
 bool CanBeRendered(EntityHandle element, const ConditionalProcessingContext& context);
 
 /**
+ * Return whether an element that is rendered renders a child, apart from the type, the styles and
+ * the conditional processing attributes of the child. For a `<switch>`, the time is linear in the
+ * number of its children.
+ *
+ * @param registry Registry of both elements.
+ * @param element Parent of \p child.
+ * @param inText Whether \p element is a `<text>` or content of one.
+ * @param child Child element.
+ * @param context User languages and declared extensions.
+ */
+bool RendersChild(Registry& registry, Entity element, bool inText, Entity child,
+                  const ConditionalProcessingContext& context);
+
+/**
  * Find the innermost element that is rendered, visible or not, among an element and its ancestors.
  *
  * An element is not rendered if `display`, conditional processing or a `<switch>` hides it or an
