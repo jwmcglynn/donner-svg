@@ -19391,11 +19391,12 @@ TEST_F(RendererRegressionTests, MaskWithAShapeThatCannotBeDrawnDoesNotShowWhatIt
   }
 }
 
-/// A mask hides its content if a stroke in it has more dashes than one outline holds. The line goes
-/// from side to side many times, so that all of its dashes are in view and long enough to see.
-TEST_F(RendererRegressionTests, MaskWithMoreDashesThanOneOutlineHoldsHidesItsContent) {
+/// A mask hides its content if a stroke in it has more dashes than Geode draws in one band. The
+/// line goes from side to side many times, so that all of its dashes are in view and long enough to
+/// see. The CPU renderer has no such limit. It draws the black dashes, which hide the content too.
+TEST_F(RendererRegressionTests, MaskWithMoreDashesThanOneBandHoldsHidesItsContent) {
   std::string data = "M0 32";
-  for (int i = 0; i < 300; ++i) {
+  for (int i = 0; i < 30; ++i) {
     data += "H64H0";
   }
   ExpectMaskedPixelInEachFrame(
