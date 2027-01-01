@@ -415,10 +415,10 @@ bool ReserveGeodeColrLayerPath(const Path& layerPath, bool hasComplexity,
 
 std::optional<std::vector<PreparedColrLayer>> PrepareGeodeColrLayers(
     const FontManager& fontManager, TextEngine& textEngine, const TextRun& run,
-    const TextGlyph& glyph, const GlyphFaceScale& face, RendererTextMaterializationBudget& budget,
-    bool& rejected) {
-  rejected = false;
-  const auto colrLayers = QueryColrGlyphLayers(fontManager, face.font, glyph.glyphIndex);
+    const TextGlyph& glyph, const GlyphFaceScale& face, ColrGlyphReader& colrReader,
+    RendererTextMaterializationBudget& budget, bool& rejected) {
+  const auto colrLayers =
+      colrReader.read(fontManager, face.font, glyph.glyphIndex, budget, rejected);
   if (!colrLayers) {
     return std::nullopt;
   }
@@ -454,12 +454,15 @@ std::optional<std::vector<PreparedColrLayer>> PrepareGeodeColrLayers(
   return built;
 }
 
-bool PrepareSingleColorGlyph(
-    RendererInterface& renderer, Registry& registry, const FontManager& fontManager,
-    const TextRun& run, TextEngine& textEngine, float runScale, bool runBitmapOnly,
-    const OpenTypeSvgGlyphContextPaint& contextPaint, const Transform2d& deviceFromLocal,
-    RendererTextMaterializationBudget& textBudget, const std::function<bool()>& shouldCancel,
-    OpenTypeSvgGlyphTextCache& cache, std::size_t glyphIndex, PreparedColorGlyphRun& result) {
+bool PrepareSingleColorGlyph(RendererInterface& renderer, Registry& registry,
+                             const FontManager& fontManager, const TextRun& run,
+                             TextEngine& textEngine, float runScale, bool runBitmapOnly,
+                             const OpenTypeSvgGlyphContextPaint& contextPaint,
+                             const Transform2d& deviceFromLocal,
+                             RendererTextMaterializationBudget& textBudget,
+                             const std::function<bool()>& shouldCancel,
+                             OpenTypeSvgGlyphTextCache& cache, ColrGlyphReader& colrReader,
+                             std::size_t glyphIndex, PreparedColorGlyphRun& result) {
   const TextGlyph& glyph = run.glyphs[glyphIndex];
   const GlyphFaceScale face = ResolveGlyphFace(textEngine, run, glyph, runScale, runBitmapOnly);
   const Transform2d deviceFromGlyph = OpenTypeSvgGlyphPlacementTransform(glyph) * deviceFromLocal;
@@ -473,8 +476,8 @@ bool PrepareSingleColorGlyph(
     return true;
   }
   bool colrRejected = false;
-  result.colr[glyphIndex] =
-      PrepareGeodeColrLayers(fontManager, textEngine, run, glyph, face, textBudget, colrRejected);
+  result.colr[glyphIndex] = PrepareGeodeColrLayers(fontManager, textEngine, run, glyph, face,
+                                                   colrReader, textBudget, colrRejected);
   if (colrRejected) {
     return false;
   }
@@ -493,7 +496,7 @@ std::optional<PreparedColorGlyphRun> PrepareColorGlyphRun(
     const TextRun& run, TextEngine& textEngine, float runScale, bool runBitmapOnly,
     const OpenTypeSvgGlyphContextPaint& contextPaint, const Transform2d& deviceFromLocal,
     RendererTextMaterializationBudget& textBudget, const std::function<bool()>& shouldCancel,
-    OpenTypeSvgGlyphTextCache& cache) {
+    OpenTypeSvgGlyphTextCache& cache, ColrGlyphReader& colrReader) {
   PreparedColorGlyphRun result{.svg = PreparedSvgGlyphRun(run.glyphs.size()),
                                .colr = PreparedColrGlyphRun(run.glyphs.size()),
                                .bitmap = PreparedBitmapGlyphRun(run.glyphs.size())};
@@ -509,7 +512,7 @@ std::optional<PreparedColorGlyphRun> PrepareColorGlyphRun(
     }
     if (!PrepareSingleColorGlyph(renderer, registry, fontManager, run, textEngine, runScale,
                                  runBitmapOnly, contextPaint, deviceFromLocal, textBudget,
-                                 shouldCancel, cache, glyphIndex, result)) {
+                                 shouldCancel, cache, colrReader, glyphIndex, result)) {
       return std::nullopt;
     }
   }
@@ -13306,6 +13309,7 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
   std::size_t decorationWorkRemaining = std::min(
       Path::kMaximumGeometryQueryWork, impl_->textMaterializationBudget->remainingDecorationWork());
   OpenTypeSvgGlyphTextCache svgGlyphCache(params.svgGlyphSelector);
+  ColrGlyphReader colrReader;
   CrossSpanEmphasisCache emphasisCache;
   for (size_t runIndex = 0; runIndex < runs.size(); ++runIndex) {
     const auto& run = runs[runIndex];
@@ -13431,10 +13435,10 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
         text, runIndex);
     const double spanOpacity = TextRunOpacity(text, runIndex);
     PaintLossScope colorGlyphLosses(*impl_->cssMaskWorkBudget, spanOpacity > 0.0);
-    std::optional<PreparedColorGlyphRun> colorGlyphs =
-        PrepareColorGlyphRun(!run.stretchedTextPath, *this, registry, fontManager, run, textEngine,
-                             scale, runBitmapOnly, svgGlyphContext, impl_->deviceFromLocalTransform,
-                             *impl_->textMaterializationBudget, params.shouldCancel, svgGlyphCache);
+    std::optional<PreparedColorGlyphRun> colorGlyphs = PrepareColorGlyphRun(
+        !run.stretchedTextPath, *this, registry, fontManager, run, textEngine, scale, runBitmapOnly,
+        svgGlyphContext, impl_->deviceFromLocalTransform, *impl_->textMaterializationBudget,
+        params.shouldCancel, svgGlyphCache, colrReader);
     colorGlyphLosses.end();
     if (!colorGlyphs) {
       return;

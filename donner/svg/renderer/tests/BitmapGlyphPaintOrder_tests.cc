@@ -619,6 +619,41 @@ TEST(BitmapGlyphPaintOrderTest, RefusedPaintsAreReadOnceForTheBounds) {
   EXPECT_THAT(many.characterInk.back(), testing::Eq(few.characterInk.back()));
 }
 
+TEST(BitmapGlyphPaintOrderTest, DrawingChargesThePaintsOfARefusedGlyphOnce) {
+  // Both fonts refuse "A" and draw its outline, but one reads 672 more paints for that.
+  const auto work = [](const std::string& text, std::uint8_t emptyLayers, bool refuseA) {
+    return RenderLayeredColorGlyphs(text, 1, std::nullopt, std::nullopt,
+                                    {.emptyLayers = emptyLayers, .refuseA = refuseA})
+        .stats.textGlyphDecodeWork;
+  };
+  const auto workOfThePaints = [&](const std::string& text, bool refuseA) {
+    return static_cast<std::ptrdiff_t>(work(text, /*emptyLayers=*/42, refuseA)) -
+           static_cast<std::ptrdiff_t>(work(text, /*emptyLayers=*/0, refuseA));
+  };
+  const std::ptrdiff_t once = workOfThePaints("A", /*refuseA=*/true);
+  EXPECT_THAT(once, testing::Ge(672));
+  EXPECT_THAT(workOfThePaints(std::string(80, 'A'), /*refuseA=*/true), testing::Eq(once));
+  // The layers of a color glyph are read and charged each time it is drawn.
+  EXPECT_THAT(workOfThePaints("AA", /*refuseA=*/false),
+              testing::Eq(2 * workOfThePaints("A", /*refuseA=*/false)));
+}
+
+TEST(BitmapGlyphPaintOrderTest, TooManyPaintsOfARefusedGlyphRefuseTheText) {
+  const auto render = [](std::uint8_t emptyLayers, std::optional<std::size_t> maximumDecodeWork) {
+    return RenderLayeredColorGlyphs("A", 1, std::nullopt, maximumDecodeWork,
+                                    {.emptyLayers = emptyLayers, .refuseA = true});
+  };
+  const std::size_t limit = render(/*emptyLayers=*/0, std::nullopt).stats.textGlyphDecodeWork;
+  EXPECT_THAT(render(/*emptyLayers=*/0, limit).stats.textMaterializationBudgetRejected,
+              testing::IsFalse());
+
+  const SceneRender refused = render(/*emptyLayers=*/42, limit);
+  EXPECT_THAT(refused.stats.textMaterializationBudgetRejected, testing::IsTrue());
+  const SceneRender blank = RenderScene(R"(<text x="16" y="80"></text>)", /*includeSbix=*/false);
+  editor::tests::CompareBitmapToBitmap(refused.bitmap, blank.bitmap, "colr_paints_refused",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 TEST(BitmapGlyphPaintOrderTest, BoundsHoldTheOutlineOfARefusedGlyphPastTheLimitOnPaints) {
   // "B" is refused, so its outline is drawn, and the small clip box does not cut it.
   constexpr TestClipBox kSmallBox = {0, 0, 16, 16};

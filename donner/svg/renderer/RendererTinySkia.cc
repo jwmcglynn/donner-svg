@@ -308,10 +308,10 @@ template <typename AdmitPredecodeFn, typename AdmitPlacedFn>
 std::optional<std::vector<TinyColrLayer>> PrepareTinyColrLayers(
     const FontManager& fontManager, TextEngine& textEngine, const TextRun& run,
     const TextGlyph& glyph, const GlyphFaceScale& face, const Transform2d& localFromGlyph,
-    RendererTextMaterializationBudget& budget, AdmitPredecodeFn&& admitPredecode,
-    AdmitPlacedFn&& admitPlaced, bool& rejected) {
-  rejected = false;
-  const auto colrLayers = QueryColrGlyphLayers(fontManager, face.font, glyph.glyphIndex);
+    ColrGlyphReader& colrReader, RendererTextMaterializationBudget& budget,
+    AdmitPredecodeFn&& admitPredecode, AdmitPlacedFn&& admitPlaced, bool& rejected) {
+  const auto colrLayers =
+      colrReader.read(fontManager, face.font, glyph.glyphIndex, budget, rejected);
   if (!colrLayers) {
     return std::nullopt;
   }
@@ -376,7 +376,7 @@ TinyColorGlyphResult PrepareTinyColorGlyph(
     const OpenTypeSvgGlyphContextPaint& contextPaint,
     RendererTextMaterializationBudget& materializationBudget, RendererDrawBudget& drawBudget,
     const std::function<bool()>& shouldCancel, OpenTypeSvgGlyphTextCache& svgGlyphs,
-    AdmitPredecodeFn&& admitPredecode, AdmitPlacedFn&& admitPlaced,
+    ColrGlyphReader& colrReader, AdmitPredecodeFn&& admitPredecode, AdmitPlacedFn&& admitPlaced,
     TinyColorGlyphRun& colorGlyphs) {
   if (run.stretchedTextPath) {
     return TinyColorGlyphResult::NoColorResource;
@@ -396,7 +396,7 @@ TinyColorGlyphResult PrepareTinyColorGlyph(
   }
   bool colrRejected = false;
   auto colr =
-      PrepareTinyColrLayers(fontManager, textEngine, run, glyph, face, localFromGlyph,
+      PrepareTinyColrLayers(fontManager, textEngine, run, glyph, face, localFromGlyph, colrReader,
                             materializationBudget, admitPredecode, admitPlaced, colrRejected);
   if (colrRejected) {
     drawBudget.reject();
@@ -4596,6 +4596,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
   std::size_t decorationWorkRemaining = std::min(
       Path::kMaximumGeometryQueryWork, textMaterializationBudget_->remainingDecorationWork());
   OpenTypeSvgGlyphTextCache svgGlyphs(params.svgGlyphSelector);
+  ColrGlyphReader colrReader;
   CrossSpanEmphasisCache emphasisCache;
   for (size_t runIndex = 0; runIndex < runs.size(); ++runIndex) {
     const auto& run = runs[runIndex];
@@ -4754,7 +4755,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
       const TinyColorGlyphResult colorResult = PrepareTinyColorGlyph(
           *this, registry, fontManager, textEngine, run, glyph, face, spanFontSizePx, glyphIndex,
           deviceFromLocalTransform_, svgGlyphContext, *textMaterializationBudget_, *drawBudget_,
-          params.shouldCancel, svgGlyphs,
+          params.shouldCancel, svgGlyphs, colrReader,
           [&](const ColrGlyphLayer& layer, bool& hasComplexity) {
             return admitGlyphPredecode(
                 fontManager, face.font,

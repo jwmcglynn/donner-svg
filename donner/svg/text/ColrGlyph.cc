@@ -330,7 +330,13 @@ struct ColrV1Context {
   std::uint16_t numGlyphs = 0;
   ClipListReader clipList;
   std::vector<ColrGlyphLayer> layers;
-  std::vector<ColrClipBox> clipBoxes;  ///< Boxes of the glyphs that are being evaluated.
+  /// The clip boxes around the layers. Each color glyph with a box adds a list, which starts with
+  /// the boxes around that glyph.
+  std::vector<std::vector<ColrClipBox>> clipLists;
+  std::optional<std::size_t> activeClipList;  ///< Index of the list for the next layer, if any.
+  /// The list of each layer. Only \ref takeLayers copies the boxes, so a glyph that is refused
+  /// after many layers needs no memory for them.
+  std::vector<std::optional<std::size_t>> clipListOfLayer;
   std::unordered_set<std::size_t> activeOffsets;
   std::size_t visitedPaints = 0;
 
@@ -417,8 +423,9 @@ struct ColrV1Context {
     } else {
       foregroundAlpha = std::clamp(*alpha, 0.0, 1.0);
     }
-    layers.push_back(ColrGlyphLayer{static_cast<int>(*pendingGlyph), color, foregroundAlpha,
-                                    glyphFromPaint, clipBoxes});
+    layers.push_back(ColrGlyphLayer{
+        static_cast<int>(*pendingGlyph), color, foregroundAlpha, glyphFromPaint, {}});
+    clipListOfLayer.push_back(activeClipList);
     return true;
   }
 
@@ -576,14 +583,27 @@ struct ColrV1Context {
     if (!paintOffset || !clipList.find(glyphId, box)) {
       return false;
     }
+    const std::optional<std::size_t> outerClipList = activeClipList;
     if (box) {
-      clipBoxes.push_back(ColrClipBox{*box, drawnGlyphFromGlyph});
+      std::vector<ColrClipBox> boxes =
+          outerClipList ? clipLists[*outerClipList] : std::vector<ColrClipBox>();
+      boxes.push_back(ColrClipBox{*box, drawnGlyphFromGlyph});
+      activeClipList = clipLists.size();
+      clipLists.push_back(std::move(boxes));
     }
     const bool result = evaluatePaint(*paintOffset, drawnGlyphFromGlyph, std::nullopt, depth);
-    if (box) {
-      clipBoxes.pop_back();
-    }
+    activeClipList = outerClipList;
     return result;
+  }
+
+  /// Return the layers with the clip boxes around them.
+  std::vector<ColrGlyphLayer> takeLayers() {
+    for (std::size_t i = 0; i < layers.size(); ++i) {
+      if (clipListOfLayer[i]) {
+        layers[i].clipBoxes = clipLists[*clipListOfLayer[i]];
+      }
+    }
+    return std::move(layers);
   }
 
   bool dispatchTransform(std::uint8_t format, std::size_t paintOffset,
@@ -650,6 +670,8 @@ std::optional<ColrV1Context> OpenColrV1(const Reader& colr, const CpalPalette& c
                        ClipListReader(colr, *clipListOffset),
                        {},
                        {},
+                       std::nullopt,
+                       {},
                        {},
                        0};
 }
@@ -664,7 +686,7 @@ std::optional<std::vector<ColrGlyphLayer>> QueryColrV1(const Reader& colr, const
   }
   const bool isComplete = ctx->evalBaseGlyph(glyphId, Transform2d(), 0);
   paintsRead += ctx->visitedPaints;
-  return isComplete && !ctx->layers.empty() ? std::optional(std::move(ctx->layers)) : std::nullopt;
+  return isComplete && !ctx->layers.empty() ? std::optional(ctx->takeLayers()) : std::nullopt;
 }
 
 struct ColrFontTables {

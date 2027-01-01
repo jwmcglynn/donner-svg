@@ -647,6 +647,45 @@ TEST(ColrGlyphTest, ReadsClipBoxesOfNestedGlyphs) {
   EXPECT_THAT(direct->front().clipBoxes, testing::ElementsAre(inner));
 }
 
+TEST(ColrGlyphTest, LayerBesideANestedGlyphIsNotInTheBoxOfThatGlyph) {
+  // Glyph 1 has two layers: glyph 3, which is glyph 2 in color, and then glyph 2.
+  std::vector<std::uint8_t> colr = BuildColrV1Header(34u, 67u);
+  colr[25u] = 93u;
+  tests::AppendBe32(colr, 2u);
+  tests::AppendBe16(colr, 1u);
+  tests::AppendBe32(colr, 16u);
+  tests::AppendBe16(colr, 3u);
+  tests::AppendBe32(colr, 22u);
+  const std::vector<std::uint8_t> paints = {
+      1,  2, 0, 0, 0, 0,                         // PaintColrLayers: two from the first.
+      10, 0, 0, 6, 0, 2, 2, 0,  0, 0x40, 0,      // PaintGlyph and PaintSolid, at 22.
+      0,  0, 0, 2, 0, 0, 0, 12, 0, 0,    0, 15,  // Layer list, at 67.
+      11, 0, 3,                                  // PaintColrGlyph: glyph 3.
+      10, 0, 0, 6, 0, 2, 2, 0,  0, 0x40, 0};     // PaintGlyph and PaintSolid.
+  colr.insert(colr.end(), paints.begin(), paints.end());
+  ASSERT_THAT(colr, SizeIs(93u));
+  const std::vector<std::uint8_t> clipList = {1, 0, 0,  0, 2,                  // Two records.
+                                              0, 1, 0,  1, 0,  0, 19,          // Glyph 1.
+                                              0, 3, 0,  3, 0,  0, 28,          // Glyph 3.
+                                              1, 0, 0,  0, 0,  1, 0,  2, 0,    // 256 by 512 units.
+                                              1, 0, 10, 0, 20, 0, 30, 0, 40};  // From (10, 20).
+  colr.insert(colr.end(), clipList.begin(), clipList.end());
+
+  std::vector<std::uint8_t> fontBytes = tests::WithSfntTable(
+      BaseFontBytes(), "CPAL", BuildCpalTable({css::RGBA(0x10, 0xA0, 0x20, 0xFF)}));
+  fontBytes = tests::WithSfntTable(fontBytes, "COLR", colr);
+  Registry registry;
+  FontManager manager(registry);
+  const FontHandle font = manager.loadFontData(fontBytes, FontDataTrust::Untrusted);
+  const ColrClipBox outer{Box2d(Vector2d(0, 0), Vector2d(256, 512)), {}};
+  const ColrClipBox inner{Box2d(Vector2d(10, 20), Vector2d(30, 40)), {}};
+
+  const auto layers = QueryColrGlyphLayers(manager, font, 1);
+  ASSERT_THAT(layers, testing::Optional(SizeIs(2)));
+  EXPECT_THAT(layers->front().clipBoxes, testing::ElementsAre(outer, inner));
+  EXPECT_THAT(layers->back().clipBoxes, testing::ElementsAre(outer));
+}
+
 TEST(ColrGlyphTest, PlacesLayerBeforeTheClipBox) {
   // The layer moves its outline by 100 units to the right and 50 up, at half a pixel per unit.
   const ColrGlyphLayer layer{.glyphFromLayer = Transform2d::Translate(100, 50),
