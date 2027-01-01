@@ -391,7 +391,7 @@ void PrintRepeats() {
 
 /// Runs \ref kListenerError from each depth until it has no stack left to send the first event.
 /// Prints what the script caught and what was reported, in this order. So the limit is reached at
-/// each place of the script that is reached at all.
+/// many places of the script.
 void PrintListenerErrors(std::size_t factor) {
   std::printf("RUN listenerErrors\n");
   std::fflush(stdout);
