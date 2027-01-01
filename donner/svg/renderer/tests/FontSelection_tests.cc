@@ -2076,16 +2076,28 @@ TEST(FontSelection, FallbackStopsSearchingOnceTheQueryGrantIsSpent) {
   EXPECT_THAT(faces.back(), Eq(GlyphFace{U'Q', "NotoEmoji-Regular.ttf", false}));
 }
 
-TEST(FontSelection, AMarkIsNotDrawnOnceTheQueryGrantIsSpent) {
-  // The three bytes of the cluster grant 96 coverage queries. The base and the mark each ask the
-  // decoys, the primary face and the face with the mark, and the covering face answers both.
+TEST(FontSelection, AMarkTakesNoCoverageQueryFromLaterCharacters) {
+  // 53 faces. The letters ask 54 and 52 of the 128 queries that four bytes grant. The mark alone
+  // asks 52 more, which count against the equal grant for parts of clusters.
+  const auto drawnFrom = [](const std::string& source) {
+    return AllOf(GlyphFrom(source), Field("drawn", &GlyphFace::drawn, Eq(true)));
+  };
+  EXPECT_THAT(
+      FallbackBudgetFontSet(50, true).layOut("q\u064eB"),
+      ElementsAre(drawnFrom("Yellowtail-Regular.ttf"), drawnFrom("NotoSansArabic-Regular.ttf"),
+                  drawnFrom("Yellowtail-Regular.ttf")));
+}
+
+TEST(FontSelection, AMarkIsNotDrawnOnceTheQueryGrantForPartsIsSpent) {
+  // The six bytes of the cluster grant 192 coverage queries for its parts. Each mark asks the
+  // primary face, the decoys and the face with U+064E. No face has U+20DD.
   const auto isDrawn = [](bool drawn) { return Field("drawn", &GlyphFace::drawn, Eq(drawn)); };
   const Matcher<GlyphFace> drawnBase = AllOf(GlyphFrom("Yellowtail-Regular.ttf"), isDrawn(true));
-  EXPECT_THAT(
-      FallbackBudgetFontSet(40, true).layOut("q\u064e"),
-      ElementsAre(drawnBase, AllOf(GlyphFrom("NotoSansArabic-Regular.ttf"), isDrawn(true))));
-  EXPECT_THAT(FallbackBudgetFontSet(50, true).layOut("q\u064e"),
-              ElementsAre(drawnBase, AllOf(GlyphFrom("Yellowtail-Regular.ttf"), isDrawn(false))));
+  EXPECT_THAT(FallbackBudgetFontSet(40, true).layOut("q\u20dd\u064e"),
+              ElementsAre(drawnBase, isDrawn(false),
+                          AllOf(GlyphFrom("NotoSansArabic-Regular.ttf"), isDrawn(true))));
+  EXPECT_THAT(FallbackBudgetFontSet(100, true).layOut("q\u20dd\u064e"),
+              ElementsAre(drawnBase, isDrawn(false), isDrawn(false)));
 }
 
 TEST(FontSelection, FallbackCoverageMemoryStaysBoundedForManyDistinctCodepoints) {
