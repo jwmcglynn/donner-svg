@@ -57,6 +57,15 @@ std::optional<int> LineInStackTrace(std::string_view trace, std::string_view nam
   return error == std::errc() ? std::make_optional(line) : std::nullopt;
 }
 
+/// The most that counts for \ref ScriptLimits::runTime between two checks. Normally they are far
+/// closer together. A longer time is a pause of the computer or a slow function, which look the
+/// same.
+constexpr std::chrono::milliseconds kLongestStep(10);
+
+/// How much time has to pass until the same part of \ref ScriptLimits::pauseTime is back: 1 s for
+/// 10 ms.
+constexpr int kTimePerPauseTime = 100;
+
 }  // namespace
 
 std::ostream& operator<<(std::ostream& os, ScriptErrorType type) {
@@ -238,7 +247,7 @@ public:
     const ScriptLimits& limits = options_.limits;
     if (heap_.limitReached()) {
       limitError_ = ScriptErrorType::MemoryLimit;
-    } else if (limits.timeChecks ? checks_ > *limits.timeChecks : limitNow() >= deadline_) {
+    } else if (limits.timeChecks ? checks_ > *limits.timeChecks : !countTime()) {
       limitError_ = ScriptErrorType::TimeLimit;
     }
     return !limitError_;
@@ -263,18 +272,39 @@ public:
   }
 
 private:
+  using Clock = std::chrono::steady_clock;
+
   /// What the calls of one scope used of the limits.
   struct Usage {
     ScopeFlag scope;
     std::uint64_t checks = 0;
     std::uint32_t jobCount = 0;
     std::size_t writtenBytes = 0;
-    std::chrono::steady_clock::duration time = {};
+    Clock::duration time = {};
   };
 
   /// Get the time that counts for the time limit.
-  std::chrono::steady_clock::time_point limitNow() const {
-    return options_.limitClock ? options_.limitClock() : std::chrono::steady_clock::now();
+  Clock::time_point limitNow() const {
+    return options_.limitClock ? options_.limitClock() : Clock::now();
+  }
+
+  /// Get the time since the last call of this function, and fill up \ref pauseTime_ for it.
+  Clock::duration takeElapsedTime() {
+    const Clock::time_point now = limitNow();
+    const Clock::duration elapsed = now - std::exchange(lastTime_, now);
+    pauseTime_ = std::min<Clock::duration>(options_.limits.pauseTime,
+                                           pauseTime_ + elapsed / kTimePerPauseTime);
+    return elapsed;
+  }
+
+  /// Count the time since the last check. Returns whether the script has time left.
+  bool countTime() {
+    const Clock::duration elapsed = takeElapsedTime();
+    const Clock::duration pause =
+        std::min(std::max(elapsed - kLongestStep, Clock::duration::zero()), pauseTime_);
+    pauseTime_ -= pause;
+    countedTime_ += elapsed - pause;
+    return countedTime_ < options_.limits.runTime;
   }
 
   std::vector<Usage>::iterator findUsage(const ScopeFlag& scope) {
@@ -296,7 +326,8 @@ private:
     checks_ = usage.checks;
     jobCount_ = usage.jobCount;
     writtenBytes_ = usage.writtenBytes;
-    deadline_ = limitNow() + (options_.limits.runTime - usage.time);
+    countedTime_ = usage.time;
+    takeElapsedTime();
   }
 
   /// Remember what the outermost call used, for the next one with the same \p scope.
@@ -308,7 +339,7 @@ private:
                 .checks = checks_,
                 .jobCount = jobCount_,
                 .writtenBytes = writtenBytes_,
-                .time = options_.limits.runTime - (deadline_ - limitNow())};
+                .time = countedTime_};
     const auto existing = findUsage(scope);
     if (existing != usages_.end()) {
       *existing = std::move(usage);
@@ -507,7 +538,9 @@ private:
   std::uint64_t checks_ = 0;
   std::uint32_t jobCount_ = 0;
   std::size_t writtenBytes_ = 0;
-  std::chrono::steady_clock::time_point deadline_;
+  Clock::time_point lastTime_;     ///< When the time was counted last.
+  Clock::duration countedTime_{};  ///< What the current call used of ScriptLimits::runTime.
+  Clock::duration pauseTime_ = options_.limits.pauseTime;  ///< What is left for all calls.
   std::optional<ScriptErrorType> limitError_;
   std::unordered_map<void*, Rejection> rejections_;
   std::uint64_t rejectionCount_ = 0;

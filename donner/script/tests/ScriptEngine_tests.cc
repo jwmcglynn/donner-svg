@@ -248,6 +248,16 @@ TEST_F(ScriptPauseTest, ScriptsThatStayBelowTheLimitShareOneAllowance) {
   EXPECT_THAT(error, IsError(ScriptErrorType::TimeLimit)) << "Each slow function counts in full";
 }
 
+TEST_F(ScriptPauseTest, WithoutPauseTimeAllRealTimeCounts) {
+  engine = ScriptEngine::Create(
+      {.limits = {.pauseTime = Milliseconds(0)}, .limitClock = [this] { return now; }});
+  ASSERT_NO_FATAL_FAILURE(SetUp());
+  timeOf("pause(99)");
+  EXPECT_THAT(error, Eq(std::nullopt));
+  timeOf("pause(100)");
+  EXPECT_THAT(error, IsError(ScriptErrorType::TimeLimit));
+}
+
 TEST_F(ScriptPauseTest, CallsInOneScopeShareTheRunTime) {
   const auto work = [this](JSContext*) {
     for (int i = 0; i < 6; ++i) {

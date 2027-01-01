@@ -458,7 +458,8 @@ application can change them.
 | -------------------------------------------- | ---------: | ------------------------------------------ | ------------------------ |
 | JavaScript memory                            |     16 MiB | Memory in use, engine included             | The allocator we supply  |
 | Native stack, in WebAssembly 128 KiB         |    256 KiB | The outermost call and all calls inside it | The engine               |
-| Time for one script, input or `setTime` call |     100 ms | All its events, timers and nested calls    | A deadline               |
+| Time for one script, input or `setTime` call |     100 ms | All its events, timers and nested calls    | The engine               |
+| Pauses that do not count for it              |        1 s | All calls together, comes back slowly      | The engine               |
 | Time to load the document's scripts          |        1 s | All `<script>` elements together           | A deadline               |
 | Length of one script                         |      1 MiB | One `<script>` element or event attribute  | Checked before compiling |
 | Pending promise jobs                         |     10,000 | For one script, input or `setTime` call    | The wrapper              |
@@ -471,7 +472,7 @@ application can change them.
 One input is one call of `DonnerController`, such as a pointer that moves. All events that it sends share
 the limits of one call. So do all listeners of an event that the application sends itself.
 
-The engine checks a deadline while it runs. Upstream does so only in loops and calls. Most of its
+The engine checks the time while it runs. Upstream does so only in loops and calls. Most of its
 built-in functions never do, so a single call such as
 `Array.prototype.reverse.call({length: 2 ** 53 - 1})` would run for years. Donner's build counts
 every instruction, adds checks to the built-in functions that loop over arrays, search text, sort or
@@ -482,8 +483,16 @@ one selector query, one copy, one move of an element with everything in it, or o
 limits on the document, on new elements and on
 written text bound their size.
 
+A pause of the computer does not stop a script. Of the time between two checks, which are normally far
+closer together, at most 10 ms count. But a slow DOM function looks like a pause, and a script could
+call some at each timer step and stay just below the limit. So what does not count is limited to 1 s
+for the whole document, and comes back by 10 ms for each second. When it is used up, all real time
+counts. One pause of more than about 1.1 s therefore stops the scripts. An endless script runs for
+100 ms if the checks are close together, and for up to 1.1 s and its last call if not.
+
 The limit for loading is checked before each script. The last script and the `load` event can each add
-the time for one script.
+the time for one script. This limit is real time on purpose, because it bounds how long a file takes to
+open. A pause there skips the scripts that are left, with a warning, and stops none that ran.
 
 The limits for promise jobs and written text count for one script, input or `setTime` call as well.
 The limits for elements and text count what exists at the same time, so a script cannot make the
@@ -598,6 +607,7 @@ end the application, which is an accepted risk; `script_engine_fuzzer` looks for
 | ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | Dispatch order, removal and tree changes follow the DOM standard, with and without threads                                                | `event_dispatch_tests`, also under ThreadSanitizer                                                                             |
 | Each limit of one run stops the script and reports itself, also if the script catches the exception                                       | `script_engine_tests`, one test per limit                                                                                      |
+| A pause does not stop a script, and slow functions cannot use that again and again                                                        | `ScriptPauseTest` in `script_engine_tests`                                                                                     |
 | Long built-in calls, text searches, sorting and parsing reach the time limit                                                              | `ScriptBuiltInTimeTest` in `script_engine_tests`                                                                               |
 | Each limit of the bindings does so too, and leaves the document usable                                                                    | `script_dom_tests`                                                                                                             |
 | A limit that is reached inside a nested call ends the engine only when the outermost call returns                                         | `script_engine_tests`                                                                                                          |
