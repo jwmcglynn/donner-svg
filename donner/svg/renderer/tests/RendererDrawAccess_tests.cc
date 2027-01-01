@@ -35,6 +35,7 @@
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
+#include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
@@ -1264,6 +1265,156 @@ TEST(RendererDrawAccessConcurrentTest, MaskKeepsAuthoredPictureIfAnimationsExcee
                                        "animated_href_over_animation_limit",
                                        editor::tests::PixelmatchIdentityParams());
 }
+
+/// A mask loses a part of its content while an animation names a file that a limit refuses, and has
+/// it back when the animation ends. Without its mask, the element would show.
+TEST(RendererDrawAccessConcurrentTest, MaskHidesItsElementOnlyWhileALimitRefusesTheAnimatedFile) {
+  std::string files;
+  for (std::size_t i = 1; i < components::ResourceManagerContext::kMaximumResourceFetchAttempts;
+       ++i) {
+    files += "<image width=\"1\" height=\"1\" href=\"" + std::to_string(i) + ".png\"/>";
+  }
+  for (const std::string_view content : {R"(<image width="20" height="20" href="pixels.png">
+             <set attributeName="href" to="over.png" begin="1s" dur="1s"/></image>)",
+                                         R"(<use href="green.svg#shape">
+             <set attributeName="href" to="over.svg#shape" begin="1s" dur="1s"/></use>)"}) {
+    SCOPED_TRACE(content);
+    const std::string fragment =
+        files + R"(<mask id="m"><rect width="20" height="20" fill="white"/>)" +
+        std::string(content) +
+        R"svg(</mask><rect width="20" height="20" fill="blue" mask="url(#m)"/>)svg";
+    const AnimatedHrefCase testCase = {
+        "Mask", fragment, {{0, true}, {1, false}, {1.5, false}, {2, true}}};
+    const AnimatedHrefResult expected = DrawAnimatedHref(testCase, ThreadingMode::SingleThreaded);
+    const AnimatedHrefResult actual = DrawAnimatedHref(testCase, ThreadingMode::ConcurrentDom);
+    EXPECT_THAT(actual.requests, testing::UnorderedElementsAreArray(expected.requests));
+    for (std::size_t i = 0; i < expected.bitmaps.size(); ++i) {
+      SCOPED_TRACE(testing::Message() << "frame " << i);
+      editor::tests::CompareBitmapToBitmap(actual.bitmaps[i], expected.bitmaps[i],
+                                           "animated_href_refused_in_mask_" + std::to_string(i),
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+namespace {
+
+constexpr std::string_view kGreenSvgUrl =
+    "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='9'%3E%3Crect "
+    "width='9' height='9' fill='green'/%3E%3C/svg%3E";
+constexpr std::string_view kBlueSvgUrl =
+    "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='9'%3E%3Crect "
+    "width='9' height='9' fill='blue'/%3E%3C/svg%3E";
+
+/// A document with two images. The first shows \p first and the second \p second in every even
+/// second, and the other way round in every odd one.
+std::string TwoAnimatedImages(std::string_view first, std::string_view second) {
+  const auto image = [](int x, std::string_view from, std::string_view to) {
+    return "<image x=\"" + std::to_string(x) +
+           "\" width=\"20\" height=\"20\"><animate attributeName=\"href\" calcMode=\"discrete\" "
+           "dur=\"2s\" repeatCount=\"indefinite\" from=\"" +
+           std::string(from) + "\" to=\"" + std::string(to) + "\"/></image>";
+  };
+  return R"(<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">)" +
+         image(0, first, second) + image(20, second, first) + "</svg>";
+}
+
+std::string TwoImages(std::string_view first, std::string_view second) {
+  return R"(<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">)"
+         "<image width=\"20\" height=\"20\" href=\"" +
+         std::string(first) + "\"/><image x=\"20\" width=\"20\" height=\"20\" href=\"" +
+         std::string(second) + "\"/></svg>";
+}
+
+/// Parse \p source in `SecureAnimated` mode, which loads no files.
+SVGDocument ParseSecureAnimated(std::string_view source, ThreadingMode mode, bool ownSvgParser) {
+  SVGDocument::Settings settings;
+  settings.processingMode = ProcessingMode::SecureAnimated;
+  if (ownSvgParser) {
+    settings.svgParseCallback =
+        [mode](const std::vector<uint8_t>& bytes,
+               ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
+      auto parsed = parser::SVGParser::ParseSVG(
+          std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()), warnings);
+      if (parsed.hasError()) {
+        return std::nullopt;
+      }
+      parsed.result().setThreadingMode(mode);
+      return parsed.result().handle();
+    };
+  }
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(source, warnings, parser::SVGParser::Options(),
+                                            std::move(settings));
+  EXPECT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  document.setThreadingMode(mode);
+  return document;
+}
+
+/// Counts the pictures that the images of a document load.
+class PictureLoadCounter {
+public:
+  explicit PictureLoadCounter(SVGDocument& document) {
+    const DocumentWriteAccess access = document.writeAccess();
+    Registry& registry = access.registry();
+    registry.on_construct<components::LoadedImageComponent>().connect<&PictureLoadCounter::onLoad>(
+        this);
+    registry.on_construct<components::LoadedSVGImageComponent>()
+        .connect<&PictureLoadCounter::onLoad>(this);
+  }
+
+  PictureLoadCounter(const PictureLoadCounter&) = delete;
+  PictureLoadCounter& operator=(const PictureLoadCounter&) = delete;
+
+  /// Returns the number of pictures loaded since the last call.
+  int take() { return std::exchange(count_, 0); }
+
+private:
+  void onLoad(Registry& /*registry*/, Entity /*entity*/) { ++count_; }
+
+  int count_ = 0;
+};
+
+class RendererSecureAnimatedHrefTest : public testing::TestWithParam<bool> {};
+
+/// A secure mode keeps no picture of an earlier frame. Each frame still loads its two pictures only
+/// once, because each load counts for the limit of all resources.
+TEST_P(RendererSecureAnimatedHrefTest, ShowsDataUrlsAndLoadsThemOnceInEveryFrame) {
+  const std::string png = "data:image/png;base64," + std::string(kTinyPngBase64);
+  for (const std::string_view second : {kBlueSvgUrl, std::string_view(png)}) {
+    SCOPED_TRACE(second);
+    SVGDocument document = ParseSecureAnimated(TwoAnimatedImages(kGreenSvgUrl, second),
+                                               ThreadingMode::ConcurrentDom, GetParam());
+    PictureLoadCounter loads(document);
+    Renderer renderer;
+    for (const double time : {0.5, 1.5, 2.5, 3.5}) {
+      SCOPED_TRACE(testing::Message() << "time " << time);
+      const bool isSwapped = time == 1.5 || time == 3.5;
+      SVGDocument expected = ParseSecureAnimated(
+          isSwapped ? TwoImages(second, kGreenSvgUrl) : TwoImages(kGreenSvgUrl, second),
+          ThreadingMode::SingleThreaded, /*ownSvgParser=*/false);
+      Renderer expectedRenderer;
+      expectedRenderer.draw(expected);
+
+      document.setTime(time);
+      renderer.draw(document);
+      editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), expectedRenderer.takeSnapshot(),
+                                           std::string("secure_animated_href_") +
+                                               (GetParam() ? "own_" : "built_in_") +
+                                               std::to_string(time),
+                                           editor::tests::PixelmatchIdentityParams());
+      EXPECT_EQ(loads.take(), 2);
+    }
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(SvgParser, RendererSecureAnimatedHrefTest, testing::Bool(),
+                         [](const testing::TestParamInfo<bool>& info) {
+                           return info.param ? "Own" : "BuiltIn";
+                         });
+
+}  // namespace
 
 TEST(RendererDrawAccessConcurrentTest, CancelledLoadOfAnimatedHrefKeepsTheAuthoredOne) {
   constexpr std::string_view kFragment =
