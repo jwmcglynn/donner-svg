@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <limits>
+#include <optional>
 #include <utility>
 
 #include "donner/editor/psd_import/PsdEffects.h"
@@ -960,21 +961,39 @@ Expected<void, PsdImportError> DecodeLayerChannels(ByteReader* reader, const Psd
   return {};
 }
 
+/// Returns whether the flat picture of \p doc has a plane for its transparency.
+bool HasMergedAlphaPlane(const PsdDocument& doc) {
+  // SPEC: Only a negative layer count marks the extra merged channel as composite transparency.
+  return doc.hasMergedAlpha && doc.channels > RequiredColorChannels(doc.colorMode);
+}
+
+/// Returns how many planes of the flat picture the import uses: color, then transparency. The other
+/// channels of the file come after them.
+uint16_t MergedPlaneCount(const PsdDocument& doc) {
+  return static_cast<uint16_t>(RequiredColorChannels(doc.colorMode) +
+                               (HasMergedAlphaPlane(doc) ? 1 : 0));
+}
+
 Expected<std::vector<uint8_t>, PsdImportError> DecodeMergedPackBits(
     ByteReader* reader, const PsdDocument& doc, const PsdImportLimits& limits,
     size_t bytesPerSample, size_t totalBytes, size_t dataOffset, uint64_t nextTotal,
     size_t* totalDecompressedBytes) {
   uint64_t totalRows = 0;
   uint64_t tableBytes = 0;
-  if (!CheckedMultiply(doc.height, doc.channels, &totalRows) ||
-      !CheckedMultiply(totalRows, 2, &tableBytes) || tableBytes > reader->remaining()) {
+  std::optional<ByteReader> table;
+  if (CheckedMultiply(doc.height, doc.channels, &totalRows) &&
+      CheckedMultiply(totalRows, 2, &tableBytes)) {
+    table = reader->readSlice(static_cast<size_t>(tableBytes));
+  }
+  if (!table) {
     return Unexpected(LayerError(PsdImportErrorCode::DecompressionFailed, dataOffset,
                                  "Truncated merged PackBits row byte-count table"));
   }
+  const size_t usedRows = static_cast<size_t>(doc.height) * MergedPlaneCount(doc);
   std::vector<uint16_t> rowCounts;
-  rowCounts.reserve(static_cast<size_t>(totalRows));
-  for (uint64_t i = 0; i < totalRows; ++i) {
-    const auto count = reader->readU16BE();
+  rowCounts.reserve(usedRows);
+  for (size_t i = 0; i < usedRows; ++i) {
+    const auto count = table->readU16BE();
     if (!count) {
       return Unexpected(LayerError(PsdImportErrorCode::DecompressionFailed, dataOffset,
                                    "Truncated merged PackBits row byte count"));
@@ -1000,10 +1019,10 @@ Expected<std::vector<uint8_t>, PsdImportError> DecodeMergedPackBits(
 }
 
 Expected<std::vector<uint8_t>, PsdImportError> DecodeMergedZip(
-    ByteReader* reader, uint16_t compression, const PsdDocument& doc, const PsdImportLimits& limits,
-    size_t dataOffset, size_t* totalDecompressedBytes) {
+    ByteReader* reader, PsdCompression compression, const PsdDocument& doc,
+    const PsdImportLimits& limits, size_t dataOffset, size_t* totalDecompressedBytes) {
   uint64_t combinedHeight = 0;
-  if (!CheckedMultiply(doc.height, doc.channels, &combinedHeight) ||
+  if (!CheckedMultiply(doc.height, MergedPlaneCount(doc), &combinedHeight) ||
       combinedHeight > std::numeric_limits<uint32_t>::max()) {
     return Unexpected(LayerError(PsdImportErrorCode::LimitExceeded, dataOffset,
                                  "Merged ZIP image dimensions overflow"));
@@ -1014,8 +1033,9 @@ Expected<std::vector<uint8_t>, PsdImportError> DecodeMergedZip(
   }
   PsdImportLimits mergedLimits = limits;
   mergedLimits.maxDecompressedChannelBytes = limits.maxTotalDecompressedBytes;
-  return DecodePsdChannel(compression, *encoded, doc.width, static_cast<uint32_t>(combinedHeight),
-                          doc.bitDepth, mergedLimits, totalDecompressedBytes, dataOffset);
+  return DecodeLeadingZipRows(compression, *encoded, doc.width,
+                              static_cast<uint32_t>(combinedHeight), doc.bitDepth, mergedLimits,
+                              totalDecompressedBytes, dataOffset);
 }
 
 Expected<std::vector<uint8_t>, PsdImportError> DecodeMergedPlanes(
@@ -1038,7 +1058,8 @@ Expected<std::vector<uint8_t>, PsdImportError> DecodeMergedPlanes(
   }
   if (compression == static_cast<uint16_t>(PsdCompression::Zip) ||
       compression == static_cast<uint16_t>(PsdCompression::ZipWithPrediction)) {
-    return DecodeMergedZip(reader, compression, doc, limits, dataOffset, totalDecompressedBytes);
+    return DecodeMergedZip(reader, static_cast<PsdCompression>(compression), doc, limits,
+                           dataOffset, totalDecompressedBytes);
   }
   return Unexpected(LayerError(PsdImportErrorCode::UnsupportedCompression, dataOffset,
                                "Unsupported merged image compression"));
@@ -1055,8 +1076,7 @@ void StoreMergedImage(std::span<const uint8_t> allPlanes, size_t planeBytes, uin
     spans.push_back(normalizedColor[ch]);
   }
   std::vector<uint8_t> alpha;
-  // SPEC: Only a negative layer count marks the extra merged channel as composite transparency.
-  if (doc->hasMergedAlpha && doc->channels > requiredColor) {
+  if (HasMergedAlphaPlane(*doc)) {
     alpha = NormalizeChannelTo8Bit(
         std::span<const uint8_t>(allPlanes.data() + requiredColor * planeBytes, planeBytes),
         doc->bitDepth);
@@ -1066,12 +1086,12 @@ void StoreMergedImage(std::span<const uint8_t> allPlanes, size_t planeBytes, uin
       ConvertPlanesToRgba8(doc->colorMode, spans, alpha, static_cast<size_t>(pixelCount))};
 }
 
-bool ComputeMergedDecompressionBudget(uint64_t pixelCount, size_t bytesPerSample, uint16_t channels,
+bool ComputeMergedDecompressionBudget(uint64_t pixelCount, size_t bytesPerSample, uint16_t planes,
                                       const PsdImportLimits& limits, size_t totalDecompressedBytes,
                                       uint64_t* planeBytes64, uint64_t* totalBytes64,
                                       uint64_t* nextTotal) {
   return CheckedMultiply(pixelCount, bytesPerSample, planeBytes64) &&
-         CheckedMultiply(*planeBytes64, channels, totalBytes64) &&
+         CheckedMultiply(*planeBytes64, planes, totalBytes64) &&
          *planeBytes64 <= limits.maxDecompressedChannelBytes &&
          CheckedAdd(totalDecompressedBytes, *totalBytes64, nextTotal) &&
          *nextTotal <= limits.maxTotalDecompressedBytes;
@@ -1103,9 +1123,9 @@ Expected<void, PsdImportError> ParseMergedImageData(ByteReader* reader,
   uint64_t planeBytes64 = 0;
   uint64_t totalBytes64 = 0;
   uint64_t nextTotal = 0;
-  if (!ComputeMergedDecompressionBudget(pixelCount, bytesPerSample, doc->channels, options.limits,
-                                        *totalDecompressedBytes, &planeBytes64, &totalBytes64,
-                                        &nextTotal)) {
+  if (!ComputeMergedDecompressionBudget(pixelCount, bytesPerSample, MergedPlaneCount(*doc),
+                                        options.limits, *totalDecompressedBytes, &planeBytes64,
+                                        &totalBytes64, &nextTotal)) {
     return Unexpected(LayerError(PsdImportErrorCode::LimitExceeded, dataOffset,
                                  "Merged image exceeds configured decompression limits"));
   }

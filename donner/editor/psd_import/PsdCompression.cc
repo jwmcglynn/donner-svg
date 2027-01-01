@@ -178,6 +178,27 @@ Expected<std::vector<uint8_t>, PsdImportError> DecodeZipChannel(
   return decoded;
 }
 
+/// Inflates the first bytes of the zlib stream \p encoded into all of \p output. Returns false if
+/// the stream is damaged or ends too early.
+bool InflateLeadingBytes(std::span<const uint8_t> encoded, std::span<uint8_t> output) {
+  if (encoded.size() > std::numeric_limits<uInt>::max() ||
+      output.size() > std::numeric_limits<uInt>::max()) {
+    return false;
+  }
+  z_stream stream{};
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast): zlib API requires a non-const pointer
+  stream.next_in = const_cast<Bytef*>(encoded.data());
+  stream.avail_in = static_cast<uInt>(encoded.size());
+  stream.next_out = output.data();
+  stream.avail_out = static_cast<uInt>(output.size());
+  if (inflateInit(&stream) != Z_OK) {
+    return false;
+  }
+  const int status = inflate(&stream, Z_SYNC_FLUSH);
+  inflateEnd(&stream);
+  return (status == Z_OK || status == Z_STREAM_END) && stream.avail_out == 0;
+}
+
 bool HasColorPlanes(std::span<const std::span<const uint8_t>> planes, size_t required,
                     size_t pixelCount) {
   if (planes.size() < required) {
@@ -311,6 +332,33 @@ Expected<std::vector<uint8_t>, PsdImportError> DecodePsdChannel(
   }
   return DispatchChannelDecoder(compression, encoded, width, height, bitDepth,
                                 static_cast<size_t>(rowWidthBytes64), expectedBytes, offset);
+}
+
+Expected<std::vector<uint8_t>, PsdImportError> DecodeLeadingZipRows(
+    PsdCompression compression, std::span<const uint8_t> encoded, uint32_t width, uint32_t height,
+    uint16_t bitDepth, const PsdImportLimits& limits, size_t* totalDecompressedBytes,
+    size_t offset) {
+  uint64_t rowWidthBytes = 0;
+  uint64_t decodedBytes = 0;
+  if (!CheckedMultiply(width, bitDepth / 8, &rowWidthBytes) ||
+      !CheckedMultiply(rowWidthBytes, height, &decodedBytes)) {
+    return Unexpected(
+        PsdImportError{PsdImportErrorCode::LimitExceeded, offset, "ZIP byte count overflow"});
+  }
+  PsdImportError budgetError;
+  if (!CheckExpansionBudget(encoded.size(), static_cast<size_t>(decodedBytes), limits,
+                            totalDecompressedBytes, offset, &budgetError)) {
+    return Unexpected(budgetError);
+  }
+  std::vector<uint8_t> rows(static_cast<size_t>(decodedBytes));
+  if (!InflateLeadingBytes(encoded, rows)) {
+    return Unexpected(PsdImportError{PsdImportErrorCode::DecompressionFailed, offset,
+                                     "ZIP channel decompression failed"});
+  }
+  if (compression == PsdCompression::ZipWithPrediction) {
+    UndoHorizontalPrediction(&rows, width, height, bitDepth);
+  }
+  return rows;
 }
 
 std::vector<uint8_t> NormalizeChannelTo8Bit(std::span<const uint8_t> raw, uint16_t bitDepth) {
