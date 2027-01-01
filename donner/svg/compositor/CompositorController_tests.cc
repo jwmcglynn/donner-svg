@@ -43,8 +43,10 @@ using ::testing::Field;
 using ::testing::Ge;
 using ::testing::Gt;
 using ::testing::HasSubstr;
+using ::testing::Le;
 using ::testing::Ne;
 using ::testing::NiceMock;
+using ::testing::Optional;
 using ::testing::SizeIs;
 
 namespace donner::svg::compositor {
@@ -4809,6 +4811,8 @@ TEST_F(CompositorControllerTest, DirectFirstDoesNotThrashWorkingSetEvictedSpanDu
   config.autoPromoteAnimations = false;
   config.complexityBucketing = true;
   config.workingSetMemoryBudgetBytes = 72u;
+  // Two tiles reach this hard limit, so the interaction cannot keep both.
+  config.heapBitmapBudgetBytes = 100u;
   CompositorController compositor(document, renderer_, config);
 
   compositor.renderFrame(RenderViewport{kCanvasSize});
@@ -4828,6 +4832,255 @@ TEST_F(CompositorControllerTest, DirectFirstDoesNotThrashWorkingSetEvictedSpanDu
   EXPECT_EQ(compositor.lastRenderFrameStats().offscreenCreateCount +
                 compositor.lastRenderFrameStats().offscreenRecycleCount,
             0);
+}
+
+/// A document whose tiles do not all fit the soft working-set cap of the direct-first policy, drawn
+/// with texture tiles as in the browser. Every tile is as large as the canvas. At rest there are
+/// three: the span before the filtered element, the filtered element, and the span after it.
+/// Promoting `#target` splits the first span and adds two.
+class DirectFirstWorkingSetTest : public CompositorControllerTest {
+protected:
+  static constexpr Vector2i kCanvasSize = Vector2i(64, 64);
+  static constexpr size_t kTileBytes =
+      static_cast<size_t>(kCanvasSize.x) * static_cast<size_t>(kCanvasSize.y) * 4u;
+  /// Holds two tiles, so one of the three tiles at rest is evicted.
+  static constexpr size_t kWorkingSetBytes = 2 * kTileBytes + kTileBytes / 2;
+
+  void SetUp() override {
+    DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+    ON_CALL(gpuRenderer_, drawTextureSnapshot(_, _, _, _)).WillByDefault(::testing::Return(true));
+    ON_CALL(gpuRenderer_, createOffscreenInstance()).WillByDefault([] {
+      auto offscreen = std::make_unique<GpuCompositionCpuHandoffRenderer>();
+      ON_CALL(*offscreen, takeTextureSnapshot()).WillByDefault([] {
+        return std::make_shared<FakeTextureSnapshot>(kCanvasSize);
+      });
+      return offscreen;
+    });
+
+    config_.promotionPolicy = PromotionPolicy::DirectFirst;
+    config_.mandatoryHintScope = MandatoryHintScope::FilterOnly;
+    config_.autoPromoteAnimations = false;
+    config_.complexityBucketing = true;
+    config_.preserveCompleteTileSet = true;
+    config_.workingSetMemoryBudgetBytes = kWorkingSetBytes;
+  }
+
+  /// Render the document at rest and check that the cap already evicted a tile there.
+  void startAtRest() {
+    target_ = document_.querySelector("#target");
+    ASSERT_THAT(target_, Optional(_));
+    compositor_.emplace(document_, gpuRenderer_, config_);
+    compositor_->setSkipMainComposeDuringSplit(true);
+    render();
+    ASSERT_THAT(compositor_->lastRenderFrameStats().evictionCount, Gt(0u))
+        << "the tiles at rest must exceed the cap for this case to mean anything";
+    ASSERT_THAT(compositor_->totalBitmapMemory(), Le(kWorkingSetBytes));
+  }
+
+  void render() { compositor_->renderFrame(RenderViewport{kCanvasSize}); }
+
+  CompositorController::PromoteResult promoteTarget(InteractionHint kind) {
+    return compositor_->promoteEntity(target_->unsafeEntityHandle().entity(), kind);
+  }
+
+  void demoteTarget() { compositor_->demoteEntity(target_->unsafeEntityHandle().entity()); }
+
+  void moveTargetTo(int x) {
+    target_->setAttribute("transform", "translate(" + std::to_string(x) + " 3)");
+  }
+
+  /// Select `#target`, as a click does, and start to drag it.
+  void selectAndStartDrag() {
+    ASSERT_EQ(promoteTarget(InteractionHint::Selection),
+              CompositorController::PromoteResult::PromotedLayer);
+    render();
+    ASSERT_EQ(promoteTarget(InteractionHint::ActiveDrag),
+              CompositorController::PromoteResult::PromotedLayer);
+  }
+
+  /// Move `#target` over several frames that only move finished tiles: nothing is evicted, no tile
+  /// is drawn again, and the main frame is not composed.
+  void expectDragOnlyMovesTiles() {
+    for (int frame = 1; frame <= 5; ++frame) {
+      SCOPED_TRACE(frame);
+      moveTargetTo(frame);
+      render();
+      const CompositorController::RenderFrameStats& stats = compositor_->lastRenderFrameStats();
+      EXPECT_THAT(stats.evictionCount, Eq(0u));
+      EXPECT_THAT(stats.cachedTileCount + stats.immediateTileCount, Eq(0));
+      EXPECT_THAT(stats.offscreenCreateCount + stats.offscreenRecycleCount, Eq(0));
+      EXPECT_THAT(stats.mainComposeCount, Eq(0))
+          << "a span without a tile makes every pointer move compose the document again";
+      EXPECT_THAT(compositor_->snapshotStaticSpanPlansForTesting(),
+                  Each(Field("budgetImmediate", &StaticSpanPlan::budgetImmediate, Eq(false))));
+      EXPECT_TRUE(compositor_->hasCompleteTileSetForPresentation());
+    }
+  }
+
+  /// Render one frame after the interaction and check that it brought memory back under the cap.
+  void expectNextFrameEvictsToTheCap() {
+    render();
+    EXPECT_THAT(compositor_->lastRenderFrameStats().evictionCount, Gt(0u));
+    EXPECT_THAT(compositor_->totalBitmapMemory(), Le(kWorkingSetBytes));
+  }
+
+  SVGDocument document_ = makeDocument(R"svg(
+    <defs>
+      <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#112233" />
+        <stop offset="1" stop-color="#334455" />
+      </linearGradient>
+      <filter id="blur"><feGaussianBlur stdDeviation="1" /></filter>
+    </defs>
+    <rect x="0" y="0" width="64" height="64" fill="url(#bgGrad)" />
+    <rect id="target" x="4" y="4" width="10" height="10" fill="green" />
+    <rect x="2" y="40" width="20" height="20" fill="url(#bgGrad)" />
+    <rect x="28" y="28" width="16" height="16" fill="red" filter="url(#blur)" />
+    <rect x="44" y="4" width="16" height="16" fill="url(#bgGrad)" />
+  )svg",
+                                       kCanvasSize);
+  GpuCompositionCpuHandoffRenderer gpuRenderer_;
+  CompositorConfig config_;
+  std::optional<SVGElement> target_;
+  std::optional<CompositorController> compositor_;
+};
+
+// The cap applies to a document at rest. While an element is promoted, every span keeps its tile,
+// so a drag moves the finished tiles and renders nothing. Here the cap already evicted a span at
+// rest: the promotion draws it once, and it must then stay.
+TEST_F(DirectFirstWorkingSetTest, DragKeepsEveryTileAboveTheCap) {
+  ASSERT_NO_FATAL_FAILURE(startAtRest());
+  const uint64_t evictionsAtRest = compositor_->totalEvictionCount();
+  ASSERT_NO_FATAL_FAILURE(selectAndStartDrag());
+  EXPECT_THAT(compositor_->totalEvictionCount(), Eq(evictionsAtRest))
+      << "selecting must not evict a tile that the drag needs";
+  expectDragOnlyMovesTiles();
+  EXPECT_THAT(compositor_->totalBitmapMemory(), Gt(kWorkingSetBytes));
+}
+
+// A released element stays selected and so stays promoted, which keeps its next drag as smooth. The
+// interaction ends with the demotion, and the next frame applies the cap. It does not wait until
+// the demoted layer itself is released, which takes `kDemotionHysteresisFrames` more frames.
+TEST_F(DirectFirstWorkingSetTest, ReleasedDragEvictsToTheCapOnceDeselected) {
+  ASSERT_NO_FATAL_FAILURE(startAtRest());
+  ASSERT_NO_FATAL_FAILURE(selectAndStartDrag());
+  expectDragOnlyMovesTiles();
+  render();
+  EXPECT_THAT(compositor_->lastRenderFrameStats().evictionCount, Eq(0u))
+      << "the released element is still selected";
+  EXPECT_TRUE(compositor_->hasCompleteTileSetForPresentation());
+  demoteTarget();
+  expectNextFrameEvictsToTheCap();
+}
+
+TEST_F(DirectFirstWorkingSetTest, CancelledDragEvictsToTheCap) {
+  ASSERT_NO_FATAL_FAILURE(startAtRest());
+  ASSERT_NO_FATAL_FAILURE(selectAndStartDrag());
+  expectDragOnlyMovesTiles();
+  target_->removeAttribute("transform");
+  demoteTarget();
+  expectNextFrameEvictsToTheCap();
+}
+
+TEST_F(DirectFirstWorkingSetTest, DeletingTheDraggedElementEvictsToTheCap) {
+  ASSERT_NO_FATAL_FAILURE(startAtRest());
+  ASSERT_NO_FATAL_FAILURE(selectAndStartDrag());
+  expectDragOnlyMovesTiles();
+  target_->remove();
+  demoteTarget();
+  expectNextFrameEvictsToTheCap();
+}
+
+// A demoted layer lives on for some frames, and promoting its element again then reuses it. The
+// spans that the cap evicted in between must come back too.
+TEST_F(DirectFirstWorkingSetTest, PromotingAgainSoonAfterTheDragRestoresEvictedTiles) {
+  ASSERT_NO_FATAL_FAILURE(startAtRest());
+  ASSERT_NO_FATAL_FAILURE(selectAndStartDrag());
+  render();
+  demoteTarget();
+  render();
+  ASSERT_FALSE(compositor_->hasCompleteTileSetForPresentation());
+  ASSERT_NO_FATAL_FAILURE(selectAndStartDrag());
+  expectDragOnlyMovesTiles();
+}
+
+// Only the soft cap waits for the end of the interaction. When the tiles of a promoted element
+// reach the hard limit on retained pixels, spans give up their tiles once and are then drawn
+// directly: the composed frame shows the whole document, without repeated evictions or tile draws.
+TEST_F(DirectFirstWorkingSetTest, HardLimitStillEvictsDuringADrag) {
+  // The five tiles of the drag and the frame target need six canvas-sized surfaces.
+  config_.retainedMemoryBudgetBytes = 5 * kTileBytes + kTileBytes / 2;
+  ASSERT_NO_FATAL_FAILURE(startAtRest());
+  const uint64_t evictionsAtRest = compositor_->totalEvictionCount();
+  ASSERT_NO_FATAL_FAILURE(selectAndStartDrag());
+  EXPECT_THAT(compositor_->totalEvictionCount(), Gt(evictionsAtRest));
+  EXPECT_THAT(compositor_->totalBitmapMemory(), Le(kWorkingSetBytes));
+  for (int frame = 1; frame <= 5; ++frame) {
+    SCOPED_TRACE(frame);
+    moveTargetTo(frame);
+    render();
+    const CompositorController::RenderFrameStats& stats = compositor_->lastRenderFrameStats();
+    EXPECT_THAT(stats.evictionCount, Eq(0u));
+    EXPECT_THAT(stats.offscreenCreateCount + stats.offscreenRecycleCount, Eq(0));
+    EXPECT_THAT(stats.mainComposeCount, Eq(1));
+    EXPECT_TRUE(compositor_->composedFrameStandsInForTiles());
+  }
+}
+
+// At 3840x2160 the tiles fit the default cap at rest, and only the tiles that the drag adds exceed
+// it. No limit is set here, so this is the case of a real document on a high-resolution screen.
+TEST_F(CompositorControllerTest, DirectFirstKeepsEveryTileDuringADragAt4KWithDefaultLimits) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  constexpr Vector2i kCanvasSize(3840, 2160);
+  constexpr size_t kTileBytes =
+      static_cast<size_t>(kCanvasSize.x) * static_cast<size_t>(kCanvasSize.y) * 4u;
+  SVGDocument document = makeDocument(R"svg(
+    <defs>
+      <linearGradient id="bgGrad"><stop stop-color="#112233"/></linearGradient>
+      <filter id="blur"><feGaussianBlur stdDeviation="10"/></filter>
+    </defs>
+    <rect width="3840" height="2160" fill="url(#bgGrad)"/>
+    <rect id="target" x="200" y="200" width="300" height="500" fill="green"/>
+    <rect x="100" y="1200" width="900" height="800" fill="url(#bgGrad)"/>
+    <rect x="1500" y="900" width="600" height="600" fill="red" filter="url(#blur)"/>
+    <rect x="2600" y="200" width="900" height="900" fill="url(#bgGrad)"/>
+  )svg",
+                                      kCanvasSize);
+  GpuCompositionCpuHandoffRenderer gpuRenderer;
+  ON_CALL(gpuRenderer, drawTextureSnapshot(_, _, _, _)).WillByDefault(::testing::Return(true));
+  ON_CALL(gpuRenderer, createOffscreenInstance()).WillByDefault([kCanvasSize] {
+    auto offscreen = std::make_unique<GpuCompositionCpuHandoffRenderer>();
+    ON_CALL(*offscreen, takeTextureSnapshot()).WillByDefault([kCanvasSize] {
+      return std::make_shared<FakeTextureSnapshot>(kCanvasSize);
+    });
+    return offscreen;
+  });
+  CompositorConfig config;
+  config.promotionPolicy = PromotionPolicy::DirectFirst;
+  config.mandatoryHintScope = MandatoryHintScope::FilterOnly;
+  config.autoPromoteAnimations = false;
+  config.preserveCompleteTileSet = true;
+  CompositorController compositor(document, gpuRenderer, config);
+  compositor.setSkipMainComposeDuringSplit(true);
+  compositor.renderFrame(RenderViewport{kCanvasSize});
+  ASSERT_THAT(compositor.totalBitmapMemory(), Eq(3 * kTileBytes));
+
+  auto target = document.querySelector("#target");
+  ASSERT_THAT(target, Optional(_));
+  ASSERT_EQ(
+      compositor.promoteEntity(target->unsafeEntityHandle().entity(), InteractionHint::Selection),
+      CompositorController::PromoteResult::PromotedLayer);
+  compositor.renderFrame(RenderViewport{kCanvasSize});
+  for (int frame = 1; frame <= 5; ++frame) {
+    SCOPED_TRACE(frame);
+    target->setAttribute("transform", "translate(" + std::to_string(10 * frame) + " 5)");
+    compositor.renderFrame(RenderViewport{kCanvasSize});
+    const CompositorController::RenderFrameStats& stats = compositor.lastRenderFrameStats();
+    EXPECT_TRUE(compositor.hasCompleteTileSetForPresentation());
+    EXPECT_THAT(stats.mainComposeCount, Eq(0));
+    EXPECT_THAT(stats.cachedTileCount + stats.immediateTileCount, Eq(0));
+  }
+  EXPECT_THAT(compositor.totalBitmapMemory(), Eq(5 * kTileBytes));
 }
 
 }  // namespace donner::svg::compositor

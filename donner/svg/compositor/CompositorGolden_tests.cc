@@ -4340,6 +4340,44 @@ TEST_F(CompositorGoldenTest, DragFrameComposesAndStandsInWhileASpanIsDrawnDirect
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+// The tiles of a dragged shape reach the hard limit on retained pixels: the background, the shape
+// and the frame target need more than two canvas-sized surfaces. The background then gives up its
+// tile during the drag, and every frame must still show the whole document with the shape in its
+// place.
+TEST_F(CompositorGoldenTest, DragAtTheRetainedMemoryLimitStillShowsTheWholeDocument) {
+  SVGDocument document = parseDocument(kDragStandInSvg);
+  CompositorConfig config = CachedSpanBudgetConfig();
+  config.promotionPolicy = PromotionPolicy::DirectFirst;
+  config.preserveCompleteTileSet = true;
+  config.workingSetMemoryBudgetBytes = kGoldenCanvasBytes / 4u;
+  config.retainedMemoryBudgetBytes = 2u * kGoldenCanvasBytes;
+  CompositorController compositor(document, renderer_, config);
+  compositor.setSkipMainComposeDuringSplit(true);
+  const auto target = document.querySelector("#target");
+  ASSERT_THAT(target, ::testing::Optional(::testing::_));
+  compositor.renderFrame(viewport_);
+  ASSERT_EQ(
+      compositor.promoteEntity(target->unsafeEntityHandle().entity(), InteractionHint::ActiveDrag),
+      CompositorController::PromoteResult::PromotedLayer);
+  for (int frame = 1; frame <= 3; ++frame) {
+    SCOPED_TRACE(frame);
+    const Transform2d move = Transform2d::Translate(Vector2d(20.0 * frame, 5.0 * frame));
+    target->cast<SVGGraphicsElement>().setTransform(move);
+    compositor.renderFrame(viewport_);
+    EXPECT_TRUE(compositor.composedFrameStandsInForTiles());
+
+    SVGDocument moved = parseDocument(kDragStandInSvg);
+    moved.querySelector("#target")->cast<SVGGraphicsElement>().setTransform(move);
+    svg::Renderer movedRenderer;
+    RendererDriver(movedRenderer).draw(moved, RenderViewport{Vector2d(200, 100)}, Transform2d());
+    editor::tests::CompareBitmapToBitmap(renderer_.takeSnapshot(), movedRenderer.takeSnapshot(),
+                                         "drag_at_memory_limit_" + std::to_string(frame),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+  EXPECT_THAT(compositor.totalEvictionCount(), ::testing::Gt(0u))
+      << "the background must be evicted for this case to mean anything";
+}
+
 // While a slot is drawn directly the editor holds the composed frame it presents beside the next
 // frame's target, so admission counts two canvas-sized surfaces. With a retained budget of two
 // canvases and almost nothing retained, a new promotion is then refused for memory.
