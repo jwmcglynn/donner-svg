@@ -1934,9 +1934,6 @@ test("browser overlay control stays disabled after a normal editor frame", async
 });
 
 test("Geode Wasm View overlays render tile metadata and sparse Slug triangle edges", async ({ browserName, page }) => {
-  // EditorShellTest.ViewOverlaysShowTileLabelsAndTriangleEdgesAndRestoreTheDocument checks the same
-  // pixels without a browser. One engine shows that the browser build draws them too.
-  test.skip(browserName !== "firefox", "the browser build of the overlays needs one engine");
   armFailureCanvasEvidence(page, test.info());
   const failures = await openEditor(page, "overlay");
   // Switch to All before opening Basic Shapes so the sample renders match startup All mode
@@ -1954,14 +1951,18 @@ test("Geode Wasm View overlays render tile metadata and sparse Slug triangle edg
     undefined,
     { timeout: scaledMs(5_000) },
   );
-  await installCaptureSentinel(page);
+  const captureSentinelExpected = browserName === "firefox";
+  if (captureSentinelExpected) await installCaptureSentinel(page);
   const {
     canvasBounds,
     documentClip: presentedDocumentClip,
     captureClip: documentClip,
     baselinePng: baseline,
     blueRect,
-  } = await openBasicShapes(page, true);
+  } = await openBasicShapes(
+    page,
+    captureSentinelExpected,
+  );
   const rejectedControlInputs = await page.evaluate(() => {
     const control = window.Module?._donner_set_overlay_state;
     const modeControl = window.Module?._donner_set_composited_rendering_mode;
@@ -1975,7 +1976,13 @@ test("Geode Wasm View overlays render tile metadata and sparse Slug triangle edg
   expect(rejectedControlInputs).toEqual([0, 0, 0, 0]);
   await attachEvidenceFile("overlay-baseline", baseline, "image/png");
   const captureOverlay = (timeoutMs?: number) =>
-    page.screenshot(timeoutMs === undefined ? undefined : { timeout: timeoutMs });
+    page.context().browser()?.browserType().name() === "firefox"
+      ? page.screenshot(timeoutMs === undefined ? undefined : { timeout: timeoutMs })
+      : page.screenshot(
+        timeoutMs === undefined
+          ? { clip: documentClip }
+          : { clip: documentClip, timeout: timeoutMs },
+      );
   // Since the single-canvas architecture the document has no element of its own to measure, so the
   // document-space mapping is recovered from the document's own pixels: the
   // Basic Shapes blue rounded rectangle spans (32,32)-(212,152) in document
@@ -2041,7 +2048,9 @@ test("Geode Wasm View overlays render tile metadata and sparse Slug triangle edg
         {
           message: "Compositor Tile Overlay must match its document pixels",
           timeout: scaledMs(5_000),
-          intervals: [250, 400, 600],
+          intervals: page.context().browser()?.browserType().name() === "firefox"
+            ? [250, 400, 600]
+            : [50, 100, 250],
         },
       )
       .toBe(true);
@@ -2129,7 +2138,9 @@ test("Geode Wasm View overlays render tile metadata and sparse Slug triangle edg
         timeout: scaledMs(5_000),
         // Gecko can return a blank transferred-canvas capture immediately after the texture
         // drop. Leave a frame window between readbacks while retaining exact pixel identity.
-        intervals: [250, 400, 600],
+        intervals: page.context().browser()?.browserType().name() === "firefox"
+          ? [250, 400, 600]
+          : [50, 100, 250],
       },
     )
     .toBe(true);
