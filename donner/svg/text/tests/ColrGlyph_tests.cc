@@ -890,6 +890,89 @@ TEST(ColrGlyphTest, OnlyBoxesThatCutAskForPermission) {
   EXPECT_THAT(PlaceColrLayerOutline(outline, layer, 1.0, refuse).empty(), testing::IsTrue());
 }
 
+/// A color font made of the test font, one palette color and a `COLR` table.
+struct ColrFont {
+  explicit ColrFont(const std::vector<std::uint8_t>& colr) {
+    const std::vector<std::uint8_t> withPalette = tests::WithSfntTable(
+        BaseFontBytes(), "CPAL", BuildCpalTable({css::RGBA(0x10, 0xA0, 0x20, 0xFF)}));
+    font = manager.loadFontData(tests::WithSfntTable(withPalette, "COLR", colr),
+                                FontDataTrust::Untrusted);
+    EXPECT_THAT(static_cast<bool>(font), testing::IsTrue());
+  }
+
+  Registry registry;
+  FontManager manager{registry};
+  FontHandle font;
+};
+
+/// Build a version 1 table. Glyph 1 has one layer, which takes two paints. Glyph 3 has one paint,
+/// which draws glyph 3 again, so it is refused at the second paint.
+/// @param clipList Content of the `ClipList` table, or empty if there is none.
+std::vector<std::uint8_t> BuildGoodAndRefusedGlyph(const std::vector<std::uint8_t>& clipList) {
+  std::vector<std::uint8_t> colr = BuildColrV1Header(34u, 0u);
+  colr[25u] = clipList.empty() ? 0u : 64u;
+  tests::AppendBe32(colr, 2u);
+  tests::AppendBe16(colr, 1u);
+  tests::AppendBe32(colr, 16u);
+  tests::AppendBe16(colr, 3u);
+  tests::AppendBe32(colr, 27u);
+  colr.push_back(10u);  // PaintGlyph of glyph 2.
+  AppendBe24(colr, 6u);
+  tests::AppendBe16(colr, 2u);
+  colr.push_back(2u);  // PaintSolid.
+  tests::AppendBe16(colr, 0u);
+  tests::AppendBe16(colr, 0x4000u);
+  colr.push_back(11u);  // PaintColrGlyph of glyph 3.
+  tests::AppendBe16(colr, 3u);
+  EXPECT_THAT(colr, SizeIs(64u));
+  colr.insert(colr.end(), clipList.begin(), clipList.end());
+  return colr;
+}
+
+TEST(ColrGlyphTest, CountsThePaintsThatItReads) {
+  const ColrFont font(BuildGoodAndRefusedGlyph({}));
+  std::size_t paintsRead = 0;
+  EXPECT_THAT(QueryColrGlyphLayers(font.manager, font.font, 1, &paintsRead), Optional(SizeIs(1)));
+  EXPECT_THAT(paintsRead, Eq(2u));
+  EXPECT_THAT(QueryColrGlyphLayers(font.manager, font.font, 3, &paintsRead), Eq(std::nullopt));
+  EXPECT_THAT(paintsRead, Eq(4u)) << "A refused glyph must count, and the sum must go on";
+  EXPECT_THAT(QueryColrGlyphLayers(font.manager, font.font, 2, &paintsRead), Eq(std::nullopt));
+  EXPECT_THAT(paintsRead, Eq(4u)) << "Glyph 2 has no paints";
+
+  const ColrFont version0(BuildColrV0Table(1u, {{2u, 0u}, {3u, 0u}, {2u, 0u}}));
+  paintsRead = 0;
+  EXPECT_THAT(QueryColrGlyphLayers(version0.manager, version0.font, 1, &paintsRead),
+              Optional(SizeIs(3)));
+  EXPECT_THAT(paintsRead, Eq(3u));
+}
+
+TEST(ColrGlyphTest, FindsABoxWithoutThePaints) {
+  const ColrFont plain(BuildGoodAndRefusedGlyph({}));
+  const std::optional<Box2d> fontBounds = QueryFontBounds(plain.manager, plain.font);
+  ASSERT_THAT(fontBounds, testing::Ne(std::nullopt));
+  EXPECT_THAT(QueryColrGlyphBox(plain.manager, plain.font, 1), Eq(fontBounds));
+  EXPECT_THAT(QueryColrGlyphBox(plain.manager, plain.font, 2), Eq(std::nullopt))
+      << "Glyph 2 has no color record";
+  EXPECT_THAT(QueryColrGlyphBox(plain.manager, plain.font, 3), Eq(fontBounds))
+      << "Nothing tells yet that the paints are refused";
+
+  const ColrFont clipped(
+      BuildGoodAndRefusedGlyph(BuildClipList(1u, 1u, {-30000, -30000, 30000, 30000})));
+  EXPECT_THAT(QueryColrGlyphBox(clipped.manager, clipped.font, 1),
+              Optional(Box2d({-30000, -30000}, {30000, 30000})));
+  EXPECT_THAT(QueryColrGlyphBox(clipped.manager, clipped.font, 3), Eq(fontBounds));
+  const ColrFont smallBox(BuildGoodAndRefusedGlyph(BuildClipList(1u, 1u, {0, 0, 1, 1})));
+  EXPECT_THAT(QueryColrGlyphBox(smallBox.manager, smallBox.font, 1), Eq(fontBounds))
+      << "The outline that is drawn if the paints are refused is not clipped";
+  const ColrFont unreadable(
+      BuildGoodAndRefusedGlyph(BuildClipList(1u, 1u, {0, 0, 1, 1}, /*boxFormat=*/2u)));
+  EXPECT_THAT(QueryColrGlyphBox(unreadable.manager, unreadable.font, 1), Eq(fontBounds));
+
+  const ColrFont version0(BuildColrV0Table(1u, {{2u, 0u}}));
+  EXPECT_THAT(QueryColrGlyphBox(version0.manager, version0.font, 1), Eq(fontBounds));
+  EXPECT_THAT(QueryColrGlyphBox(version0.manager, version0.font, 2), Eq(std::nullopt));
+}
+
 TEST(ColrGlyphTest, BoundsOfLayersUseTheOutermostClipBoxOrTheFont) {
   const std::optional<Box2d> font = Box2d({-1, -2}, {3, 4});
   ColrGlyphLayer plain;

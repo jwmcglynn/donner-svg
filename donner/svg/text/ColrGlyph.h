@@ -49,8 +49,14 @@ struct ColrGlyphLayer {
 ///
 /// Returns `std::nullopt` when the font has no usable `COLR`/`CPAL` tables, the glyph has no color
 /// entry, or the color record exceeds safety bounds or uses an unsupported COLR v1 paint format.
+///
+/// @param manager Owner of the font.
+/// @param font Font to look in.
+/// @param glyphIndex Glyph to look for.
+/// @param[in,out] paintsRead If not null, the number of paints and layer records that were read is
+/// added to it, also if the result is `std::nullopt`.
 [[nodiscard]] std::optional<std::vector<ColrGlyphLayer>> QueryColrGlyphLayers(
-    const FontManager& manager, FontHandle font, int glyphIndex);
+    const FontManager& manager, FontHandle font, int glyphIndex, std::size_t* paintsRead = nullptr);
 
 /**
  * Place the outline of a layer in its color glyph and apply the clip boxes.
@@ -85,5 +91,21 @@ struct ColrGlyphLayer {
  */
 [[nodiscard]] std::optional<Box2d> ColrLayersBounds(std::span<const ColrGlyphLayer> layers,
                                                     const std::optional<Box2d>& fontBounds);
+
+/**
+ * Returns a box for a glyph with a color record, without a look at its paints. The box contains the
+ * clip box of the glyph and \ref QueryFontBounds.
+ *
+ * The glyph may still have no color layers, because its paints are refused. Without a clip box, a
+ * layer that its paints move can go past the box.
+ *
+ * @param manager Owner of the font.
+ * @param font Font to look in.
+ * @param glyphIndex Glyph to look for.
+ * @return The box in design units, with y pointing up, or `std::nullopt` if the glyph has no color
+ * record or the font gives no box.
+ */
+[[nodiscard]] std::optional<Box2d> QueryColrGlyphBox(const FontManager& manager, FontHandle font,
+                                                     int glyphIndex);
 
 }  // namespace donner::svg

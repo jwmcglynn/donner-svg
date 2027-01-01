@@ -400,32 +400,71 @@ TEST(BitmapGlyphPaintOrderTest, ClippedLayerIsChargedToTheTextBudget) {
 /// Clip box in font units: left, bottom, right and top side.
 using TestClipBox = std::array<std::int16_t, 4>;
 
+/// Further properties of the font of \ref RenderLayeredColorGlyphs.
+struct LayeredFontOptions {
+  /// Number of further layers with an outline that is empty, so there is hardly any work to measure
+  /// them. Each has 16 paints, because there are 14 transforms around it.
+  std::uint8_t emptyLayers = 0;
+  bool refuseA = false;   ///< Whether "A" is refused after all its layers were read.
+  bool refusedB = false;  ///< Whether "B" has a color record that is refused, and the clip box.
+};
+
 /// Draw \p text, where "A" is a version 1 color glyph with \p layers equal layers, and a clip box
 /// if there is a \p box. All glyphs are at (16, 80), except the last one, which is 40 user units
 /// further right.
 SceneRender RenderLayeredColorGlyphs(const std::string& text, std::uint8_t layers,
                                      const std::optional<TestClipBox>& box,
-                                     std::optional<std::size_t> maximumDecodeWork = std::nullopt) {
+                                     std::optional<std::size_t> maximumDecodeWork = std::nullopt,
+                                     const LayeredFontOptions& options = {}) {
   const std::vector<std::uint8_t> cpal = {0, 0, 0,  1, 0, 1, 0, 1,    0,
                                           0, 0, 14, 0, 0, 0, 0, 0xff, 0xff};
-  // Behind the layer list: PaintColrLayers, PaintGlyph and PaintSolid.
-  const std::size_t paints = 48u + layers * 4u;
+  const std::uint8_t records = options.refusedB ? 2 : 1;
+  const auto entries =
+      static_cast<std::uint8_t>(layers + options.emptyLayers + (options.refuseA ? 1 : 0));
+  const std::size_t layerList = 38u + records * 6u;
+  // Behind the layer list: PaintColrLayers, PaintGlyph and PaintSolid. Then each PaintTranslate,
+  // PaintGlyph and PaintSolid of the empty layers, and PaintColrGlyph for "B".
+  const std::size_t paints = layerList + 4u + entries * 4u;
+  constexpr std::size_t kTransforms = 14;
+  const std::size_t emptyLayer = paints + 17u;
+  const std::size_t paintOfB = emptyLayer + (options.emptyLayers > 0 ? kTransforms * 8u + 11u : 0u);
+  const std::size_t clipList = paintOfB + (options.refusedB ? 3u : 0u);
   std::vector<std::uint8_t> colr = {0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
-  tests::AppendBe32(colr, 34);                                                  // Base glyph list.
-  tests::AppendBe32(colr, 44);                                                  // Layer list.
-  tests::AppendBe32(colr, box ? static_cast<std::uint32_t>(paints + 17) : 0u);  // Clip list.
+  tests::AppendBe32(colr, 34);  // Base glyph list.
+  tests::AppendBe32(colr, static_cast<std::uint32_t>(layerList));
+  tests::AppendBe32(colr, box ? static_cast<std::uint32_t>(clipList) : 0u);
   tests::AppendBe32(colr, 0);
   tests::AppendBe32(colr, 0);
-  colr.insert(colr.end(), {0, 0, 0, 1, 0, 2});  // Glyph 2 is painted by all layers.
+  colr.insert(colr.end(), {0, 0, 0, records, 0, 2});  // Glyph 2 is painted by all layers.
   tests::AppendBe32(colr, static_cast<std::uint32_t>(paints - 34));
-  tests::AppendBe32(colr, layers);
-  for (std::size_t i = 0; i < layers; ++i) {
-    tests::AppendBe32(colr, static_cast<std::uint32_t>(paints - 44 + 6));
+  if (options.refusedB) {
+    colr.insert(colr.end(), {0, 3});
+    tests::AppendBe32(colr, static_cast<std::uint32_t>(paintOfB - 34));
   }
-  colr.insert(colr.end(), {1, layers, 0, 0, 0, 0});
+  tests::AppendBe32(colr, entries);
+  for (std::size_t i = 0; i < layers; ++i) {
+    tests::AppendBe32(colr, static_cast<std::uint32_t>(paints - layerList + 6));
+  }
+  for (std::size_t i = 0; i < options.emptyLayers; ++i) {
+    tests::AppendBe32(colr, static_cast<std::uint32_t>(emptyLayer - layerList));
+  }
+  if (options.refuseA) {
+    tests::AppendBe32(colr, 0x7fffffff);  // Far behind the end of the table.
+  }
+  colr.insert(colr.end(), {1, entries, 0, 0, 0, 0});
   colr.insert(colr.end(), {10, 0, 0, 6, 0, 2, 2, 0, 0, 0x40, 0});
+  if (options.emptyLayers > 0) {
+    for (std::size_t i = 0; i < kTransforms; ++i) {
+      colr.insert(colr.end(), {14, 0, 0, 8, 0, 0, 0, 0});
+    }
+    colr.insert(colr.end(), {10, 0, 0, 6, 0, 1, 2, 0, 0, 0x40, 0});  // Glyph 1 is empty.
+  }
+  if (options.refusedB) {
+    colr.insert(colr.end(), {11, 0, 3});  // Glyph 3 draws itself.
+  }
   if (box) {
-    colr.insert(colr.end(), {1, 0, 0, 0, 1, 0, 2, 0, 2, 0, 0, 12, 1});
+    colr.insert(colr.end(), {1, 0, 0, 0, 1, 0, 2, 0,
+                             options.refusedB ? std::uint8_t{3} : std::uint8_t{2}, 0, 0, 12, 1});
     for (const std::int16_t side : *box) {
       tests::AppendBe16(colr, static_cast<std::uint16_t>(side));
     }
@@ -492,6 +531,64 @@ TEST(BitmapGlyphPaintOrderTest, PlainGlyphKeepsItsBoundsPastTheWorkLimitOfColorG
   ASSERT_THAT(many.characterInk, testing::SizeIs(81));
   EXPECT_THAT(few.characterInk.back(), testing::Ne(std::nullopt));
   EXPECT_THAT(many.characterInk.back(), testing::Eq(few.characterInk.back()));
+}
+
+TEST(BitmapGlyphPaintOrderTest, FontBoundsHoldColorGlyphsPastTheLimitOnPaints) {
+  // Each glyph has 675 paints, but only 43 layers, and 42 of them are empty. So 80 glyphs are
+  // within the limits on layers and their work, but not all paints are read.
+  const auto render = [](const std::string& text) {
+    return RenderLayeredColorGlyphs(text, 1, std::nullopt, std::nullopt, {.emptyLayers = 42});
+  };
+  const SceneRender few = render("AA");
+  const SceneRender many = render(std::string(80, 'A'));
+  ASSERT_THAT(few.characterInk, testing::SizeIs(2));
+  ASSERT_THAT(many.characterInk, testing::SizeIs(80));
+  EXPECT_THAT(many.characterInk.front(), testing::Eq(few.characterInk.front()));
+  // The box of the font, as above.
+  const Box2d fontBox({56, 30}, {115.3125, 92.5});
+  EXPECT_THAT(few.characterInk.back(), testing::Not(testing::Optional(fontBox)));
+  EXPECT_THAT(many.characterInk.back(), testing::Optional(fontBox));
+
+  const SceneRender fewAndPlain = render("AB");
+  const SceneRender manyAndPlain = render(std::string(80, 'A') + "B");
+  ASSERT_THAT(fewAndPlain.characterInk, testing::SizeIs(2));
+  ASSERT_THAT(manyAndPlain.characterInk, testing::SizeIs(81));
+  EXPECT_THAT(fewAndPlain.characterInk.back(), testing::Ne(std::nullopt));
+  EXPECT_THAT(manyAndPlain.characterInk.back(), testing::Eq(fewAndPlain.characterInk.back()));
+}
+
+TEST(BitmapGlyphPaintOrderTest, RefusedPaintsAreReadOnceForTheBounds) {
+  // "A" is refused at the end of its 675 paints. If each of the glyphs read them again, the text
+  // would be past the limit, and the last one would have the box of the font.
+  const LayeredFontOptions options = {.emptyLayers = 42, .refuseA = true};
+  const SceneRender few = RenderLayeredColorGlyphs("AA", 1, std::nullopt, std::nullopt, options);
+  const SceneRender many =
+      RenderLayeredColorGlyphs(std::string(80, 'A'), 1, std::nullopt, std::nullopt, options);
+  const SceneRender plain = RenderLayeredColorGlyphs("BA", 1, std::nullopt);
+  ASSERT_THAT(few.characterInk, testing::SizeIs(2));
+  ASSERT_THAT(many.characterInk, testing::SizeIs(80));
+  ASSERT_THAT(plain.characterInk, testing::SizeIs(2));
+  EXPECT_THAT(few.characterInk.back(), testing::Ne(std::nullopt));
+  EXPECT_THAT(few.characterInk.back(), testing::Eq(plain.characterInk.back()));
+  EXPECT_THAT(many.characterInk.back(), testing::Eq(few.characterInk.back()));
+}
+
+TEST(BitmapGlyphPaintOrderTest, BoundsHoldTheOutlineOfARefusedGlyphPastTheLimitOnPaints) {
+  // "B" is refused, so its outline is drawn, and the small clip box does not cut it.
+  constexpr TestClipBox kSmallBox = {0, 0, 16, 16};
+  const LayeredFontOptions options = {.emptyLayers = 42, .refusedB = true};
+  const SceneRender few = RenderLayeredColorGlyphs("AB", 1, kSmallBox, std::nullopt, options);
+  const SceneRender many =
+      RenderLayeredColorGlyphs(std::string(80, 'A') + "B", 1, kSmallBox, std::nullopt, options);
+  ASSERT_THAT(few.characterInk, testing::SizeIs(2));
+  ASSERT_THAT(many.characterInk, testing::SizeIs(81));
+  ASSERT_THAT(few.characterInk.back(), testing::Ne(std::nullopt));
+  ASSERT_THAT(many.characterInk.back(), testing::Ne(std::nullopt));
+  const Box2d outline = *few.characterInk.back();
+  EXPECT_THAT(outline.size(), testing::AllOf(testing::Field(&Vector2d::x, testing::Gt(1)),
+                                             testing::Field(&Vector2d::y, testing::Gt(1))));
+  EXPECT_THAT(Box2d::Union(*many.characterInk.back(), outline),
+              testing::Eq(*many.characterInk.back()));
 }
 
 TEST(BitmapGlyphPaintOrderTest, TooMuchClippingRefusesTheText) {

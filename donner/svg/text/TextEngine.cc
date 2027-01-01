@@ -5982,10 +5982,10 @@ Box2d OpenTypeSvgGlyphExtent(const OpenTypeSvgGlyphResolution& svg, const Box2d&
 }
 #endif
 
-/// What is known about a glyph without decoding its color layers.
+/// What is known about a glyph without decoding its color layers. By default, it is a plain glyph.
 struct ColrGlyphBounds {
-  bool isColorGlyph = false;         ///< Whether the glyph has color layers.
-  std::optional<Box2d> layerBounds;  ///< Result of \ref ColrLayersBounds.
+  bool replacesOutline = false;      ///< Whether the glyph certainly has color layers.
+  std::optional<Box2d> layerBounds;  ///< Box around the color layers that it has or can have.
 };
 
 struct TextGeometryWork {
@@ -6002,9 +6002,12 @@ struct TextGeometryWork {
   /// COLR layer outlines left to decode for every span of one text root.
   std::size_t colrLayerDecodesLeft = 4096;
   std::size_t colrWorkLeft = 1u << 20;
+  /// COLR paints left to read for every span of one text root.
+  std::size_t colrPaintsLeft = 1u << 15;
   bool colrBudgetExhausted = false;
 #ifdef DONNER_TEXT_ENABLED
-  /// Color glyphs that were looked up after the budget had ended, by font and glyph index.
+  /// Glyphs whose paints were refused, and all glyphs that were looked up after the budget had
+  /// ended, by font and glyph index.
   std::map<std::pair<Entity, int>, ColrGlyphBounds> colrGlyphBounds;
 #endif
 };
@@ -14660,25 +14663,49 @@ void AddColrLayerExtent(TextEngine& engine, const FontManager& fonts, FontHandle
   addBox(charGeom.extent, charGeom.hasExtent, extent);
 }
 
-/// Add a box around a color glyph to the extent instead of its layers, and report whether it is a
-/// color glyph. See \ref ColrLayersBounds.
+/// Read the color layers of a glyph, and charge the paints to the text.
+std::optional<std::vector<ColrGlyphLayer>> ReadColrLayers(const FontManager& fonts, FontHandle font,
+                                                          int glyphIndex, TextGeometryWork& work) {
+  std::size_t paintsRead = 0;
+  auto layers = QueryColrGlyphLayers(fonts, font, glyphIndex, &paintsRead);
+  work.colrPaintsLeft -= std::min(paintsRead, work.colrPaintsLeft);
+  if (!layers && paintsRead > 0) {
+    // INVARIANT: Refused paints use up no other budget, so they are read only once.
+    work.colrGlyphBounds.try_emplace(std::pair(font.entity(), glyphIndex));
+  }
+  return layers;
+}
+
+ColrGlyphBounds FindColrGlyphBounds(const FontManager& fonts, FontHandle font, int glyphIndex,
+                                    TextGeometryWork& work) {
+  if (work.colrPaintsLeft == 0) {
+    // INVARIANT: The unread paints may be refused, which brings back the plain outline. So the
+    // extent must hold both.
+    return {.replacesOutline = false, .layerBounds = QueryColrGlyphBox(fonts, font, glyphIndex)};
+  }
+  const auto colrLayers = ReadColrLayers(fonts, font, glyphIndex, work);
+  return colrLayers ? ColrGlyphBounds{.replacesOutline = true,
+                                      .layerBounds = ColrLayersBounds(*colrLayers,
+                                                                      QueryFontBounds(fonts, font))}
+                    : ColrGlyphBounds();
+}
+
+/// Add a box around a color glyph to the extent instead of its layers, and report whether it
+/// replaces the outline. See \ref ColrLayersBounds.
 bool AddColrBoxExtent(TextEngine& engine, const FontManager& fonts, FontHandle font,
                       const TextRun& run, const TextGlyph& glyph, float glyphScale,
                       TextGeometryWork& work,
                       components::ComputedTextGeometryComponent::CharacterGeometry& charGeom,
                       components::ComputedTextGeometryComponent& cache, bool& hasInkBounds) {
-  // INVARIANT: No budget limits these queries, so a text makes only one for each glyph of a font.
-  const auto [entry, isNew] =
-      work.colrGlyphBounds.try_emplace(std::pair(font.entity(), glyph.glyphIndex));
-  ColrGlyphBounds& bounds = entry->second;
-  if (isNew) {
-    if (const auto colrLayers = QueryColrGlyphLayers(fonts, font, glyph.glyphIndex)) {
-      bounds = {.isColorGlyph = true,
-                .layerBounds = ColrLayersBounds(*colrLayers, QueryFontBounds(fonts, font))};
-    }
+  const auto key = std::pair(font.entity(), glyph.glyphIndex);
+  auto known = work.colrGlyphBounds.find(key);
+  if (known == work.colrGlyphBounds.end()) {
+    const ColrGlyphBounds found = FindColrGlyphBounds(fonts, font, glyph.glyphIndex, work);
+    known = work.colrGlyphBounds.insert_or_assign(key, found).first;
   }
+  const ColrGlyphBounds& bounds = known->second;
   if (!bounds.layerBounds) {
-    return bounds.isColorGlyph;
+    return bounds.replacesOutline;
   }
   const Box2d extent =
       PlaceCachedGlyphOutline(
@@ -14688,7 +14715,7 @@ bool AddColrBoxExtent(TextEngine& engine, const FontManager& fonts, FontHandle f
           .bounds();
   addBox(cache.inkBounds, hasInkBounds, extent);
   addBox(charGeom.extent, charGeom.hasExtent, extent);
-  return true;
+  return bounds.replacesOutline;
 }
 
 /// Add the extent of the color layers of a glyph, and report whether it has any. They replace its
@@ -14702,8 +14729,12 @@ bool CacheColrGlyphGeometry(TextEngine& engine, const FontManager& fonts, FontHa
     return false;
   }
   const float glyphScale = scale * glyph.fontSizeScale;
+  work.colrBudgetExhausted = work.colrBudgetExhausted || work.colrPaintsLeft == 0;
   if (!work.colrBudgetExhausted) {
-    const auto colrLayers = QueryColrGlyphLayers(fonts, font, glyph.glyphIndex);
+    if (work.colrGlyphBounds.contains(std::pair(font.entity(), glyph.glyphIndex))) {
+      return false;
+    }
+    const auto colrLayers = ReadColrLayers(fonts, font, glyph.glyphIndex, work);
     if (!colrLayers) {
       return false;
     }
