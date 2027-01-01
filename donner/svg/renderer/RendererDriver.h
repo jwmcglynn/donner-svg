@@ -1181,6 +1181,9 @@ private:
                                          const components::RenderingInstanceComponent& instance,
                                          const components::ComputedStyleComponent& style,
                                          const std::vector<DeferredPop>& markers) const;
+  /// Moves \p view past the pattern content of a shape that \ref shouldCullEarlyLeaf leaves out.
+  void skipCulledLeaf(RenderingInstanceView& view, Registry& registry,
+                      const components::RenderingInstanceComponent& instance, Entity entity);
   void traverseRangeEntity(RenderingInstanceView& view, Registry& registry,
                            std::vector<DeferredPop>& localDeferred);
   /// Opens the isolated layer, the mask and the clip of \p instance, which its filter stages
