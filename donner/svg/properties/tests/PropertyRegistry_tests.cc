@@ -326,11 +326,18 @@ TEST(PropertyRegistry, LonghandsOfAShorthandSetItsValues) {
       EXPECT_THAT(values[longhand], testing::Not(testing::IsEmpty())) << longhand;
       EXPECT_THAT(all, testing::IsSupersetOf(values[longhand])) << shorthand << ", " << longhand;
     }
+    // Properties whose values this one sets too, and those that the table connects with this one.
+    std::set<std::string_view> parts;
+    std::set<std::string_view> related;
     for (const auto& [other, some] : values) {
-      const bool isPart = other != shorthand && !some.empty() && std::ranges::includes(all, some);
-      EXPECT_TRUE(!isPart || isLonghand(other, shorthand) || isLonghand(shorthand, other))
-          << other << " sets only values that " << shorthand << " sets";
+      if (other != shorthand && !some.empty() && std::ranges::includes(all, some)) {
+        parts.insert(other);
+      }
+      if (isLonghand(other, shorthand) || isLonghand(shorthand, other)) {
+        related.insert(other);
+      }
     }
+    EXPECT_THAT(related, testing::IsSupersetOf(parts)) << shorthand;
   }
 }
 
