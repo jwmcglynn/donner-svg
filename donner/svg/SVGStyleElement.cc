@@ -198,6 +198,56 @@ RcString SVGStyleElement::contents() const {
              : RcString();
 }
 
+SVGStyleElement::Rules SVGStyleElement::rules() const {
+  [[maybe_unused]] DocumentReadAccess access = handle_.readAccess();
+  const auto* stylesheet = handle_.try_get<components::StylesheetComponent>();
+  if (stylesheet == nullptr || !stylesheet->isCssType()) {
+    return {};
+  }
+  return {stylesheet->ownRules().value_or(stylesheet->text), stylesheet->contentId()};
+}
+
+std::optional<std::uint64_t> SVGStyleElement::setRules(std::string_view rules) {
+  DocumentWriteAccess rulesAccess = handle_.writeAccess();
+  if (!isCssType()) {
+    return std::nullopt;
+  }
+  auto& stylesheet = components::GetOrCreateStylesheet(unsafeEntityHandle());
+  auto* budget = handle_.registry()->ctx().find<components::ParsedPayloadResourceBudget>();
+  // INVARIANT: The text of the element and the rules both stay in memory, so both count.
+  const std::size_t bytes = stylesheet.text.size() + rules.size();
+  const std::optional<std::size_t> textBytes =
+      components::ParsedPayloadResourceBudget::estimateProjectedContentBytes(bytes, 2);
+  if (budget != nullptr &&
+      !PreflightStylesheetBudget(*budget, handle_.entity(), bytes, textBytes)) {
+    return std::nullopt;
+  }
+
+  components::StylesheetComponent changed = stylesheet.withoutContents();
+  changed.text = stylesheet.text;
+  changed.disabled = stylesheet.disabled;
+  changed.replaceRules(rules);
+  // INVARIANT: The parser drops the last rules of a sheet that is over a limit. A change must not
+  // have that effect on rules that applied before.
+  if (changed.stylesheet.securityStats().rejected &&
+      !stylesheet.stylesheet.securityStats().rejected) {
+    return std::nullopt;
+  }
+  const std::optional<std::size_t> retainedBytes =
+      EstimateStylesheetRetainedBytes(textBytes, changed);
+  if (!CanReserveStylesheetBytes(budget, handle_.entity(), retainedBytes)) {
+    return std::nullopt;
+  }
+  if (budget != nullptr) {
+    (void)budget->reserve(handle_.entity(), *retainedBytes,
+                          components::ParsedPayloadResourceBudget::Category::Stylesheet);
+  }
+  DocumentMutationBatch mutation = handle_.mutationBatch();
+  stylesheet = std::move(changed);
+  components::RenderingContext(*handle_.registry()).invalidateRenderTree();
+  return stylesheet.contentId();
+}
+
 bool SVGStyleElement::visitSelectorIds(const std::function<bool(const SelectorId&)>& visit) const {
   [[maybe_unused]] DocumentReadAccess access = handle_.readAccess();
   const auto* stylesheetComponent = handle_.try_get<components::StylesheetComponent>();

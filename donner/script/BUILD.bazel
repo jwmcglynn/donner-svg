@@ -107,6 +107,18 @@ donner_cc_library(
     deps = ["//donner/css"],
 )
 
+# The rules of a style sheet, as text that scripts can change.
+donner_cc_library(
+    name = "style_sheet_rules",
+    srcs = ["StyleSheetRules.cc"],
+    hdrs = ["StyleSheetRules.h"],
+    implementation_deps = ["//donner/base"],
+    deps = [
+        ":inline_style",
+        "//donner/css",
+    ],
+)
+
 # Gives scripts access to an SVG document.
 donner_cc_library(
     name = "dom_bindings",
@@ -134,6 +146,8 @@ donner_cc_library(
         "DomObjects.h",
         "DomStyle.cc",
         "DomStyle.h",
+        "DomStyleSheets.cc",
+        "DomStyleSheets.h",
         "DomTokenList.cc",
         "DomTokenList.h",
         "DomUrl.cc",
@@ -141,6 +155,8 @@ donner_cc_library(
         "DomUrlParts.h",
         "ScriptEvents.cc",
         "ScriptEvents.h",
+        "ScriptStyleSheets.cc",
+        "ScriptStyleSheets.h",
         "ScriptTimers.cc",
         "ScriptTimers.h",
         "ScriptUrls.cc",
@@ -150,6 +166,7 @@ donner_cc_library(
     implementation_deps = [
         ":inline_style",
         ":quickjs_symbols",
+        ":style_sheet_rules",
         "//donner/base/parser:url",
         "//donner/base/xml",
         "//donner/svg/parser:parser_core",
@@ -242,16 +259,19 @@ donner_cc_test(
         "tests/DomBindings_tests.cc",
         "tests/DomGeometry_tests.cc",
         "tests/DomLinks_tests.cc",
+        "tests/DomStyleSheets_tests.cc",
         "tests/InlineStyle_tests.cc",
         "tests/ScriptEvents_tests.cc",
         "tests/ScriptTimers_tests.cc",
         "tests/ScriptUrls_tests.cc",
+        "tests/StyleSheetRules_tests.cc",
     ],
     shard_count = 4,
     deps = [
         ":dom_bindings",
         ":dom_bindings_test_utils",
         ":inline_style",
+        ":style_sheet_rules",
         "//donner/svg",
         "@com_google_gtest//:gtest_main",
     ],

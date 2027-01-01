@@ -199,6 +199,26 @@ public:
    */
   RcString contents() const;
 
+  /// The rules of a stylesheet at one moment.
+  struct Rules {
+    RcString text;              ///< CSS text.
+    std::uint64_t version = 0;  ///< Changes whenever the rules are set or parsed again.
+  };
+
+  /// Get the rules that apply: those of \ref setRules, or else \ref contents.
+  Rules rules() const;
+
+  /**
+   * Replace the rules, but not the text of the element, which \ref contents still returns. The
+   * change is not saved with the document. As with `CSSStyleSheet.insertRule` of CSSOM, it lasts
+   * until the text of the element changes. The stylesheet stays disabled if it is.
+   *
+   * @param rules CSS text of all rules.
+   * @return The new \ref Rules::version, or `std::nullopt` if nothing changed, because the
+   *   stylesheet is not of type `text/css` or the rules need too much memory.
+   */
+  std::optional<std::uint64_t> setRules(std::string_view rules);
+
   /// Return true if the stylesheet is of type `text/css`.
   bool isCssType() const;
 

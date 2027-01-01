@@ -606,7 +606,8 @@ template <>
 const SmallVector<Lengthd, 1>* TextPositionValues(Registry& registry, Entity owner,
                                                   size_t attributeIndex) {
   const auto* positioning = registry.try_get<components::TextPositioningComponent>(owner);
-  if (!positioning || registry.any_of<components::TextPathComponent>(owner)) {
+  if (!positioning || registry.any_of<components::TextPathComponent>(owner) ||
+      components::HasDisplayContents(registry, owner)) {
     return nullptr;
   }
   switch (attributeIndex) {
@@ -621,7 +622,8 @@ const SmallVector<Lengthd, 1>* TextPositionValues(Registry& registry, Entity own
 template <>
 const SmallVector<double, 1>* TextPositionValues(Registry& registry, Entity owner, size_t) {
   const auto* positioning = registry.try_get<components::TextPositioningComponent>(owner);
-  return positioning && !registry.any_of<components::TextPathComponent>(owner)
+  return positioning && !registry.any_of<components::TextPathComponent>(owner) &&
+                 !components::HasDisplayContents(registry, owner)
              ? &positioning->rotateDegrees
              : nullptr;
 }
@@ -2133,7 +2135,8 @@ void ResolveRootBoxStyle(Registry& registry, components::ComputedTextComponent& 
 
 void ResolveSpanTextLength(Registry& registry, components::ComputedTextComponent::TextSpan& span) {
   const auto* component = registry.try_get<components::TextComponent>(span.sourceEntity);
-  if (!component || !component->textLength.has_value()) {
+  if (!component || !component->textLength.has_value() ||
+      components::HasDisplayContents(registry, span.sourceEntity)) {
     return;
   }
   span.textLength = component->textLength;
@@ -3821,6 +3824,19 @@ private:
     return std::nullopt;
   }
 
+  /// Reads `textLength` of \p owner into \p scope. It has no effect with `display: contents`.
+  void initializeTargetLength(OrdinaryLengthScope& scope, Entity owner) {
+    if (components::HasDisplayContents(registry_, owner)) {
+      return;
+    }
+    if (const auto* component = registry_.try_get<components::TextComponent>(owner)) {
+      scope.authoredTarget = component->textLength;
+      scope.adjust = components::PresentedLengthAdjust(registry_, owner);
+    }
+    scope.recipe = components::ContextualLengthFor(registry_, owner, "textLength");
+    hasManagedScope_ |= scope.authoredTarget.has_value() || scope.recipe != nullptr;
+  }
+
   void initializeScope(OrdinaryLengthScope& scope, Entity owner, const Span& span) {
     scope.owner = owner;
     if (const auto found = text_.textLengthOwnerFontMetrics.find(owner);
@@ -3838,12 +3854,7 @@ private:
         scope.metrics.fontSize = pixels;
       }
     }
-    if (const auto* component = registry_.try_get<components::TextComponent>(owner)) {
-      scope.authoredTarget = component->textLength;
-      scope.adjust = components::PresentedLengthAdjust(registry_, owner);
-    }
-    scope.recipe = components::ContextualLengthFor(registry_, owner, "textLength");
-    hasManagedScope_ |= scope.authoredTarget.has_value() || scope.recipe != nullptr;
+    initializeTargetLength(scope, owner);
   }
 
   size_t appendScope(size_t parent, OrdinaryLengthScope candidate) {
@@ -13490,7 +13501,8 @@ private:
     Entity current = span.sourceEntity;
     while (current != entt::null && registry_.valid(current)) {
       const auto* textComp = registry_.try_get<components::TextComponent>(current);
-      if (textComp && textComp->textLength.has_value()) {
+      if (textComp && textComp->textLength.has_value() &&
+          !components::HasDisplayContents(registry_, current)) {
         return current;
       }
       const auto* tree = registry_.try_get<donner::components::TreeComponent>(current);
