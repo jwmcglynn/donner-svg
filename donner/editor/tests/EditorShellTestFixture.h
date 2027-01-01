@@ -607,6 +607,7 @@ public:
   }
 
   static void RenderPasteError(EditorShell& shell) { shell.renderPasteError(); }
+  static void RenderPreviewTransport(EditorShell& shell) { shell.renderPreviewTransport(); }
 
   static std::optional<float> NextPasteErrorWake(const EditorShell& shell) {
     return shell.nextPasteErrorWake();
