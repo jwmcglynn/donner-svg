@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <map>
+#include <span>
 #include <utility>
 
 #include "donner/base/RcString.h"
@@ -27,9 +28,15 @@ struct NameOrder {
   }
 };
 
-/// Whether \p name is one of the properties that \p shorthand sets.
-bool IsLonghandOf(std::string_view name, std::string_view shorthand) {
-  const auto longhands = svg::PropertyRegistry::longhandsOf(shorthand);
+/// Get the properties that \p shorthand sets. This reads the whole name, and counts as one
+/// comparison.
+std::span<const std::string_view> LonghandsOf(std::string_view shorthand) {
+  ++NameComparisons();
+  return svg::PropertyRegistry::longhandsOf(shorthand);
+}
+
+/// Whether \p longhands contains \p name.
+bool ContainsName(std::span<const std::string_view> longhands, std::string_view name) {
   return std::ranges::find(longhands, name) != longhands.end();
 }
 
@@ -129,26 +136,32 @@ bool InlineStyle::set(std::string_view name, std::string_view value, bool isImpo
   declaration.important = isImportant;
   // SPEC: CSSOM, section 6.6.1, setProperty(): a shorthand sets each of its longhands, and the new
   // value applies.
-  std::erase_if(declarations_, [&normalized](const css::Declaration& other) {
-    return IsLonghandOf(other.name, normalized);
+  // INVARIANT: Here and in remove(), look up the name only once and not for each declaration. A
+  // script chooses it, and the time limit cannot interrupt these functions.
+  const std::span<const std::string_view> longhands = LonghandsOf(normalized);
+  std::erase_if(declarations_, [longhands](const css::Declaration& other) {
+    return ContainsName(longhands, other.name);
   });
   const auto it = std::ranges::find(declarations_, normalized, &css::Declaration::name);
   const bool isReset = std::any_of(it, declarations_.end(), [&normalized](const auto& later) {
-    return IsLonghandOf(normalized, later.name);
+    return ContainsName(LonghandsOf(later.name), normalized);
   });
   if (it != declarations_.end() && !isReset) {
     *it = std::move(declaration);
-  } else {
-    remove(normalized);
-    declarations_.push_back(std::move(declaration));
+    return true;
   }
+  if (it != declarations_.end()) {
+    declarations_.erase(it);
+  }
+  declarations_.push_back(std::move(declaration));
   return true;
 }
 
 bool InlineStyle::remove(std::string_view name) {
   const RcString normalized = css::NormalizePropertyName(RcString(name));
-  return std::erase_if(declarations_, [&normalized](const css::Declaration& declaration) {
-           return declaration.name == normalized || IsLonghandOf(declaration.name, normalized);
+  const std::span<const std::string_view> longhands = LonghandsOf(normalized);
+  return std::erase_if(declarations_, [&normalized, longhands](const css::Declaration& other) {
+           return other.name == normalized || ContainsName(longhands, other.name);
          }) != 0;
 }
 

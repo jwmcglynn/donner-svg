@@ -45,6 +45,44 @@ TEST(InlineStyleTest, WorkForManyPropertiesIsNotQuadratic) {
   EXPECT_THAT(InlineStyle::NameComparisonsForTesting() - before, testing::Lt(100 * kCount));
 }
 
+/// A change to a style.
+struct ChangeCase {
+  std::string_view name;
+  bool (*change)(InlineStyle& style);
+  bool result;  ///< What the change returns.
+};
+
+std::ostream& operator<<(std::ostream& os, const ChangeCase& value) {
+  return os << value.name;
+}
+
+class InlineStyleChangeCostTest : public testing::TestWithParam<ChangeCase> {};
+
+/// A script chooses the name, and the time limit cannot interrupt the change.
+TEST_P(InlineStyleChangeCostTest, LooksUpTheNameOnceForAnyNumberOfDeclarations) {
+  for (const std::size_t count : {std::size_t{1}, std::size_t{1000}}) {
+    std::string text;
+    for (std::size_t i = 0; i < count; ++i) {
+      text += "--p" + std::to_string(i) + ":1;";
+    }
+    InlineStyle style(text);
+    ASSERT_THAT(style.declarations(), testing::SizeIs(count));
+    const std::uint64_t before = InlineStyle::NameComparisonsForTesting();
+    EXPECT_THAT(GetParam().change(style), Eq(GetParam().result));
+    EXPECT_THAT(InlineStyle::NameComparisonsForTesting() - before, Eq(1)) << count;
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Changes, InlineStyleChangeCostTest,
+    testing::Values(
+        ChangeCase{"Remove", [](InlineStyle& style) { return style.remove("unknown"); }, false},
+        ChangeCase{"SetToNothing",
+                   [](InlineStyle& style) { return style.set("unknown", "", false); }, false},
+        ChangeCase{"SetCustomProperty",
+                   [](InlineStyle& style) { return style.set("--new", "1", false); }, true}),
+    [](const auto& info) { return std::string(info.param.name); });
+
 TEST(InlineStyleTest, DeclarationWithoutAValueDoesNotApply) {
   EXPECT_THAT(InlineStyle("stroke-dasharray: 4; stroke-dasharray: ;").toText(),
               Eq("stroke-dasharray: 4;"));

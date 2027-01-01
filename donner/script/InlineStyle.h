@@ -61,7 +61,8 @@ public:
   /// Get the text for the `style` attribute.
   std::string toText() const;
 
-  /// Number of names that this thread compared while it read attributes, for tests of the cost.
+  /// Number of names that this thread compared while it read attributes, or whose longhands it
+  /// looked up, for tests of the cost.
   static std::uint64_t NameComparisonsForTesting();
 
 private:
