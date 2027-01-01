@@ -109,6 +109,14 @@ public:
   /// too much memory, throws and returns nothing.
   std::optional<std::string> text(std::size_t index);
 
+  /**
+   * Count text that the call copies from its arguments. \ref text does this itself.
+   *
+   * @param bytes Length of the text.
+   * @return False after throwing because the copies of all running calls take too much memory.
+   */
+  bool reserveCopy(std::size_t bytes);
+
   /// Same as \ref text, but `null` and `undefined` become an empty string.
   std::optional<std::string> textOrEmpty(std::size_t index);
 

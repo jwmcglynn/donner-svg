@@ -1304,10 +1304,12 @@ test("composited probe evidence retains presentation loss only when published", 
         },
       },
       __donnerPresentationDeviceLoss: deviceLoss,
+      __donnerPresentationTimeline: [[12.3, 1, 2, 3, 9, 5]],
     };
     const page = { evaluate: async (callback) => callback() };
     const lost = await stopCompositedProbe(page, testInfo, {});
     assert.deepEqual(lost.presentation.deviceLoss, deviceLoss);
+    assert.deepEqual(lost.presentation.timeline, [[12.3, 1, 2, 3, 9, 5]]);
 
     delete globalThis.window.__donnerPresentationDeviceLoss;
     const healthy = await stopCompositedProbe(page, testInfo, {});

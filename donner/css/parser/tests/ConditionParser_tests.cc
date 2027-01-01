@@ -3,6 +3,9 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <initializer_list>
+#include <optional>
+#include <string>
 #include <string_view>
 
 #include "donner/css/parser/ValueParser.h"
@@ -286,6 +289,48 @@ TEST(ConditionParser, SupportsSelectorFunction) {
                 Eq(testCase.expected))
         << testCase.condition;
   }
+}
+
+TEST(ConditionParser, SupportsConditionsInTextForm) {
+  for (const SupportsCase& testCase : std::initializer_list<SupportsCase>{
+           {" (good: value) ", true},
+           {"(good: value", true},
+           {"(good: value /*", true},
+           {"(good: other)", false},
+           {"good: value", std::nullopt},
+           {"", std::nullopt},
+           {"selector(*|a)", true},
+           {"selector(|a)", true},
+           {"selector([*|a])", true},
+           // Only an `@namespace` rule can declare a prefix.
+           {"selector(a|b)", false},
+           {"selector(g > a|*)", false},
+           {"selector([a|b])", false},
+           {"selector(:not(a|b))", false},
+           {"not selector(a|b)", true},
+       }) {
+    EXPECT_THAT(EvaluateSupportsCondition(testCase.condition, &SupportsGoodValue),
+                Eq(testCase.expected))
+        << testCase.condition;
+  }
+  EXPECT_THAT(EvaluateSupportsCondition(ValueParser::Parse("selector(a|b)"), nullptr),
+              Optional(true))
+      << "A style sheet can declare the prefix";
+}
+
+TEST(ConditionParser, SupportsConditionInTextFormOverALimitHasNoValue) {
+  const auto nested = [](std::size_t depth) {
+    return std::string(depth, '(') + "good: value" + std::string(depth, ')');
+  };
+  EXPECT_THAT(EvaluateSupportsCondition(nested(64), &SupportsGoodValue), Optional(true));
+  EXPECT_THAT(EvaluateSupportsCondition(nested(65), &SupportsGoodValue), Eq(std::nullopt));
+  EXPECT_THAT(EvaluateSupportsCondition("not " + nested(65), &SupportsGoodValue), Eq(std::nullopt));
+
+  std::string longCondition = "(good: value)";
+  for (int i = 0; i < 5000; ++i) {
+    longCondition += " or (good: value)";
+  }
+  EXPECT_THAT(EvaluateSupportsCondition(longCondition, &SupportsGoodValue), Eq(std::nullopt));
 }
 
 TEST(ConditionParser, SupportsWithoutACallbackSupportsNoDeclaration) {

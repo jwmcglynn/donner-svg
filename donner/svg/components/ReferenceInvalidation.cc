@@ -19,6 +19,8 @@
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/filter/FilterEffect.h"
 #include "donner/svg/components/filter/FilterSupport.h"
+#include "donner/svg/components/layout/LayoutSystem.h"
+#include "donner/svg/components/layout/TransformComponent.h"
 #include "donner/svg/components/paint/ClipPathComponent.h"
 #include "donner/svg/components/paint/GradientComponent.h"
 #include "donner/svg/components/paint/MarkerComponent.h"
@@ -88,6 +90,60 @@ void InvalidateTextPathLayouts(Registry& registry, bool fullStylesheetRebuild) {
     if (ReferencedPathInvalidatesTextPath(registry, path, fullStylesheetRebuild)) {
       (void)InvalidateTextLayout(EntityHandle(registry, entity));
     }
+  }
+}
+
+/// Whether \p flags may change what an element adds to the bounds of the elements around it. Only
+/// a restyle that changes nothing but compositing cannot.
+bool OwnBoundsMayHaveChanged(uint16_t flags) {
+  constexpr uint16_t kBoundsWrites = DirtyFlagsComponent::Paint | DirtyFlagsComponent::ShadowTree |
+                                     DirtyFlagsComponent::TextGeometry |
+                                     DirtyFlagsComponent::NarrowedStyle;
+  return (flags & kBoundsWrites) != 0 || PathGeometryMayHaveChanged(flags);
+}
+
+/// Add to \p found the ancestors of \p entity whose transform depends on the bounds of their
+/// content. \p visited has the ancestors of earlier calls, which are not added again.
+void CollectBoxDependentAncestors(const Registry& registry, Entity entity,
+                                  std::unordered_set<Entity>& visited, std::vector<Entity>& found) {
+  for (Entity ancestor = ParentOf(registry, entity);
+       ancestor != entt::null && visited.insert(ancestor).second;
+       ancestor = ParentOf(registry, ancestor)) {
+    if (registry.all_of<BoxDependentTransformTag>(ancestor)) {
+      found.push_back(ancestor);
+    }
+  }
+}
+
+/// Mark the elements whose transform follows the bounds of their content, if an element in them or
+/// the source of a `<use>` copy in them changed, and drop the cached transforms below them.
+void InvalidateBoxDependentTransforms(Registry& registry) {
+  if (registry.view<const BoxDependentTransformTag>().empty()) {
+    return;
+  }
+  std::unordered_set<Entity> changed;
+  for (const auto& [entity, dirty] : registry.view<const DirtyFlagsComponent>().each()) {
+    if (OwnBoundsMayHaveChanged(dirty.flags)) {
+      changed.insert(entity);
+    }
+  }
+  std::unordered_set<Entity> visited;
+  std::vector<Entity> moved;
+  for (const Entity entity : changed) {
+    CollectBoxDependentAncestors(registry, entity, visited, moved);
+  }
+  for (const auto& [entity, shadow] : registry.view<const ShadowEntityComponent>().each()) {
+    if (changed.contains(shadow.lightEntity)) {
+      CollectBoxDependentAncestors(registry, entity, visited, moved);
+    }
+  }
+  for (const Entity entity : moved) {
+    LayoutSystem().invalidateAbsoluteTransforms(EntityHandle(registry, entity));
+    // INVARIANT: Mark the content as changed too. The compositor draws an element that only moved
+    // from its old pixels, which do not show the change inside it.
+    registry.get_or_emplace<DirtyFlagsComponent>(entity).mark(DirtyFlagsComponent::Transform |
+                                                              DirtyFlagsComponent::WorldTransform |
+                                                              kReferencedContentFlags);
   }
 }
 
@@ -1070,6 +1126,9 @@ void InvalidateReferenceDependents(Registry& registry) {
     return;
   }
   InvalidateTextPathLayouts(registry, fullStylesheetRebuild);
+  // INVARIANT: After the text paths, whose new layout changes bounds, and before the references,
+  // which can draw a group that moves here.
+  InvalidateBoxDependentTransforms(registry);
   std::unordered_set<Entity> contentFrames = ContentFrameMarked(registry);
   if (!contentFrames.empty()) {
     SpreadContentFrameMarks(registry, contentFrames);

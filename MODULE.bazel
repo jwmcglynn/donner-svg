@@ -111,7 +111,7 @@ bazel_dep(name = "rules_license", version = "1.0.0")
 bazel_dep(name = "vulkan_headers", version = "1.4.349")
 bazel_dep(name = "sheenbidi", version = "3.0.0")
 bazel_dep(name = "freetype", version = "2.13.3.bcr.2")
-bazel_dep(name = "libpng", version = "1.6.59.bcr.1")
+bazel_dep(name = "libpng", version = "1.6.59.bcr.2")
 
 # The release archive rather than the registry's module: third_party/BUILD.libwebp compiles the
 # decoder with Donner's own settings, also in modules that depend on Donner.

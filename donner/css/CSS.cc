@@ -1,8 +1,10 @@
 #include "donner/css/CSS.h"
 
+#include "donner/css/parser/ConditionParser.h"
 #include "donner/css/parser/DeclarationListParser.h"
 #include "donner/css/parser/SelectorParser.h"
 #include "donner/css/parser/StylesheetParser.h"
+#include "donner/css/parser/ValueParser.h"
 
 namespace donner::css {
 
@@ -20,6 +22,15 @@ std::optional<Selector> CSS::ParseSelector(std::string_view str) {
   } else {
     return std::nullopt;
   }
+}
+
+std::optional<std::vector<ComponentValue>> CSS::ParseValue(std::string_view str) {
+  return parser::ValueParser::ParseWithinLimits(str);
+}
+
+std::optional<bool> CSS::EvaluateSupportsCondition(
+    std::string_view condition, bool (*supportsDeclaration)(const Declaration& declaration)) {
+  return parser::EvaluateSupportsCondition(condition, supportsDeclaration);
 }
 
 }  // namespace donner::css

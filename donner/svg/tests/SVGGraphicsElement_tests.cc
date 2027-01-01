@@ -766,5 +766,40 @@ TEST(SVGGraphicsElementTests, TransformBoxOnGroupsNestedSvgAndUnstrokedShapes) {
               Optional(TransformIs(4.0, 0.0, 0.0, 4.0, 0.0, 0.0)));
 }
 
+// Both groups scale by 2 around the top right corner of their bounds. `#moved` has the right edge
+// of both, so its move from x = 40 to x = 70 moves the two corners and all that is in the groups.
+TEST(SVGGraphicsElementTests, ElementFromWorldFollowsAMoveThatChangesATransformBox) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+      <style>g { transform-box: fill-box; transform-origin: 100% 0; transform: scale(2) }</style>
+      <g id="outer">
+        <g id="inner">
+          <rect id="sibling" x="10" y="10" width="20" height="20"/>
+          <rect id="moved" x="40" y="10" width="20" height="20"/>
+        </g>
+      </g>
+    </svg>)svg");
+  // The first queries fill the caches.
+  EXPECT_THAT(Graphics(document, "#outer").elementFromWorld(),
+              TransformIs(2.0, 0.0, 0.0, 2.0, -60.0, -10.0));
+  for (const char* selector : {"#inner", "#sibling", "#moved"}) {
+    EXPECT_THAT(Graphics(document, selector).elementFromWorld(),
+                TransformIs(4.0, 0.0, 0.0, 4.0, -180.0, -30.0))
+        << selector;
+  }
+
+  Graphics(document, "#moved").setTransform(Transform2d::Translate(Vector2d(30, 0)));
+
+  EXPECT_THAT(Graphics(document, "#outer").elementFromWorld(),
+              TransformIs(2.0, 0.0, 0.0, 2.0, -90.0, -10.0));
+  for (const char* selector : {"#inner", "#sibling"}) {
+    EXPECT_THAT(Graphics(document, selector).elementFromWorld(),
+                TransformIs(4.0, 0.0, 0.0, 4.0, -270.0, -30.0))
+        << selector;
+  }
+  EXPECT_THAT(Graphics(document, "#moved").elementFromWorld(),
+              TransformIs(4.0, 0.0, 0.0, 4.0, -150.0, -30.0));
+}
+
 }  // namespace
 }  // namespace donner::svg

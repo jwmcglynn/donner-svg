@@ -38,6 +38,8 @@ public:
   Path glyphOutlineWithVariations(FontHandle font, int glyphIndex, float scale,
                                   bool allowSyntheticOblique,
                                   const FontVariationSettings& variations) const override;
+  bool synthesizesOblique(FontHandle font, int glyphIndex,
+                          const FontVariationSettings& variations) const override;
   std::optional<FontManager::GlyphOutlineComplexity> variableGlyphOutlineComplexity(
       FontHandle font, int glyphIndex, const FontVariationSettings& variations) const override;
   bool isBitmapOnly(FontHandle font) const override;

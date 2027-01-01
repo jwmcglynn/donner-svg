@@ -348,6 +348,26 @@ test_suite(
     ],
 )
 
+# The nightly ASan workflow runs these renderer tests in its other part. They open a GPU, so they
+# run one at a time and take their whole run time with them.
+test_suite(
+    name = "asan_geode_resvg_tests",
+    tags = ["manual"],
+    tests = [
+        "//donner/svg/renderer/tests:resvg_test_suite_geode",
+        "//donner/svg/renderer/tests:resvg_test_suite_geode_max_text",
+    ],
+)
+
+test_suite(
+    name = "asan_renderer_part_exclusions",
+    tags = ["manual"],
+    tests = [
+        ":asan_exclusions",
+        ":asan_geode_resvg_tests",
+    ],
+)
+
 filegroup(
     name = "linker_canary",
     testonly = True,
