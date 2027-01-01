@@ -27,6 +27,8 @@
 #include "donner/editor/EditorCommand.h"
 #include "donner/editor/EditorTheme.h"
 #include "donner/editor/EmbeddedSvgIcon.h"
+#include "donner/editor/GeometryResize.h"
+#include "donner/editor/GeometryResizeEdit.h"
 #include "donner/editor/ImGuiIncludes.h"
 #include "donner/editor/ImGuiInternalIncludes.h"
 #include "donner/editor/InspectorNumericInput.h"
@@ -117,6 +119,45 @@ constexpr double kMinimumSpanForScale = 1e-6;
 
 bool IsFiniteTransform(const Transform2d& parentFromEntity) {
   return std::ranges::all_of(parentFromEntity.data, [](double v) { return std::isfinite(v); });
+}
+
+/// Whether \p element itself has a stroke whose width follows its `transform`.
+bool OwnStrokeFollowsTransform(const svg::SVGElement& element) {
+  const svg::PropertyRegistry& style = element.getComputedStyle();
+  return !style.stroke.get().value().is<svg::PaintServer::None>() &&
+         style.strokeWidth.get().value().value != 0.0 &&
+         style.vectorEffect.getOr(svg::VectorEffect::None) != svg::VectorEffect::NonScalingStroke;
+}
+
+/// Whether \p element paints a stroke, itself or through its descendants, whose width follows its
+/// `transform`.
+bool PaintsStrokeThatFollowsTransform(const svg::SVGElement& element) {
+  if (element.isa<svg::SVGGeometryElement>()) {
+    return OwnStrokeFollowsTransform(element);
+  }
+  const std::span<const svg::SVGElement> selection(&element, 1);
+  if (SnapshotSelectionWorldBounds(selection, BoundsCoverage::Paint) ==
+      SnapshotSelectionWorldBounds(selection, BoundsCoverage::Shape)) {
+    return false;
+  }
+  std::vector<svg::SVGElement> pending{element};
+  while (!pending.empty()) {
+    const svg::SVGElement current = pending.back();
+    pending.pop_back();
+    // INVARIANT: The style of what a `use` shows is not reachable from here, so its stroke counts.
+    if (current.isa<svg::SVGUseElement>()) {
+      return true;
+    }
+    const bool paints =
+        current.isa<svg::SVGGeometryElement>() || current.isa<svg::SVGTextElement>();
+    if (paints && OwnStrokeFollowsTransform(current)) {
+      return true;
+    }
+    for (auto child = current.firstChild(); child.has_value(); child = child->nextSibling()) {
+      pending.push_back(*child);
+    }
+  }
+  return false;
 }
 
 /// Maps the selected element's parent coordinates to document coordinates.
@@ -1117,24 +1158,57 @@ void SidebarPresenter::captureStrokeSnapshot(const EditorApp& app,
   inspector.markerListTruncated = markerCacheTruncated_;
 }
 
-std::optional<Box2d> SidebarPresenter::cachedInspectorBounds(const EditorApp& app,
-                                                             const svg::SVGElement& element) {
+const SidebarPresenter::InspectorBoundsCache& SidebarPresenter::cachedInspectorBounds(
+    const EditorApp& app, const svg::SVGElement& element) {
   const std::uint64_t documentGeneration = app.document().documentGeneration();
   const std::uint64_t frameVersion = app.document().currentFrameVersion();
-  // Canvas commits change layout without an editor frame version bump, but do
-  // advance the DOM revision.
+  // INVARIANT: A canvas commit changes the layout without a new frame version, but it advances the
+  // DOM revision.
   const std::uint64_t domRevision = app.document().document().handle()->revision();
   if (!inspectorBoundsCache_.has_value() || inspectorBoundsCache_->element != element ||
       inspectorBoundsCache_->documentGeneration != documentGeneration ||
       inspectorBoundsCache_->frameVersion != frameVersion ||
-      inspectorBoundsCache_->domRevision != domRevision) {
-    inspectorBoundsCache_ = InspectorBoundsCache{.element = element,
-                                                 .documentGeneration = documentGeneration,
-                                                 .frameVersion = frameVersion,
-                                                 .domRevision = domRevision,
-                                                 .bounds = InspectorBounds(element)};
+      inspectorBoundsCache_->domRevision != domRevision ||
+      inspectorBoundsCache_->scaleStrokes != app.scaleStrokes()) {
+    inspectorBoundsCache_ =
+        InspectorBoundsCache{.element = element,
+                             .documentGeneration = documentGeneration,
+                             .frameVersion = frameVersion,
+                             .domRevision = domRevision,
+                             .scaleStrokes = app.scaleStrokes(),
+                             .bounds = InspectorBounds(element),
+                             .strokeScalingHint = ComputeStrokeScalingHint(app, element)};
   }
-  return inspectorBoundsCache_->bounds;
+  return *inspectorBoundsCache_;
+}
+
+SidebarPresenter::StrokeScalingHint SidebarPresenter::ComputeStrokeScalingHint(
+    const EditorApp& app, const svg::SVGElement& element) {
+  if (app.scaleStrokes() || !PaintsStrokeThatFollowsTransform(element)) {
+    return StrokeScalingHint::None;
+  }
+  const std::optional<GeometryResize> resize =
+      GeometryResize::Begin(app.document().document(), element);
+  if (!resize.has_value()) {
+    return StrokeScalingHint::Always;
+  }
+  const Transform2d documentFromElement =
+      element.cast<svg::SVGGraphicsElement>().elementFromWorld();
+  const Transform2d newLocalFromOldLocal =
+      documentFromElement * Transform2d::Scale(2.0, 1.0) * documentFromElement.inverse();
+  return IsFiniteTransform(newLocalFromOldLocal) &&
+                 !resize->attributesAfter(newLocalFromOldLocal).has_value()
+             ? StrokeScalingHint::WhenStretched
+             : StrokeScalingHint::None;
+}
+
+std::string_view SidebarPresenter::StrokeScalingHintText(StrokeScalingHint hint) {
+  switch (hint) {
+    case StrokeScalingHint::None: return "";
+    case StrokeScalingHint::Always: return "The stroke of this element scales with it.";
+    case StrokeScalingHint::WhenStretched: return "Stretching this element also scales its stroke.";
+  }
+  UTILS_UNREACHABLE();
 }
 
 void SidebarPresenter::refreshSnapshot(const EditorApp& app) {
@@ -1144,8 +1218,8 @@ void SidebarPresenter::refreshSnapshot(const EditorApp& app) {
     treeSnapshot_.reset();
     inspectorSnapshot_ = InspectorSnapshot{};
     inspectorBoundsCache_.reset();
-    // The document is gone; the edit's element handle and baseline are
-    // meaningless now, so drop the in-progress edit instead of committing.
+    // INVARIANT: An edit ends with its document. Its element handle and baseline have no meaning
+    // without it, so there is nothing to commit.
     transformEdit_.reset();
     markerCacheRoot_.reset();
     markerCacheIds_.clear();
@@ -1162,7 +1236,6 @@ void SidebarPresenter::refreshSnapshot(const EditorApp& app) {
   captureTreeNode(app.document().document().svgElement(), selectionList, root);
   treeSnapshot_ = std::move(root);
 
-  // Inspector snapshot.
   InspectorSnapshot inspector;
   inspector.document = app.document().document().handle();
   inspector.documentGeneration = app.document().documentGeneration();
@@ -1194,7 +1267,9 @@ void SidebarPresenter::refreshSnapshot(const EditorApp& app) {
       inspector.titleText += ">";
     }
 
-    inspector.bounds = cachedInspectorBounds(app, selected);
+    const InspectorBoundsCache& cachedBounds = cachedInspectorBounds(app, selected);
+    inspector.bounds = cachedBounds.bounds;
+    inspector.strokeScalingHint = cachedBounds.strokeScalingHint;
     if (selected.isa<donner::svg::SVGGraphicsElement>()) {
       inspector.transform = selected.cast<donner::svg::SVGGraphicsElement>().transform();
     }
@@ -2442,23 +2517,21 @@ bool SidebarPresenter::renderTransformPanel(EditorApp* liveApp) {
   transformFieldRects_.fill(std::nullopt);
   matrixFieldRects_.fill(std::nullopt);
 
-  // Active fields retain input in their edit buffer until document access is available.
+  // INVARIANT: A field keeps its input in the edit buffer until document access is available.
   std::optional<svg::SVGElement> liveElement;
   if (liveApp != nullptr && liveApp->selectedElements().size() == 1u) {
     liveElement = liveApp->selectedElements().front();
   }
 
-  // An in-progress edit whose element no longer matches the live selection
-  // can't keep composing against its baseline; commit what was applied so
-  // the undo entry isn't lost.
+  // INVARIANT: An edit cannot go on from its baseline when the selection has changed. Commit what
+  // it applied, so that its undo step is not lost.
   if (transformEdit_.has_value() && liveApp != nullptr &&
       (!liveElement.has_value() || *liveElement != transformEdit_->element)) {
     commitTransformEdit(*liveApp);
   }
 
-  // Finalize edits that deactivated on a frame without live app access, or
-  // whose item ImGui dropped while the widgets rendered disabled (busy
-  // renderer mid-drag). `IsAnyItemActive` is false in both cases.
+  // INVARIANT: An edit also ends when its field deactivated on a frame without document access, or
+  // when ImGui dropped the item because a busy frame disabled it. No item is active in both cases.
   if (transformEdit_.has_value() && (transformEdit_->pendingCommit || !ImGui::IsAnyItemActive())) {
     if (liveApp != nullptr) {
       commitTransformEdit(*liveApp);
@@ -2549,12 +2622,12 @@ bool SidebarPresenter::renderTransformPanel(EditorApp* liveApp) {
     ImGui::EndTable();
   }
   ImGui::PopStyleVar();
+  renderScaleStrokes(liveApp);
   if (!decomposable) {
     ImGui::TextDisabled("Matrix has skew; edit the raw values below.");
   }
 
-  // Raw matrix disclosure: collapsed by default, always editable so skewed
-  // and otherwise non-decomposable matrices keep an editing route.
+  // INVARIANT: The raw matrix is always editable, because a skewed matrix has no other fields.
   if (ImGui::TreeNode("Matrix##transform_matrix")) {
     static constexpr std::array<const char*, 6> kMatrixLabels = {
         "a##transform_mat0", "b##transform_mat1", "c##transform_mat2",
@@ -2618,6 +2691,30 @@ bool SidebarPresenter::renderTransformPanel(EditorApp* liveApp) {
   }
 
   return queuedMutation;
+}
+
+void SidebarPresenter::renderScaleStrokes(EditorApp* liveApp) {
+  if (liveApp != nullptr && pendingScaleStrokes_.has_value()) {
+    liveApp->setScaleStrokes(*pendingScaleStrokes_);
+    pendingScaleStrokes_.reset();
+  }
+  bool scaleStrokes =
+      pendingScaleStrokes_.value_or(liveApp != nullptr ? liveApp->scaleStrokes()
+                                                       : inspectorBoundsCache_.has_value() &&
+                                                             inspectorBoundsCache_->scaleStrokes);
+  if (ImGui::Checkbox("Scale strokes##transform_scale_strokes", &scaleStrokes)) {
+    pendingScaleStrokes_ = scaleStrokes;
+  }
+  const ImVec2 min = ImGui::GetItemRectMin();
+  const ImVec2 max = ImGui::GetItemRectMax();
+  scaleStrokesRect_ = Box2d(Vector2d(min.x, min.y), Vector2d(max.x, max.y));
+
+  const std::string_view hint = StrokeScalingHintText(inspectorSnapshot_.strokeScalingHint);
+  if (!scaleStrokes && !hint.empty()) {
+    ImGui::PushStyleColor(ImGuiCol_Text, EditorTheme::Active().textMuted);
+    ImGui::TextWrapped("%.*s", static_cast<int>(hint.size()), hint.data());
+    ImGui::PopStyleColor();
+  }
 }
 
 bool SidebarPresenter::renderTransformFieldDrag(EditorApp* liveApp, TransformField field,
@@ -2791,12 +2888,17 @@ void SidebarPresenter::beginTransformEdit(EditorApp& liveApp, TransformField fie
   }
   auto completed = takeCompletedTransformBaseline(liveApp, element);
   TransformEditState state = completed.has_value() && completed->restored
-                                 ? std::move(completed->state)
+                                 ? completed->state
                                  : captureTransformBaseline(liveApp, element, field);
   if (completed.has_value() && !completed->restored) {
-    carryCommittedTransformBaseline(element, completed->state, state);
+    if (completed->state.geometryResize.has_value()) {
+      carryCommittedGeometryResize(element, completed->state, state);
+    } else {
+      carryCommittedTransformBaseline(element, completed->state, state);
+    }
   }
   initializeTransformField(state, field, matrixIndex, undoLabel);
+  beginGeometryResize(liveApp, completed.has_value() ? &completed->state : nullptr, state);
   transformEdit_ = std::move(state);
 }
 
@@ -2819,8 +2921,8 @@ SidebarPresenter::TransformEditState SidebarPresenter::captureTransformBaseline(
                            .document = app.document().document().handle(),
                            .documentGeneration = app.document().documentGeneration(),
                            .field = field};
-  // These getters can materialize layout state and acquire document write access. Do not hold
-  // a read scope while capturing the baseline: ConcurrentDom uses a non-recursive lock.
+  // INVARIANT: Do not hold a read scope here. These getters can create layout state and take write
+  // access, and the lock of ConcurrentDom is not recursive.
   state.startTransform = element.cast<svg::SVGGraphicsElement>().transform();
   state.startBounds = InspectorBounds(element);
   state.documentFromParent = DocumentFromParentTransform(element);
@@ -2906,6 +3008,40 @@ void SidebarPresenter::carryCommittedTransformBaseline(const svg::SVGElement& el
   next.startTransform = completed.currentTransform;
   if (pendingGeometry) {
     next.startBounds = SettledTransformBounds(element, next);
+  }
+}
+
+void SidebarPresenter::carryCommittedGeometryResize(const svg::SVGElement& element,
+                                                    const TransformEditState& completed,
+                                                    TransformEditState& next) {
+  if (std::ranges::equal(completed.currentTransform.data, completed.startTransform.data)) {
+    next.startTransform = completed.startTransform;
+    next.sourceStyleAttributeValue = completed.sourceStyleAttributeValue;
+  } else {
+    carryCommittedTransformBaseline(element, completed, next);
+  }
+  next.startBounds = completed.resizedBounds;
+}
+
+void SidebarPresenter::beginGeometryResize(EditorApp& app, const TransformEditState* previous,
+                                           TransformEditState& state) {
+  state.geometryResize.reset();
+  state.resizedBounds = state.startBounds;
+  state.geometryQueuedBefore = previous != nullptr && (previous->geometryResize.has_value() ||
+                                                       previous->geometryQueuedBefore);
+  if (state.field != TransformField::Width && state.field != TransformField::Height) {
+    return;
+  }
+  if (previous != nullptr && previous->geometryResize.has_value()) {
+    state.geometryResize = previous->geometryResize->next();
+  } else if (!state.geometryQueuedBefore) {
+    const svg::SVGGraphicsElement graphics = state.element.cast<svg::SVGGraphicsElement>();
+    // INVARIANT: A queued move or rotation is in the start transform only, not in the document yet.
+    const bool transformQueued = graphics.transform() != state.startTransform;
+    state.geometryResize =
+        GeometryResizeEdit::Begin(app, state.element, state.startTransform,
+                                  transformQueued ? state.startTransform * state.documentFromParent
+                                                  : graphics.elementFromWorld());
   }
 }
 
@@ -3062,13 +3198,15 @@ bool SidebarPresenter::applyTransformEdit(EditorApp& liveApp, double value) {
   if (!transformEdit_.has_value() || !std::isfinite(value)) {
     return false;
   }
-  // Recomposing the start value can differ from the start transform by rounding.
+  if (transformEdit_->geometryResize.has_value()) {
+    return applyGeometryResize(liveApp, value);
+  }
+  // INVARIANT: Return to the start transform itself. Recomposing it can differ by rounding.
   const Transform2d newTransform = transformEdit_->restoringStart
                                        ? transformEdit_->startTransform
                                        : composeFieldTransform(*transformEdit_, value);
-  // Degenerate inputs (e.g. a typed-in zero width) compose to the unchanged
-  // current transform; skip the write so a no-op edit doesn't queue commands
-  // or record an undo entry claiming a change.
+  // INVARIANT: A value without effect, such as a width of zero, queues nothing and records no undo
+  // step.
   if (std::equal(std::begin(newTransform.data), std::end(newTransform.data),
                  std::begin(transformEdit_->currentTransform.data))) {
     return false;
@@ -3079,13 +3217,54 @@ bool SidebarPresenter::applyTransformEdit(EditorApp& liveApp, double value) {
   return true;
 }
 
+bool SidebarPresenter::applyGeometryResize(EditorApp& app, double value) {
+  TransformEditState& state = *transformEdit_;
+  GeometryResizeEdit& resize = *state.geometryResize;
+  if (state.restoringStart) {
+    resize.restoreStart(app);
+    state.currentTransform = state.startTransform;
+    state.resizedBounds = state.startBounds;
+    return state.changed;
+  }
+  const std::optional<Transform2d> documentFromStartDocument = DocumentFieldChange(state, value);
+  if (!documentFromStartDocument.has_value() ||
+      resize.apply(app, {.documentFromStartDocument = *documentFromStartDocument,
+                         .parentFromEntity = composeFieldTransform(state, value)}) !=
+          GeometryResizeEdit::StepResult::Queued) {
+    return false;
+  }
+  state.currentTransform = resize.parentFromEntity();
+  state.resizedBounds = documentFromStartDocument->transformBox(*state.startBounds);
+  state.changed = true;
+  return true;
+}
+
+void SidebarPresenter::commitGeometryResize(EditorApp& app, TransformEditState state) {
+  GeometryResizeEdit& resize = *state.geometryResize;
+  const bool restored = resize.isAtStart();
+  resize.finish(app, state.undoLabel, /*preserveSelection=*/true,
+                EditorCommand::SettleTransformPayload{
+                    .transform = state.currentTransform,
+                    .sourceTransformAttributeValue = state.sourceTransformAttributeValue,
+                    .writesToInlineStyle = state.writesToInlineStyle,
+                    .writesImportantInlineStyle = state.writesImportantInlineStyle,
+                    .sourceStyleAttributeValue = state.sourceStyleAttributeValue,
+                    .fullPrecision = true,
+                });
+  if (const std::optional<std::string> style = resize.styleText()) {
+    state.sourceStyleAttributeValue = RcString(*style);
+  }
+  completedTransformBaseline_ =
+      CompletedTransformBaseline{std::move(state), app.document().currentFrameVersion(), restored};
+}
+
 void SidebarPresenter::commitTransformEdit(EditorApp& liveApp) {
   discardForeignTransformEdit(liveApp);
   if (!transformEdit_.has_value()) {
     return;
   }
   (void)flushPendingTransformValue(&liveApp);
-  // Leaving the field by any route while its text is rejected keeps the value from before typing.
+  // INVARIANT: Leaving the field while its text is rejected keeps the value from before typing.
   if (transformEdit_->lastTextRejected && !transformEdit_->restoringStart) {
     transformEdit_->restoringStart = true;
     (void)applyTransformEdit(liveApp, transformEdit_->fieldValue);
@@ -3095,9 +3274,13 @@ void SidebarPresenter::commitTransformEdit(EditorApp& liveApp) {
   if (!state.changed) {
     return;
   }
+  if (state.geometryResize.has_value()) {
+    commitGeometryResize(liveApp, std::move(state));
+    return;
+  }
 
-  // A cancelled or rejected entry returns to the starting transform: put the author's original
-  // attribute back and leave history untouched.
+  // INVARIANT: A cancelled or rejected entry puts the original attribute back and leaves the
+  // history as it is.
   if (std::equal(std::begin(state.currentTransform.data), std::end(state.currentTransform.data),
                  std::begin(state.startTransform.data))) {
     EditorCommand::SettleTransformPayload payload{

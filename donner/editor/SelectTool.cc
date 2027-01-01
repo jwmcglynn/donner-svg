@@ -320,7 +320,9 @@ bool SelectTool::tryStartRedragOnSelected(EditorApp& editor, const Vector2d& doc
       });
   const InlineStyleTransformBaseline inlineStyle = CaptureInlineStyleTransformBaseline(element);
 
-  // INVARIANT: A press abandons a gesture whose release never arrived.
+  // INVARIANT: A press abandons a gesture whose release never arrived. A geometry resize has
+  // changed the source already, so it still needs its undo step.
+  finishGeometryResize(editor);
   dragState_.reset();
   marqueeState_.reset();
 
@@ -439,7 +441,9 @@ bool SelectTool::handleFocusDoubleClick(EditorApp& editor,
 
 void SelectTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
                              MouseModifiers modifiers) {
-  // INVARIANT: A press abandons a gesture whose release never arrived.
+  // INVARIANT: A press abandons a gesture whose release never arrived. A geometry resize has
+  // changed the source already, so it still needs its undo step.
+  finishGeometryResize(editor);
   dragState_.reset();
   marqueeState_.reset();
 
@@ -520,6 +524,7 @@ void SelectTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
             .currentDocumentPoint = documentPoint,
             .committedDocumentPoint = documentPoint,
         };
+        beginGeometryResize(editor);
         return;
       }
     }
@@ -700,6 +705,62 @@ SelectTool::parentFromEntityTransformsAfterDocumentGesture(
   return result;
 }
 
+void SelectTool::beginGeometryResize(EditorApp& editor) {
+  if (dragState_->gestureKind != DragState::GestureKind::Resize || !dragState_->extras.empty()) {
+    return;
+  }
+  const PerElementDrag& participant = dragState_->primary;
+  dragState_->geometryResize =
+      GeometryResizeEdit::Begin(editor, participant.element, participant.startTransform,
+                                participant.startDocumentFromElement);
+}
+
+void SelectTool::finishGeometryResize(EditorApp& editor) {
+  if (!dragState_.has_value() || !dragState_->geometryResize.has_value()) {
+    return;
+  }
+  const PerElementDrag& participant = dragState_->primary;
+  dragState_->geometryResize->finish(
+      editor, "Resize element", /*preserveSelection=*/false,
+      EditorCommand::SettleTransformPayload{
+          .transform = participant.currentTransform,
+          .sourceTransformAttributeValue = participant.sourceTransformAttributeValue,
+          .writesToInlineStyle = participant.writesToInlineStyle,
+          .writesImportantInlineStyle = participant.writesImportantInlineStyle,
+          .sourceStyleAttributeValue = participant.sourceStyleAttributeValue,
+          .fullPrecision = true,
+      });
+}
+
+bool SelectTool::queueDragPose(EditorApp& editor, const Transform2d& documentFromStartDocument,
+                               const ParentFromEntityTransforms& parentFromEntityTransforms) {
+  PerElementDrag& primary = dragState_->primary;
+  if (dragState_->geometryResize.has_value()) {
+    GeometryResizeEdit& resize = *dragState_->geometryResize;
+    if (resize.apply(editor, {.documentFromStartDocument = documentFromStartDocument,
+                              .parentFromEntity = parentFromEntityTransforms.primary}) ==
+        GeometryResizeEdit::StepResult::TooSmall) {
+      return false;
+    }
+    primary.currentTransform = resize.parentFromEntity();
+    return true;
+  }
+
+  primary.currentTransform = parentFromEntityTransforms.primary;
+  if (dragState_->hasMoved &&
+      dragState_->currentDocumentFromStartDocument == documentFromStartDocument) {
+    return true;
+  }
+  editor.applyMutation(
+      EditorCommand::SetTransformCommand(primary.element, parentFromEntityTransforms.primary));
+  for (std::size_t i = 0; i < dragState_->extras.size(); ++i) {
+    PerElementDrag& extra = dragState_->extras[i];
+    extra.currentTransform = parentFromEntityTransforms.extras[i];
+    editor.applyMutation(EditorCommand::SetTransformCommand(extra.element, extra.currentTransform));
+  }
+  return true;
+}
+
 void SelectTool::refreshCommittedDragPose(const EditorApp& editor) {
   const std::uint64_t documentFrameVersion = editor.document().currentFrameVersion();
   if (!editor.document().hasPendingMutations() ||
@@ -721,8 +782,6 @@ void SelectTool::onMouseMove(EditorApp& editor, const Vector2d& documentPoint, b
     return;
   }
 
-  // Marquee drag: just update the current point. The overlay re-render
-  // picks the new rect up via `marqueeRect()` next frame.
   if (marqueeState_.has_value()) {
     marqueeState_->currentDocumentPoint = documentPoint;
     return;
@@ -734,12 +793,8 @@ void SelectTool::onMouseMove(EditorApp& editor, const Vector2d& documentPoint, b
 
   const Vector2d deltaDoc = documentPoint - dragState_->startDocumentPoint;
 
-  // Drag threshold: swallow sub-pixel jitter so a click that accidentally
-  // moves 0.0001 document units between mouse-down and mouse-up doesn't
-  // latch `hasMoved` and fire a near-identity writeback. The threshold is
-  // checked against the squared delta magnitude in document units; once
-  // the drag has actually moved past it the element tracks the cursor
-  // exactly from that point on.
+  // INVARIANT: A click that moves less than the threshold between press and release must not write
+  // a transform. Past the threshold the element follows the pointer exactly.
   if (!dragState_->hasMoved && deltaDoc.lengthSquared() < kDragThresholdSq) {
     return;
   }
@@ -758,28 +813,17 @@ void SelectTool::onMouseMove(EditorApp& editor, const Vector2d& documentPoint, b
 
   refreshCommittedDragPose(editor);
 
-  const bool unchangedPose = dragState_->hasMoved && dragState_->currentDocumentFromStartDocument ==
-                                                         *documentFromStartDocument;
+  if (!queueDragPose(editor, *documentFromStartDocument, *parentFromEntityTransforms)) {
+    return;
+  }
   dragState_->currentDocumentDelta = deltaDoc;
   dragState_->currentDocumentPoint = documentPoint;
   dragState_->currentDocumentFromStartDocument = *documentFromStartDocument;
-  dragState_->primary.currentTransform = parentFromEntityTransforms->primary;
   dragState_->hasMoved = true;
-  if (unchangedPose) {
-    return;
-  }
-
-  // A changed resolved pose updates the DOM while retained pixels can reuse their raster.
-  editor.applyMutation(EditorCommand::SetTransformCommand(dragState_->primary.element,
-                                                          parentFromEntityTransforms->primary));
-  for (std::size_t i = 0; i < dragState_->extras.size(); ++i) {
-    auto& extra = dragState_->extras[i];
-    extra.currentTransform = parentFromEntityTransforms->extras[i];
-    editor.applyMutation(EditorCommand::SetTransformCommand(extra.element, extra.currentTransform));
-  }
 }
 
 void SelectTool::beginMarquee(EditorApp& editor, const Vector2d& documentPoint, bool additive) {
+  finishGeometryResize(editor);
   dragState_.reset();
   marqueeState_.reset();
   if (!additive) {
@@ -842,9 +886,6 @@ const char* DragUndoLabel(bool isResize, bool isRotate, bool multiElement) {
 }  // namespace
 
 void SelectTool::onMouseUp(EditorApp& editor, const Vector2d& /*documentPoint*/) {
-  // Marquee resolution: convert the rect to a selection set. The tool
-  // can only ever be in one of {drag, marquee} at a time, so both
-  // branches are independent.
   if (marqueeState_) {
     finishMarquee(editor);
     return;
@@ -854,12 +895,14 @@ void SelectTool::onMouseUp(EditorApp& editor, const Vector2d& /*documentPoint*/)
     return;
   }
 
-  // Record a single undo entry for the whole drag, but only if the
-  // element actually moved - a click that never saw a mouse-move event
-  // is a no-op for undo purposes. `onMouseMove` has already been
-  // applying `SetTransformCommand` every frame, so the DOM is already
-  // at the final position; we only need to record the undo snapshot
-  // and latch the writeback target here.
+  if (dragState_->geometryResize.has_value()) {
+    finishGeometryResize(editor);
+    dragState_.reset();
+    return;
+  }
+
+  // INVARIANT: A drag is one undo step, and a press that never moved is none. The document already
+  // has the last pose, because each move queued it.
   if (dragState_->hasMoved) {
     const char* undoLabel = DragUndoLabel(dragState_->gestureKind == DragState::GestureKind::Resize,
                                           dragState_->gestureKind == DragState::GestureKind::Rotate,
@@ -921,10 +964,13 @@ std::optional<SelectTool::ActiveDragPreview> SelectTool::activeDragPreview() con
   if (!dragState_.has_value()) {
     return motionPosePreview_;
   }
+  if (dragState_->geometryResize.has_value()) {
+    return std::nullopt;
+  }
 
-  // The entities were captured when the gesture started. The preview is read every frame on the UI
-  // thread without document access, while the render worker may be adding storage to the registry,
-  // so it must not resolve the elements here.
+  // INVARIANT: Use the entities captured at the start of the gesture. The UI thread reads the
+  // preview every frame without document access while the render worker may add storage to the
+  // registry, so this must not resolve the elements.
   std::vector<Entity> extraEntities;
   extraEntities.reserve(dragState_->extras.size());
   for (const PerElementDrag& extra : dragState_->extras) {

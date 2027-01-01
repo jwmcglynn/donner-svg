@@ -538,6 +538,9 @@ private:
   void moveReplayTextPointer(const EditorShellDocumentReplayInput& input);
   void applyReplayPointerRelease(const EditorShellDocumentReplayInput& input);
   void releaseReplaySelectionPointer(const EditorShellDocumentReplayInput& input);
+  /// Apply what a selection gesture left queued when it ends without a drag preview, such as a
+  /// resize that changes the geometry. Without queued commands, only refresh the selection boxes.
+  void flushReleaseWithoutPreview();
   void updateReplayToolPreview(const EditorShellDocumentReplayInput& input);
   void updateReplayTextChrome();
 
@@ -655,6 +658,8 @@ private:
   void runPendingHistoryActions();
   void applyMenuActions(const MenuBarActions& menuActions);
   void applyWorkspacePanelActions(const MenuBarActions& menuActions);
+  /// Turn the scaling of strokes on or off, if \p menuActions asks for it.
+  void applyScaleStrokesAction(const MenuBarActions& menuActions);
   /// Apply canvas zoom and source font size commands from menus or keyboard shortcuts.
   /// @param actions Commands to apply.
   void applyZoomActions(const MenuBarActions& actions);

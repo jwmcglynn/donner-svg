@@ -703,6 +703,13 @@ public:
   /// marquee selection treats as selectable. Empty when there is no document.
   [[nodiscard]] std::vector<svg::SVGElement> selectableElements();
 
+  /// Whether a resize scales the stroke with the element. Off by default: the stroke keeps its
+  /// width, where the geometry of the element allows it.
+  [[nodiscard]] bool scaleStrokes() const { return scaleStrokes_; }
+
+  /// Set \ref scaleStrokes. A resize that is going on keeps what it started with.
+  void setScaleStrokes(bool scaleStrokes) { scaleStrokes_ = scaleStrokes; }
+
   /// Access the underlying `UndoTimeline`. Tools record begin/commit
   /// transactions on it directly; `EditorApp::undo()` below is the
   /// canonical way to *apply* undo entries because it routes them
@@ -940,6 +947,7 @@ private:
   /// Edits that remove the drafts from \ref cleanSourceText_.
   std::vector<svg::source::SourceEdit> cleanEditsToSourceText_;
   bool isDirty_ = false;
+  bool scaleStrokes_ = false;
   std::string pasteError_;
   std::string fileWarning_;
   ActivePaintStyle activePaintStyle_;

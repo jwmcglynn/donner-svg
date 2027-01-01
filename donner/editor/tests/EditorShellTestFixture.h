@@ -1414,6 +1414,11 @@ public:
                                                       SelectionBoxes{bounds, bounds});
   }
 
+  /// Press the handle of the selection box at \p documentPoint.
+  static void PressSelectionHandle(EditorShell& shell, const Vector2d& documentPoint) {
+    shell.selectTool_.onMouseDown(shell.app_, documentPoint, MouseModifiers{});
+  }
+
   static bool MoveSelectedShapeDrag(EditorShell& shell, const Vector2d& documentPoint) {
     shell.selectTool_.onMouseMove(shell.app_, documentPoint, /*buttonHeld=*/true);
     return shell.flushInteractiveDragMutationAndRequestRender();

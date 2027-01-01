@@ -121,6 +121,7 @@ void ApplyMenuBarCommand(bool activated, MenuBarCommand command, const MenuBarSt
     case MenuBarCommand::ResetLayout: actions->resetLayout = true; return;
     default:
       actions->openSessionRecording = command == MenuBarCommand::OpenSessionRecording;
+      actions->toggleScaleStrokes = command == MenuBarCommand::ToggleScaleStrokes;
       return;
   }
 }

@@ -871,6 +871,7 @@ TEST(FramePresentationTest, QueuedResizeSharesPathBoundsAndTileTransform) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kRect));
   app.setSelection(*app.document().document().querySelector("#rect"));
+  app.setScaleStrokes(true);
   SelectTool tool;
   tool.onMouseDown(app, Vector2d(30, 30), MouseModifiers{});
   const auto capture = Capture(app, 1);

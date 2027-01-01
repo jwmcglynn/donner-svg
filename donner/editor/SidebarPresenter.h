@@ -21,6 +21,7 @@
 #include "donner/base/Vector2.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/EmbeddedSvgIcon.h"
+#include "donner/editor/GeometryResizeEdit.h"
 #include "donner/editor/ImGuiIncludes.h"
 #include "donner/editor/InspectorNumericInput.h"
 #include "donner/editor/StrokeMarkerPrefabs.h"
@@ -336,6 +337,16 @@ public:
     return transformFieldRects_[static_cast<std::size_t>(field)];
   }
 
+  /// Screen rectangle of the "Scale strokes" checkbox, if the last frame drew it.
+  [[nodiscard]] std::optional<Box2d> scaleStrokesRectForTesting() const {
+    return scaleStrokesRect_;
+  }
+
+  /// Text below the "Scale strokes" checkbox for the last snapshot, or an empty text.
+  [[nodiscard]] std::string_view strokeScalingHintForTesting() const {
+    return StrokeScalingHintText(inspectorSnapshot_.strokeScalingHint);
+  }
+
   /// Last rendered screen rectangle of one raw matrix component.
   [[nodiscard]] std::optional<Box2d> matrixFieldRectForTesting(int index) const {
     return matrixFieldRects_[static_cast<std::size_t>(index)];
@@ -384,6 +395,14 @@ private:
     std::vector<TreeNodeSnapshot> children;
   };
 
+  /// What the inspector says about strokes while a resize keeps their width.
+  enum class StrokeScalingHint {
+    None,          ///< Nothing: no stroke, or its width stays.
+    Always,        ///< The stroke scales with the element in spite of the setting.
+    WhenStretched  ///< The stroke scales only if width and height change differently.
+  };
+
+  /// What the inspector shows, copied from the document.
   struct InspectorSnapshot {
     svg::SVGDocumentHandle document;       ///< Document whose values the snapshot contains.
     std::uint64_t documentGeneration = 0;  ///< Owning document generation.
@@ -406,6 +425,7 @@ private:
     bool markerListTruncated = false;
     std::string titleText;
     std::optional<Box2d> bounds;
+    StrokeScalingHint strokeScalingHint = StrokeScalingHint::None;
     std::optional<Transform2d> transform;
     std::vector<std::pair<std::string, std::string>> xmlAttributes;
     std::vector<std::pair<std::string, std::string>> computedStyle;
@@ -451,6 +471,14 @@ private:
     std::optional<RcString> sourceStyleAttributeValue;
     double fieldValue = 0.0;  ///< Current value of the active scalar field.
 
+    /// Resize by W or H that keeps the width of the stroke. Empty if the edit scales the transform.
+    std::optional<GeometryResizeEdit> geometryResize;
+    /// Document-space bounds after the last step of \ref geometryResize.
+    std::optional<Box2d> resizedBounds;
+    /// Whether commands of an earlier geometry resize were still queued at activation. The document
+    /// then has the old geometry, so a new one cannot start from it.
+    bool geometryQueuedBefore = false;
+
     /// Raw matrix components being edited for `TransformField::Matrix`.
     std::array<double, 6> matrixValues{};
     bool changed = false;  ///< Whether any mutation was queued for this edit.
@@ -474,6 +502,18 @@ private:
   void carryCommittedTransformBaseline(const svg::SVGElement& element,
                                        const TransformEditState& completed,
                                        TransformEditState& next);
+  /// Give \p next the start that the completed geometry resize leads to. Its commands may still be
+  /// queued.
+  void carryCommittedGeometryResize(const svg::SVGElement& element,
+                                    const TransformEditState& completed, TransformEditState& next);
+  /// Let an edit of W or H resize the geometry, if the setting and the element allow it.
+  /// @param previous The completed edit before this one, if its commands may still be queued.
+  static void beginGeometryResize(EditorApp& app, const TransformEditState* previous,
+                                  TransformEditState& state);
+  /// Queue the step of \ref TransformEditState::geometryResize for \p value. Returns true if a
+  /// mutation was queued.
+  bool applyGeometryResize(EditorApp& app, double value);
+  void commitGeometryResize(EditorApp& app, TransformEditState state);
   /// Bounds of @p element with the start transform of @p state, which the document may not have
   /// yet.
   static std::optional<Box2d> SettledTransformBounds(const svg::SVGElement& element,
@@ -495,8 +535,14 @@ private:
   /// Populate stroke values and marker choices for the current selection.
   void captureStrokeSnapshot(const EditorApp& app, std::span<const svg::SVGElement> selection,
                              InspectorSnapshot& inspector);
-  /// Inspector bounds for @p element, recomputed only when the element or the document changed.
-  std::optional<Box2d> cachedInspectorBounds(const EditorApp& app, const svg::SVGElement& element);
+  struct InspectorBoundsCache;
+  /// Inspector bounds and stroke hint for @p element, recomputed only when the element, the
+  /// document or the setting changed.
+  const InspectorBoundsCache& cachedInspectorBounds(const EditorApp& app,
+                                                    const svg::SVGElement& element);
+  static std::string_view StrokeScalingHintText(StrokeScalingHint hint);
+  static StrokeScalingHint ComputeStrokeScalingHint(const EditorApp& app,
+                                                    const svg::SVGElement& element);
   /// Re-scan marker IDs only when the source or root changed.
   void refreshMarkerCache(const EditorApp& app);
   void renderTreeNode(EditorApp* liveApp, const TreeNodeSnapshot& node, TreeViewState& state,
@@ -510,6 +556,9 @@ private:
   /// matrix disclosure). Returns true if a mutation was queued.
   bool renderTransformPanel(EditorApp* liveApp);
   void renderTransformHeading(bool editable) const;
+
+  /// Render the "Scale strokes" checkbox, and what it does not cover for the selected element.
+  void renderScaleStrokes(EditorApp* liveApp);
 
   /// Render the single-selection style sections (fill rule, then stroke). Returns true if a
   /// mutation was queued.
@@ -701,7 +750,7 @@ private:
   [[nodiscard]] Transform2d composeFieldTransform(const TransformEditState& state,
                                                   double value) const;
 
-  /// Queue a SetTransformCommand for the in-progress edit at @p value.
+  /// Queue the in-progress edit at @p value. Returns true if a mutation was queued.
   bool applyTransformEdit(EditorApp& liveApp, double value);
 
   /// Record the single undo entry and source writeback for a completed edit,
@@ -719,13 +768,18 @@ private:
     std::uint64_t documentGeneration = 0;  ///< Document generation they were computed in.
     std::uint64_t frameVersion = 0;        ///< Document frame version they were computed at.
     std::uint64_t domRevision = 0;         ///< DOM mutation revision they were computed at.
+    bool scaleStrokes = false;             ///< Setting that the hint was computed for.
     std::optional<Box2d> bounds;           ///< Cached Inspector bounds.
+    StrokeScalingHint strokeScalingHint = StrokeScalingHint::None;  ///< Cached hint.
   };
   std::optional<InspectorBoundsCache> inspectorBoundsCache_;
   std::optional<TransformEditState> transformEdit_;
   /// Completed baseline available only before its queued mutation flush or the next panel render.
   std::optional<CompletedTransformBaseline> completedTransformBaseline_;
   std::array<std::optional<Box2d>, 5> transformFieldRects_;
+  std::optional<Box2d> scaleStrokesRect_;
+  /// Choice made while the document was busy, applied on the next frame that has it.
+  std::optional<bool> pendingScaleStrokes_;
   std::array<std::optional<Box2d>, 6> matrixFieldRects_;
   std::optional<Box2d> strokeIncrementRect_;
   std::optional<Box2d> strokeDecrementRect_;

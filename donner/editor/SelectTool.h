@@ -25,6 +25,7 @@
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
+#include "donner/editor/GeometryResizeEdit.h"
 #include "donner/editor/PresentationPose.h"
 #include "donner/editor/SelectionTransformHandles.h"
 #include "donner/editor/Tool.h"
@@ -233,7 +234,8 @@ public:
     return result;
   }
 
-  /// Returns the current drag preview, if a drag is in progress.
+  /// Returns the current drag preview, if a drag is in progress. A resize that keeps the width of
+  /// the stroke has none, because a stretched picture of the element would show a wrong stroke.
   [[nodiscard]] std::optional<ActiveDragPreview> activeDragPreview() const;
 
   /// Preview an uncommitted timeline pose through the existing canvas composition path.
@@ -288,6 +290,13 @@ private:
                               std::span<const svg::SVGElement> selection) const;
   bool handleFocusDoubleClick(EditorApp& editor, const std::optional<svg::SVGElement>& hit);
   void finishMarquee(EditorApp& editor);
+
+  /// Let the gesture that just started resize the geometry of its element instead of scaling its
+  /// transform, if the gesture and the element allow it.
+  void beginGeometryResize(EditorApp& editor);
+
+  /// Record the geometry resize that is going on as one undo step. Does nothing if there is none.
+  void finishGeometryResize(EditorApp& editor);
   bool directSelection_ = false;
 
   /// Per-element bookkeeping for one participant in a drag. Carries the parent-local start and
@@ -343,6 +352,9 @@ private:
     /// Generation copied into \ref ActiveDragPreview for this gesture.
     std::uint64_t generation = 0;
     PresentationIdentity contentIdentity;
+    /// Resize of a single element that keeps the width of its stroke. Empty if the gesture scales
+    /// the `transform`.
+    std::optional<GeometryResizeEdit> geometryResize;
     /// Current drag delta in document coordinates, used for compositor preview.
     Vector2d currentDocumentDelta = Vector2d::Zero();
     /// Current pointer in document coordinates, paired with the preview transform.
@@ -404,6 +416,17 @@ private:
   [[nodiscard]] static std::optional<ParentFromEntityTransforms>
   parentFromEntityTransformsAfterDocumentGesture(const DragState& state,
                                                  const Transform2d& documentFromStartDocument);
+
+  /**
+   * Queue the commands that bring the participants to a new pose.
+   *
+   * @param editor Owner of the command queue.
+   * @param documentFromStartDocument Shared document-space gesture transform.
+   * @param parentFromEntityTransforms The same pose as transforms of the participants.
+   * @return False if the element cannot take the pose and keeps the last one.
+   */
+  bool queueDragPose(EditorApp& editor, const Transform2d& documentFromStartDocument,
+                     const ParentFromEntityTransforms& parentFromEntityTransforms);
 
   /// Refresh the committed reference before advancing locally projected pointer intent.
   /// @param editor Owner of the current DOM mutation queue and document frame version.

@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstdint>
 #include <optional>
+#include <ostream>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -1862,6 +1863,7 @@ TEST_F(SelectToolTest, LineEndHandleStretchesTheLineAlongItself) {
 TEST_F(SelectToolTest, CornerHandleResizeInsideTransformedAncestorUsesDocumentSpace) {
   loadSvg(kTransformedAncestorSvg);
   app.setSelection(elementById("#target"));
+  app.setScaleStrokes(true);
 
   const Transform2d documentFromElementBefore = documentFromElementOf("#target");
   const Box2d boundsBefore = worldBoundsOf("#target");
@@ -2018,6 +2020,7 @@ TEST_F(SelectToolTest, ResizeUndoRedoRestoresBounds) {
 TEST_F(SelectToolTest, ResizeGestureExposesAffinePreview) {
   loadSvg(kResizeRectSvg);
   app.setSelection(elementById("#target"));
+  app.setScaleStrokes(true);
 
   tool.onMouseDown(app, Vector2d(60.0, 40.0), MouseModifiers{});
   tool.onMouseMove(app, Vector2d(80.0, 50.0), /*buttonHeld=*/true);
@@ -2043,6 +2046,207 @@ TEST_F(SelectToolTest, ResizeGestureExposesAffinePreview) {
   EXPECT_NEAR(activeCorner.y, 50.0, 1e-6);
 
   tool.onMouseUp(app, Vector2d(80.0, 50.0));
+}
+
+struct GeometryResizeCase {
+  std::string_view name;
+  std::string_view element;  ///< Box of 40 x 20 at (30, 30).
+  std::string_view resized;  ///< After a drag of the bottom right corner by (20, 10).
+};
+
+std::ostream& operator<<(std::ostream& os, const GeometryResizeCase& value) {
+  return os << value.name;
+}
+
+/// Resizes a shape that keeps the width of its stroke.
+class SelectToolGeometryResizeTest : public SelectToolTest {
+protected:
+  static std::string Document(std::string_view element) {
+    return "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"160\" height=\"120\" "
+           "stroke=\"black\" stroke-width=\"4\">\n  " +
+           std::string(element) + "\n</svg>";
+  }
+
+  void loadTarget(std::string_view element) {
+    ASSERT_NO_FATAL_FAILURE(loadSvg(Document(element)));
+    app.setSelection(elementById(".target"));
+  }
+
+  void move(double x, double y) {
+    tool.onMouseMove(app, Vector2d(x, y), /*buttonHeld=*/true);
+    (void)app.flushFrame();
+  }
+
+  void release(double x, double y) {
+    tool.onMouseUp(app, Vector2d(x, y));
+    (void)app.flushFrame();
+  }
+
+  std::string source() { return std::string(app.document().sourceText()); }
+};
+
+class SelectToolGeometryResizeShapesTest : public SelectToolGeometryResizeTest,
+                                           public testing::WithParamInterface<GeometryResizeCase> {
+};
+
+TEST_P(SelectToolGeometryResizeShapesTest, WritesTheGeometryAndUndoesIt) {
+  ASSERT_NO_FATAL_FAILURE(loadTarget(GetParam().element));
+  tool.onMouseDown(app, Vector2d(70, 50), MouseModifiers{});
+  move(75, 52);
+  move(90, 60);
+  release(90, 60);
+
+  EXPECT_EQ(source(), Document(GetParam().resized));
+  EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(1u));
+  EXPECT_THAT(app.undoTimeline().nextUndoLabel(), testing::Optional(testing::Eq("Resize element")));
+  app.undo();
+  (void)app.flushFrame();
+  EXPECT_EQ(source(), Document(GetParam().element));
+  app.redo();
+  (void)app.flushFrame();
+  EXPECT_EQ(source(), Document(GetParam().resized));
+}
+
+TEST_P(SelectToolGeometryResizeShapesTest, ScaleStrokesWritesTheTransform) {
+  ASSERT_NO_FATAL_FAILURE(loadTarget(GetParam().element));
+  app.setScaleStrokes(true);
+  tool.onMouseDown(app, Vector2d(70, 50), MouseModifiers{});
+  move(90, 60);
+  release(90, 60);
+
+  EXPECT_THAT(elementById(".target").getAttribute("transform"), testing::Ne(std::nullopt));
+  app.undo();
+  (void)app.flushFrame();
+  EXPECT_EQ(source(), Document(GetParam().element));
+}
+
+constexpr GeometryResizeCase kGeometryResizeCases[] = {
+    {"Rect", R"(<rect class="target" x="30" y="30" width="40" height="20"/>)",
+     R"(<rect class="target" x="30" y="30" width="60" height="30"/>)"},
+    {"Ellipse", R"(<ellipse class="target" cx="50" cy="40" rx="20" ry="10"/>)",
+     R"(<ellipse class="target" cx="60" cy="45" rx="30" ry="15"/>)"},
+    {"Line", R"(<line class="target" x1="30" y1="30" x2="70" y2="50"/>)",
+     R"(<line class="target" x1="30" y1="30" x2="90" y2="60"/>)"},
+    {"Polyline", R"(<polyline class="target" points="30,30 70,50  30,50"/>)",
+     R"(<polyline class="target" points="30,30 90,60  30,60"/>)"},
+    {"Polygon", R"(<polygon class="target" points="30 30, 70 50, 30 50"/>)",
+     R"(<polygon class="target" points="30 30, 90 60, 30 60"/>)"},
+    {"Style", R"(<rect class="target" x="30" y="30" style="width: 40px; height: 20px"/>)",
+     R"(<rect class="target" x="30" y="30" style="width: 60px; height: 30px"/>)"},
+    {"TurnedRect",
+     R"svg(<rect class="target" x="30" y="-70" width="20" height="40" transform="rotate(90)"/>)svg",
+     R"svg(<rect class="target" x="30" y="-90" width="30" height="60" transform="rotate(90)"/>)svg"},
+};
+
+INSTANTIATE_TEST_SUITE_P(Shapes, SelectToolGeometryResizeShapesTest,
+                         testing::ValuesIn(kGeometryResizeCases),
+                         [](const testing::TestParamInfo<GeometryResizeCase>& info) {
+                           return std::string(info.param.name);
+                         });
+
+TEST_F(SelectToolGeometryResizeTest, StretchedCircleScalesAndReturnsToItsGeometry) {
+  constexpr std::string_view kCircle = R"(<circle class="target" cx="40" cy="40" r="10"/>)";
+  ASSERT_NO_FATAL_FAILURE(loadTarget(kCircle));
+  tool.onMouseDown(app, Vector2d(50, 50), MouseModifiers{});
+  move(70, 50);
+  EXPECT_THAT(elementById(".target").getAttribute("r"), testing::Optional(testing::Eq("10")));
+  EXPECT_FALSE(transformOf(".target").isIdentity());
+  move(60, 60);
+  release(60, 60);
+
+  EXPECT_EQ(source(), Document(R"(<circle class="target" cx="45" cy="45" r="15"/>)"));
+  app.undo();
+  (void)app.flushFrame();
+  EXPECT_EQ(source(), Document(kCircle));
+}
+
+TEST_F(SelectToolGeometryResizeTest, StretchedCircleKeepsItsGeometryAndUndoes) {
+  constexpr std::string_view kCircle = R"(<circle class="target" cx="40" cy="40" r="10"/>)";
+  ASSERT_NO_FATAL_FAILURE(loadTarget(kCircle));
+  tool.onMouseDown(app, Vector2d(50, 50), MouseModifiers{});
+  move(60, 60);
+  move(70, 50);
+  release(70, 50);
+
+  const svg::SVGElement circle = elementById(".target");
+  EXPECT_THAT(circle.getAttribute("r"), testing::Optional(testing::Eq("10")));
+  EXPECT_THAT(circle.getAttribute("transform"), testing::Ne(std::nullopt));
+  const Box2d bounds = worldBoundsOf(".target");
+  EXPECT_THAT(bounds.topLeft, Vector2NearExact(30.0, 30.0));
+  EXPECT_THAT(bounds.bottomRight, Vector2NearExact(70.0, 50.0));
+  EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(1u));
+  app.undo();
+  (void)app.flushFrame();
+  EXPECT_EQ(source(), Document(kCircle));
+}
+
+TEST_F(SelectToolGeometryResizeTest, FlippedRectKeepsAPositiveSize) {
+  ASSERT_NO_FATAL_FAILURE(
+      loadTarget(R"(<rect class="target" x="70" y="30" width="40" height="20"/>)"));
+  tool.onMouseDown(app, Vector2d(110, 50), MouseModifiers{});
+  move(50, 50);
+  release(50, 50);
+  EXPECT_EQ(source(), Document(R"(<rect class="target" x="50" y="30" width="20" height="20"/>)"));
+}
+
+TEST_F(SelectToolGeometryResizeTest, AShapeWithoutWidthKeepsTheLastStep) {
+  ASSERT_NO_FATAL_FAILURE(
+      loadTarget(R"(<rect class="target" x="30" y="30" width="40" height="20"/>)"));
+  tool.onMouseDown(app, Vector2d(70, 50), MouseModifiers{});
+  move(40, 50);
+  move(30, 50);
+  release(30, 50);
+  EXPECT_EQ(source(), Document(R"(<rect class="target" x="30" y="30" width="10" height="20"/>)"));
+}
+
+TEST_F(SelectToolGeometryResizeTest, ReturningToTheStartLeavesNoUndoStep) {
+  constexpr std::string_view kRect = R"(<rect class="target" width="40" height="20"/>)";
+  ASSERT_NO_FATAL_FAILURE(loadTarget(kRect));
+  tool.onMouseDown(app, Vector2d(0, 0), MouseModifiers{});
+  move(-20, -10);
+  EXPECT_THAT(elementById(".target").getAttribute("x"), testing::Optional(testing::Eq("-20")));
+  move(0, 0);
+  release(0, 0);
+  EXPECT_EQ(source(), Document(kRect));
+  EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(0u));
+}
+
+TEST_F(SelectToolGeometryResizeTest, AGestureWithoutReleaseGetsItsUndoStep) {
+  constexpr std::string_view kRect =
+      R"(<rect class="target" x="30" y="30" width="40" height="20"/>)";
+  ASSERT_NO_FATAL_FAILURE(loadTarget(kRect));
+  tool.onMouseDown(app, Vector2d(70, 50), MouseModifiers{});
+  move(90, 60);
+  quickClick(Vector2d(150, 110));
+  (void)app.flushFrame();
+  EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(1u));
+  app.undo();
+  (void)app.flushFrame();
+  EXPECT_EQ(source(), Document(kRect));
+}
+
+TEST_F(SelectToolGeometryResizeTest, HasNoStretchedPicture) {
+  ASSERT_NO_FATAL_FAILURE(
+      loadTarget(R"(<rect class="target" x="30" y="30" width="40" height="20"/>)"));
+  tool.onMouseDown(app, Vector2d(70, 50), MouseModifiers{});
+  move(90, 60);
+  EXPECT_THAT(tool.activeDragPreview(), testing::Eq(std::nullopt));
+  EXPECT_TRUE(tool.dragHasVisualChange());
+  const auto gesture = tool.activeGesturePreview();
+  ASSERT_THAT(gesture, testing::Optional(testing::_));
+  EXPECT_EQ(gesture->kind, SelectTool::ActiveGestureKind::Resize);
+  tool.onMouseUp(app, Vector2d(90, 60));
+}
+
+TEST_F(SelectToolGeometryResizeTest, APathScalesItsTransform) {
+  ASSERT_NO_FATAL_FAILURE(loadTarget(R"(<path class="target" d="M 30 30 H 70 V 50 Z"/>)"));
+  tool.onMouseDown(app, Vector2d(70, 50), MouseModifiers{});
+  move(90, 60);
+  EXPECT_THAT(tool.activeDragPreview(), testing::Ne(std::nullopt));
+  release(90, 60);
+  const svg::SVGElement path = elementById(".target");
+  EXPECT_THAT(path.getAttribute("d"), testing::Optional(testing::Eq("M 30 30 H 70 V 50 Z")));
+  EXPECT_THAT(path.getAttribute("transform"), testing::Ne(std::nullopt));
 }
 
 TEST_F(SelectToolTest, ShiftCornerResizePreservesAspectRatio) {

@@ -414,11 +414,13 @@ describes the editor's consumption of it.
   document-space coordinates). They submit attached-document changes through
   `EditorApp::applyMutation`; a tool may configure a detached element before placing it in an
   `InsertElement` command, but never mutates an attached live element directly. `SelectTool`
-  handles select / marquee / move / resize / rotate (emitting `SetTransform` commands); `PenTool`
-  draws and directly edits paths (Bezier anchors, corner and smooth points, handle editing, and
-  continuing or closing a path); `TextTool` places and edits text; the eyedropper samples
-  document pixels. Input is dispatched inside the render pane, mapping ImGui mouse state through
-  `ViewportState::screenToDocument` to the active tool.
+  handles select / marquee / move / resize / rotate. It emits `SetTransform` commands, except that
+  a resize of one basic shape writes the shape's geometry attributes, so the stroke keeps its width.
+  The "Scale strokes" setting turns that off. `PenTool` draws and directly edits paths (Bezier
+  anchors, corner and smooth points, handle editing, and continuing or closing a path); `TextTool`
+  places and edits text; the eyedropper samples document pixels. Input is dispatched inside the
+  render pane, mapping ImGui mouse state through `ViewportState::screenToDocument` to the active
+  tool.
 - **Source-to-canvas and canvas-to-source sync** is handled by `DocumentSyncController` and documented in
   \ref StructuredSourceEditing.
 - **Source style annotations** are computed from an immutable source copy on a
