@@ -2216,7 +2216,8 @@ TEST_P(NestedSvgOptionsTest, EmbeddedDocumentsAreSecureStaticInEveryParentMode) 
   auto parent = parseParent(SvgDataUrl(middle));
   ASSERT_THAT(parent, NoParseError());
   const auto processingMode = [](const SVGDocument& document) {
-    return document.registry().ctx().get<components::ResourceManagerContext>().processingMode();
+    const DocumentReadAccess access = document.readAccess();
+    return access.registry().ctx().get<components::ResourceManagerContext>().processingMode();
   };
   EXPECT_THAT(processingMode(parent.result()), testing::Eq(GetParam()));
 
