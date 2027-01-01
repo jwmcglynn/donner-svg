@@ -3,12 +3,29 @@
 
 #include <cstddef>
 #include <optional>
+#include <vector>
 
 #include "donner/base/DomError.h"
 #include "donner/base/Expected.h"
 #include "donner/svg/SVGGeometryElement.h"
 
 namespace donner::svg {
+
+/// One command segment returned by \ref SVGPathElement::getPathData.
+struct SVGPathSegment {
+  char type = 0;               ///< SVG path command letter (`M`, `m`, ..., `Z`).
+  std::vector<double> values;  ///< Command parameters in SVG path data order.
+
+  /// Equality operator.
+  bool operator==(const SVGPathSegment& other) const = default;
+};
+
+/// Options for \ref SVGPathElement::getPathData, matching `SVGPathDataSettings`.
+struct SVGPathDataOptions {
+  /// When true, converts relative commands, shorthand curves, quadratics, and arcs into
+  /// absolute `M`, `L`, `C`, and `Z` segments.
+  bool normalize = false;
+};
 
 /**
  * @page xml_path &lt;path&gt;
@@ -153,6 +170,20 @@ public:
    * @param spline Path spline.
    */
   void setSpline(const Path& spline);
+
+  /**
+   * Return the path's command segments, as `getPathData` of the SVG Paths draft defines it.
+   *
+   * When \p options.normalize is false, returns the authored commands parsed from \ref d()
+   * (with implicit repetitions expanded and closepath normalized to `Z`). When true, returns
+   * absolute `M`, `L`, `C`, and `Z` segments derived from \ref computedSpline(), elevating
+   * quadratic Béziers to exact cubics.
+   *
+   * @param options Controls whether segments are normalized to absolute `M`/`L`/`C`/`Z`.
+   * @return Path segments, or an empty vector when the path has no commands.
+   * @see https://svgwg.org/specs/paths/#__svg__SVGPathData__getPathData
+   */
+  std::vector<SVGPathSegment> getPathData(SVGPathDataOptions options = {}) const;
 
   /**
    * Find the path command that is \p distance along the path, as `getPathSegmentAtLength` of the

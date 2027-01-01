@@ -358,4 +358,57 @@ TEST(SVGPathElementTests, PathSegmentAtLengthErrors) {
   EXPECT_THAT(tooLong->getPathSegmentAtLength(0), IsDomError(DomErrorType::InvalidStateError));
 }
 
+TEST(SVGPathElementTests, GetPathDataRawAndNormalized) {
+  auto path = instantiateSubtreeElementAs<SVGPathElement>(
+      R"(<path d="m 10 20 10 0 h 5 v 5 q 0 10 10 10 z"/>)");
+  EXPECT_THAT(path->getPathData(),
+              ElementsAre(SVGPathSegment{'m', {10, 20}}, SVGPathSegment{'l', {10, 0}},
+                          SVGPathSegment{'h', {5}}, SVGPathSegment{'v', {5}},
+                          SVGPathSegment{'q', {0, 10, 10, 10}}, SVGPathSegment{'Z', {}}));
+
+  const std::vector<SVGPathSegment> normalized = path->getPathData({.normalize = true});
+  ASSERT_EQ(normalized.size(), 6U);
+  EXPECT_EQ(normalized[0], (SVGPathSegment{'M', {10, 20}}));
+  EXPECT_EQ(normalized[1], (SVGPathSegment{'L', {20, 20}}));
+  EXPECT_EQ(normalized[2], (SVGPathSegment{'L', {25, 20}}));
+  EXPECT_EQ(normalized[3], (SVGPathSegment{'L', {25, 25}}));
+  EXPECT_EQ(normalized[4].type, 'C');
+  ASSERT_EQ(normalized[4].values.size(), 6U);
+  EXPECT_DOUBLE_EQ(normalized[4].values[0], 25.0);
+  EXPECT_DOUBLE_EQ(normalized[4].values[1], 25.0 + 10.0 * (2.0 / 3.0));
+  EXPECT_DOUBLE_EQ(normalized[4].values[2], 35.0 - 10.0 * (2.0 / 3.0));
+  EXPECT_DOUBLE_EQ(normalized[4].values[3], 35.0);
+  EXPECT_DOUBLE_EQ(normalized[4].values[4], 35.0);
+  EXPECT_DOUBLE_EQ(normalized[4].values[5], 35.0);
+  EXPECT_EQ(normalized[5], (SVGPathSegment{'Z', {}}));
+
+  auto empty = instantiateSubtreeElementAs<SVGPathElement>("<path/>");
+  EXPECT_THAT(empty->getPathData(), testing::IsEmpty());
+  EXPECT_THAT(empty->getPathData({.normalize = true}), testing::IsEmpty());
+
+  auto partial = instantiateSubtreeElementAs<SVGPathElement>(R"(<path d="M 0 0 L 1 2 C 3 4"/>)");
+  EXPECT_THAT(partial->getPathData(),
+              ElementsAre(SVGPathSegment{'M', {0, 0}}, SVGPathSegment{'L', {1, 2}}));
+
+  auto repeated = instantiateSubtreeElementAs<SVGPathElement>(R"(<path d="M 0 0 L 10 0 Z Z"/>)");
+  EXPECT_THAT(repeated->getPathData({.normalize = true}),
+              ElementsAre(SVGPathSegment{'M', {0, 0}}, SVGPathSegment{'L', {10, 0}},
+                          SVGPathSegment{'Z', {}}, SVGPathSegment{'Z', {}}));
+
+  auto afterClose =
+      instantiateSubtreeElementAs<SVGPathElement>(R"(<path d="M 0 0 L 10 0 Z L 0 10"/>)");
+  EXPECT_THAT(afterClose->getPathData({.normalize = true}),
+              ElementsAre(SVGPathSegment{'M', {0, 0}}, SVGPathSegment{'L', {10, 0}},
+                          SVGPathSegment{'Z', {}}, SVGPathSegment{'L', {0, 10}}));
+
+  auto arc = instantiateSubtreeElementAs<SVGPathElement>(R"(<path d="M 0 0 A 10 10 0 0 1 20 0"/>)");
+  const std::vector<SVGPathSegment> normalizedArc = arc->getPathData({.normalize = true});
+  ASSERT_GE(normalizedArc.size(), 2U);
+  EXPECT_EQ(normalizedArc.front(), (SVGPathSegment{'M', {0, 0}}));
+  for (std::size_t i = 1; i < normalizedArc.size(); ++i) {
+    EXPECT_EQ(normalizedArc[i].type, 'C');
+    EXPECT_EQ(normalizedArc[i].values.size(), 6U);
+  }
+}
+
 }  // namespace donner::svg

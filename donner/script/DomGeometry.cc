@@ -6,16 +6,21 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "donner/base/Box.h"
 #include "donner/base/DomError.h"
 #include "donner/base/Expected.h"
+#include "donner/base/FormatNumber.h"
 #include "donner/base/Vector2.h"
 #include "donner/script/DomCall.h"
 #include "donner/script/DomObjects.h"
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGGraphicsElement.h"
+#include "donner/svg/SVGPathElement.h"
 #include "donner/svg/SVGSVGElement.h"
 
 namespace donner::script {
@@ -586,6 +591,203 @@ JSValue CheckMatchingRect(DomCall& call) {
                                 : svg->checkIntersection(*target, rect));
 }
 
+constexpr std::size_t kMaxPathSegments = 128 * 1024;
+constexpr std::size_t kMaxPathValues = 512 * 1024;
+
+std::optional<svg::SVGPathElement> ThisPathElement(DomCall& call) {
+  const std::optional<svg::SVGElement> element = call.thisElement();
+  const std::optional<svg::SVGPathElement> path =
+      element ? element->tryCast<svg::SVGPathElement>() : std::nullopt;
+  if (!path && element) {
+    JS_ThrowTypeError(call.context(), "Illegal invocation");
+  }
+  return path;
+}
+
+std::optional<std::size_t> PathSegmentArity(char letter) {
+  constexpr std::array<std::pair<std::string_view, std::size_t>, 5> kArities = {{
+      {"Zz", 0},
+      {"HhVv", 1},
+      {"MmLlTt", 2},
+      {"SsQq", 4},
+      {"Cc", 6},
+  }};
+  if (letter == 'A' || letter == 'a') {
+    return 7;
+  }
+  for (const auto& [letters, arity] : kArities) {
+    if (letters.find(letter) != std::string_view::npos) {
+      return arity;
+    }
+  }
+  return std::nullopt;
+}
+
+bool ReadPathDataOptions(JSContext* context, JSValueConst value,
+                         svg::SVGPathDataOptions& outOptions) {
+  outOptions = svg::SVGPathDataOptions{};
+  if (JS_IsUndefined(value) || JS_IsNull(value)) {
+    return true;
+  }
+  if (!JS_IsObject(value)) {
+    JS_ThrowTypeError(context, "Argument is not an SVGPathDataSettings object");
+    return false;
+  }
+  return ReadOptionalBool(context, value, "normalize", false, outOptions.normalize);
+}
+
+JSValue MakeSegmentObject(JSContext* context, const svg::SVGPathSegment& segment) {
+  const JSValue object = JS_NewObject(context);
+  if (JS_IsException(object)) {
+    return object;
+  }
+  if (JS_DefinePropertyValueStr(context, object, "type", JS_NewStringLen(context, &segment.type, 1),
+                                JS_PROP_C_W_E) < 0) {
+    JS_FreeValue(context, object);
+    return JS_EXCEPTION;
+  }
+  const JSValue values = JS_NewArray(context);
+  if (JS_IsException(values)) {
+    JS_FreeValue(context, object);
+    return JS_EXCEPTION;
+  }
+  for (std::size_t i = 0; i < segment.values.size(); ++i) {
+    if (JS_DefinePropertyValueUint32(context, values, static_cast<std::uint32_t>(i),
+                                     JS_NewFloat64(context, segment.values[i]),
+                                     JS_PROP_C_W_E) < 0) {
+      JS_FreeValue(context, object);
+      JS_FreeValue(context, values);
+      return JS_EXCEPTION;
+    }
+  }
+  if (JS_DefinePropertyValueStr(context, object, "values", values, JS_PROP_C_W_E) < 0) {
+    JS_FreeValue(context, object);
+    return JS_EXCEPTION;
+  }
+  return object;
+}
+
+bool ReadArrayLength(JSContext* context, JSValueConst value, const char* label,
+                     std::uint32_t& outLength) {
+  if (!JS_IsObject(value)) {
+    JS_ThrowTypeError(context, "%s is not a sequence", label);
+    return false;
+  }
+  const JSValue lengthVal = JS_GetPropertyStr(context, value, "length");
+  if (JS_IsException(lengthVal) || JS_ToUint32(context, &outLength, lengthVal) < 0) {
+    JS_FreeValue(context, lengthVal);
+    return false;
+  }
+  JS_FreeValue(context, lengthVal);
+  return true;
+}
+
+bool ReadSegmentType(JSContext* context, JSValueConst entry, char& outType, std::size_t& outArity) {
+  const JSValue typeVal = JS_GetPropertyStr(context, entry, "type");
+  if (JS_IsException(typeVal)) {
+    return false;
+  }
+  std::size_t length = 0;
+  const char* const text = JS_ToCStringLen(context, &length, typeVal);
+  JS_FreeValue(context, typeVal);
+  if (text == nullptr) {
+    return false;
+  }
+  const std::optional<std::size_t> arity = length == 1 ? PathSegmentArity(text[0]) : std::nullopt;
+  const char ch = length == 1 ? text[0] : '\0';
+  JS_FreeCString(context, text);
+  if (!arity) {
+    JS_ThrowTypeError(context, "Invalid SVG path segment type");
+    return false;
+  }
+  outType = ch;
+  outArity = *arity;
+  return true;
+}
+
+bool ReadFiniteNumberAt(JSContext* context, JSValueConst array, std::uint32_t index,
+                        double& outNumber) {
+  const JSValue item = JS_GetPropertyUint32(context, array, index);
+  const bool ok = !JS_IsException(item) && JS_ToFloat64(context, &outNumber, item) >= 0;
+  JS_FreeValue(context, item);
+  if (!ok) {
+    return false;
+  }
+  if (!std::isfinite(outNumber)) {
+    JS_ThrowTypeError(context, "SVG path segment value is not finite");
+    return false;
+  }
+  return true;
+}
+
+void AppendFormattedSegmentNumber(std::string& outD, double number, bool isArcFlag) {
+  outD.push_back(' ');
+  if (isArcFlag) {
+    outD.push_back(number != 0.0 ? '1' : '0');
+  } else {
+    outD += donner::detail::FormatNumberForSVG(number);
+  }
+}
+
+bool AppendSegmentValues(JSContext* context, JSValueConst entry, char type, std::size_t arity,
+                         std::string& outD) {
+  const JSValue valuesVal = JS_GetPropertyStr(context, entry, "values");
+  if (JS_IsException(valuesVal)) {
+    return false;
+  }
+  std::uint32_t valueCount = 0;
+  const bool lengthOk = ReadArrayLength(context, valuesVal, "Segment values", valueCount);
+  if (!lengthOk || valueCount != arity) {
+    JS_FreeValue(context, valuesVal);
+    if (lengthOk) {
+      JS_ThrowTypeError(context, "Invalid parameter count for SVG path segment");
+    }
+    return false;
+  }
+  const bool isArc = type == 'A' || type == 'a';
+  for (std::uint32_t j = 0; j < valueCount; ++j) {
+    double number = 0.0;
+    if (!ReadFiniteNumberAt(context, valuesVal, j, number)) {
+      JS_FreeValue(context, valuesVal);
+      return false;
+    }
+    AppendFormattedSegmentNumber(outD, number, isArc && (j == 3 || j == 4));
+  }
+  JS_FreeValue(context, valuesVal);
+  return true;
+}
+
+bool ReadPathDataSegment(DomCall& call, JSValueConst array, std::uint32_t index,
+                         std::size_t& totalValues, std::string& outD) {
+  const JSValue entry = JS_GetPropertyUint32(call.context(), array, index);
+  if (JS_IsException(entry)) {
+    return false;
+  }
+  if (!JS_IsObject(entry)) {
+    JS_FreeValue(call.context(), entry);
+    JS_ThrowTypeError(call.context(), "SVG path segment is not an object");
+    return false;
+  }
+  char type = 0;
+  std::size_t arity = 0;
+  const bool okType = ReadSegmentType(call.context(), entry, type, arity);
+  if (!okType || arity > kMaxPathValues - totalValues) {
+    JS_FreeValue(call.context(), entry);
+    if (okType) {
+      JS_ThrowTypeError(call.context(), "SVG path segment value limit exceeded");
+    }
+    return false;
+  }
+  totalValues += arity;
+  if (!outD.empty()) {
+    outD.push_back(' ');
+  }
+  outD.push_back(type);
+  const bool okValues = AppendSegmentValues(call.context(), entry, type, arity, outD);
+  JS_FreeValue(call.context(), entry);
+  return okValues;
+}
+
 }  // namespace
 
 JSValue CreateSvgPoint(DomCall& call) {
@@ -610,6 +812,64 @@ JSValue CheckIntersection(DomCall& call) {
 
 JSValue CheckEnclosure(DomCall& call) {
   return CheckMatchingRect<true>(call);
+}
+
+JSValue GetPathData(DomCall& call) {
+  const std::optional<svg::SVGPathElement> path = ThisPathElement(call);
+  svg::SVGPathDataOptions options;
+  if (!path || !ReadPathDataOptions(call.context(), call.argument(0), options)) {
+    return JS_EXCEPTION;
+  }
+  const std::vector<svg::SVGPathSegment> segments = path->getPathData(options);
+  const JSValue array = JS_NewArray(call.context());
+  if (JS_IsException(array)) {
+    return array;
+  }
+  for (std::size_t i = 0; i < segments.size(); ++i) {
+    if (i % 256 == 0 && !call.objects().engine().checkLimits()) {
+      JS_FreeValue(call.context(), array);
+      return DomCall::limitReached();
+    }
+    const JSValue item = MakeSegmentObject(call.context(), segments[i]);
+    if (JS_IsException(item) ||
+        JS_DefinePropertyValueUint32(call.context(), array, static_cast<std::uint32_t>(i), item,
+                                     JS_PROP_C_W_E) < 0) {
+      JS_FreeValue(call.context(), array);
+      return JS_EXCEPTION;
+    }
+  }
+  return array;
+}
+
+JSValue SetPathData(DomCall& call) {
+  std::optional<svg::SVGPathElement> path = ThisPathElement(call);
+  std::uint32_t count = 0;
+  if (!path || !ReadArrayLength(call.context(), call.argument(0), "Path data", count)) {
+    return JS_EXCEPTION;
+  }
+  if (count > kMaxPathSegments) {
+    return JS_ThrowTypeError(call.context(), "SVG path segment limit exceeded");
+  }
+  const std::size_t writtenLimit = call.objects().engine().limits().writtenBytes;
+  std::string serialized;
+  std::size_t totalValues = 0;
+  for (std::uint32_t i = 0; i < count; ++i) {
+    if (i % 256 == 0 && !call.objects().engine().checkLimits()) {
+      return DomCall::limitReached();
+    }
+    if (!ReadPathDataSegment(call, call.argument(0), i, totalValues, serialized)) {
+      return JS_EXCEPTION;
+    }
+    if (serialized.size() > writtenLimit) {
+      call.objects().engine().reachLimit(ScriptErrorType::WriteLimit);
+      return DomCall::limitReached();
+    }
+  }
+  if (!call.countWritten(serialized.size(), /*attributes=*/1)) {
+    return DomCall::limitReached();
+  }
+  path->setD(RcString(serialized));
+  return JS_UNDEFINED;
 }
 
 void AddGeometryFunctions(ClassBuilder& builder) {

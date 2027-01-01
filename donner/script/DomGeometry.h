@@ -59,6 +59,12 @@ JSValue CheckIntersection(DomCall& call);
 /// Implement `SVGSVGElement.prototype.checkEnclosure()`.
 JSValue CheckEnclosure(DomCall& call);
 
+/// Implement `SVGPathElement.prototype.getPathData()`.
+JSValue GetPathData(DomCall& call);
+
+/// Implement `SVGPathElement.prototype.setPathData()`.
+JSValue SetPathData(DomCall& call);
+
 /**
  * Create a JavaScript `DOMPoint` instance with writable `x`, `y`, `z`, and `w` properties.
  *

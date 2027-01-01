@@ -1177,15 +1177,15 @@ svg/path/interfaces/SVGAnimatedPathData-removed.svg: OK
 
 svg/path/interfaces/SVGPathSegment.svg: OK
   FAIL SVGPathSegment interface exists
-  FAIL Test path.getPathData() straight lines
-  FAIL Test path.getPathData() arc
-  FAIL Test path.getPathData() cubic
-  FAIL Test path.getPathData({normalize: true}) straight lines
-  FAIL Test path.getPathData({normalize: true}) cubic
-  FAIL Test path.getPathData({normalize: true}) quadratic
-  FAIL Test path.getPathData({normalize: true}) elliptical arc
-  FAIL Test path.getPathData({normalize: true}) degenerate arc
-  FAIL Test path.getPathData({normalize: true}) degenerate arc 2
+  PASS Test path.getPathData() straight lines
+  PASS Test path.getPathData() arc
+  PASS Test path.getPathData() cubic
+  PASS Test path.getPathData({normalize: true}) straight lines
+  PASS Test path.getPathData({normalize: true}) cubic
+  PASS Test path.getPathData({normalize: true}) quadratic
+  PASS Test path.getPathData({normalize: true}) elliptical arc
+  PASS Test path.getPathData({normalize: true}) degenerate arc
+  PASS Test path.getPathData({normalize: true}) degenerate arc 2
 
 svg/path/parsing/path-length-computed.tentative.svg: OK
   FAIL Property path-length value 'none'
