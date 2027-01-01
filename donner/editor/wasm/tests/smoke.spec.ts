@@ -6084,6 +6084,14 @@ test(
       orb,
     });
 
+    // The pointer still rests on the pad with `cursor="pointer"`.
+    const canvasCursor = () =>
+      page.evaluate(() => getComputedStyle(document.getElementById("canvas")!).cursor);
+    await expect.poll(canvasCursor, {
+      timeout: scaledMs(5000),
+      message: "Preview shows the cursor of the document",
+    }).toBe("pointer");
+
     // The pulse frame above shows a wider orb, so an orb of the first place and size is the one
     // that Edit restored.
     await page.mouse.click(editCenter.x, editCenter.y);
@@ -6095,6 +6103,11 @@ test(
       );
     }, { timeout: scaledMs(5000), message: "Edit restores the orb's first place and size" })
       .toBeLessThan(0.5);
+    await page.mouse.move(box.x + originX + 456 * scale, box.y + originY + 314 * scale);
+    await expect.poll(canvasCursor, {
+      timeout: scaledMs(5000),
+      message: "Edit shows the cursor of the tool",
+    }).toMatch(/^url\(/);
     expect(fatalMessages).toEqual([]);
   },
 );
