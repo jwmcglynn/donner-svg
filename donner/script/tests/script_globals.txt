@@ -4,6 +4,7 @@ global:
   AsyncDisposableStack
   BigInt
   Boolean
+  CSS
   CSSImportRule
   CSSRule
   CSSRuleList
@@ -467,6 +468,8 @@ global.URL:
   name
   parse
   prototype
+global.CSS:
+  supports
 global.[[Prototype]]:
   __defineGetter__
   __defineSetter__
