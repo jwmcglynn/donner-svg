@@ -191,6 +191,8 @@ HOSTED_EDITOR_BROWSER_NAMES = (
 )
 EDITOR_BROWSER = {BROWSER_PACKAGE + name for name in HOSTED_EDITOR_BROWSER_NAMES}
 EDITOR_BROWSER.add(BROWSER_PACKAGE + "chromium_editor_jspi_startup_test")
+EDITOR_BROWSER.update(BROWSER_PACKAGE + browser + "_script_call_stack_test"
+                      for browser in ("chromium", "firefox", "webkit"))
 NATIVE_BROWSER = {ARCHIVE} | HEADED | EDITOR_BROWSER
 
 

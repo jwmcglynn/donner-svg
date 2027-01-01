@@ -1,0 +1,182 @@
+Make small functions of the parser part of their callers.
+
+A browser needs several hundred bytes of its stack for each call, before any local variable. An
+expression in parentheses went through many small functions, so nested code reached the stack limit
+early.
+
+- In WebAssembly, the compiler puts the functions marked with `PARSER_INLINE` into their callers.
+- It cannot do this for a function that calls itself. The functions for unary and binary operators
+  therefore have a part that calls the function instead of itself. Only the first operand uses it.
+- `js_parse_coalesce_expr` parses the first operand, and then the rest of `&&` and of `||`. Before,
+  the first operand went through `js_parse_logical_and_or` twice.
+
+Apply this patch after quickjs-count-active-calls.patch.
+
+diff --git a/quickjs.c b/quickjs.c
+index c474c2b..693104b 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -25334,6 +25334,17 @@ static int add_private_class_field(JSParseState *s, JSFunctionDef *fd,
+     return idx;
+ }
+ 
++/* In a browser, each call needs several hundred bytes of the stack before any
++   local variable. So the small functions that nested expressions go through
++   are part of their callers there. The compiler cannot do this for a function
++   that calls itself. Such a function has a part with the suffix _inline, which
++   calls the function instead of itself. */
++#if defined(__wasm__)
++#define PARSER_INLINE __attribute__((always_inline))
++#else
++#define PARSER_INLINE
++#endif
++
+ static __exception int js_parse_expr(JSParseState *s);
+ static __exception int js_parse_function_decl(JSParseState *s,
+                                               JSParseFunctionEnum func_type,
+@@ -27085,7 +27096,7 @@ static void put_lvalue(JSParseState *s, int opcode, int scope,
+     }
+ }
+ 
+-static __exception int js_parse_expr_paren(JSParseState *s)
++static PARSER_INLINE __exception int js_parse_expr_paren(JSParseState *s)
+ {
+     if (js_parse_expect(s, '('))
+         return -1;
+@@ -28450,7 +28461,8 @@ static __exception int js_parse_var(JSParseState *s, int parse_flags, int tok,
+                                     bool export_flag);
+ 
+ /* allowed parse_flags: PF_POW_ALLOWED, PF_POW_FORBIDDEN */
+-static __exception int js_parse_unary(JSParseState *s, int parse_flags)
++static PARSER_INLINE __exception int js_parse_unary_inline(JSParseState *s,
++                                                          int parse_flags)
+ {
+     int op;
+ 
+@@ -28576,6 +28588,11 @@ static __exception int js_parse_unary(JSParseState *s, int parse_flags)
+     return 0;
+ }
+ 
++static __exception int js_parse_unary(JSParseState *s, int parse_flags)
++{
++    return js_parse_unary_inline(s, parse_flags);
++}
++
+ static __exception int js_parse_expr_binary(JSParseState *s, int level,
+                                             int parse_flags);
+ 
+@@ -28720,8 +28737,9 @@ static __exception int js_parse_expr_binary_level(JSParseState *s, int level,
+ /* Parse the levels in a loop. With a recursive call for each level, an
+    expression in parentheses would need much more stack.
+    allowed parse_flags: PF_IN_ACCEPTED */
+-static __exception int js_parse_expr_binary(JSParseState *s, int level,
+-                                            int parse_flags)
++static PARSER_INLINE __exception int js_parse_expr_binary_inline(JSParseState *s,
++                                                                int level,
++                                                                int parse_flags)
+ {
+     int i;
+ 
+@@ -28747,7 +28765,7 @@ static __exception int js_parse_expr_binary(JSParseState *s, int level,
+         JS_FreeAtom(s->ctx, atom);
+         i = 5;
+     } else {
+-        if (js_parse_unary(s, PF_POW_ALLOWED))
++        if (js_parse_unary_inline(s, PF_POW_ALLOWED))
+             return -1;
+         i = 1;
+     }
+@@ -28758,19 +28776,19 @@ static __exception int js_parse_expr_binary(JSParseState *s, int level,
+     return 0;
+ }
+ 
+-/* allowed parse_flags: PF_IN_ACCEPTED */
++static __exception int js_parse_expr_binary(JSParseState *s, int level,
++                                            int parse_flags)
++{
++    return js_parse_expr_binary_inline(s, level, parse_flags);
++}
++
++/* Parse the operators && or ||. The caller has parsed the first operand, and
++   for || also its && operators. allowed parse_flags: PF_IN_ACCEPTED */
+ static __exception int js_parse_logical_and_or(JSParseState *s, int op,
+                                                int parse_flags)
+ {
+     int label1;
+ 
+-    if (op == TOK_LAND) {
+-        if (js_parse_expr_binary(s, 8, parse_flags))
+-            return -1;
+-    } else {
+-        if (js_parse_logical_and_or(s, TOK_LAND, parse_flags))
+-            return -1;
+-    }
+     if (s->token.val == op) {
+         label1 = new_label(s);
+ 
+@@ -28781,10 +28799,9 @@ static __exception int js_parse_logical_and_or(JSParseState *s, int op,
+             emit_goto(s, op == TOK_LAND ? OP_if_false : OP_if_true, label1);
+             emit_op(s, OP_drop);
+ 
+-            if (op == TOK_LAND) {
+-                if (js_parse_expr_binary(s, 8, parse_flags))
+-                    return -1;
+-            } else {
++            if (js_parse_expr_binary(s, 8, parse_flags))
++                return -1;
++            if (op == TOK_LOR) {
+                 if (js_parse_logical_and_or(s, TOK_LAND, parse_flags))
+                     return -1;
+             }
+@@ -28800,10 +28817,14 @@ static __exception int js_parse_logical_and_or(JSParseState *s, int op,
+     return 0;
+ }
+ 
+-static __exception int js_parse_coalesce_expr(JSParseState *s, int parse_flags)
++static PARSER_INLINE __exception int js_parse_coalesce_expr(JSParseState *s, int parse_flags)
+ {
+     int label1;
+ 
++    if (js_parse_expr_binary_inline(s, 8, parse_flags))
++        return -1;
++    if (js_parse_logical_and_or(s, TOK_LAND, parse_flags))
++        return -1;
+     if (js_parse_logical_and_or(s, TOK_LOR, parse_flags))
+         return -1;
+     if (s->token.val == TOK_DOUBLE_QUESTION_MARK) {
+@@ -28828,7 +28849,7 @@ static __exception int js_parse_coalesce_expr(JSParseState *s, int parse_flags)
+ }
+ 
+ /* allowed parse_flags: PF_IN_ACCEPTED */
+-static __exception int js_parse_cond_expr(JSParseState *s, int parse_flags)
++static PARSER_INLINE __exception int js_parse_cond_expr(JSParseState *s, int parse_flags)
+ {
+     int label1, label2;
+ 
+@@ -29138,7 +29159,7 @@ static __exception int js_parse_assign_expr(JSParseState *s)
+ }
+ 
+ /* allowed parse_flags: PF_IN_ACCEPTED */
+-static __exception int js_parse_expr2(JSParseState *s, int parse_flags)
++static PARSER_INLINE __exception int js_parse_expr2(JSParseState *s, int parse_flags)
+ {
+     bool comma = false;
+     for(;;) {
+@@ -29162,7 +29183,7 @@ static __exception int js_parse_expr2(JSParseState *s, int parse_flags)
+     return 0;
+ }
+ 
+-static __exception int js_parse_expr(JSParseState *s)
++static PARSER_INLINE __exception int js_parse_expr(JSParseState *s)
+ {
+     return js_parse_expr2(s, PF_IN_ACCEPTED);
+ }
+@@ -38810,7 +38831,7 @@ done:
+     return -1;
+ }
+ 
+-static __exception int js_parse_function_decl(JSParseState *s,
++static PARSER_INLINE __exception int js_parse_function_decl(JSParseState *s,
+                                               JSParseFunctionEnum func_type,
+                                               JSFunctionKindEnum func_kind,
+                                               JSAtom func_name,
