@@ -255,7 +255,7 @@ async function readPinchPresentationState(page: Page): Promise<PinchPresentation
 
 /**
  * Request editor frames until the probe in \p owner has seen one written to the canvas. A capture
- * needs that, and an idle editor that was drawn before the probe was installed writes none.
+ * needs that.
  */
 async function expectProbedCanvasFrame(
   page: Page,
@@ -676,10 +676,12 @@ test.describe("composited output invariants", () => {
     // There is no element whose box tracks the zoom: the canvas is the window.
     test.setTimeout(scaledMs(60_000));
     const failures = await openEditor(page);
+    // Watch the canvas before the sample opens. Once the sample is drawn, the editor can stay idle
+    // and write no frame that a later probe would see.
+    await expectSurfaceFrameProbeReady(page);
     const { editorBounds } = await openDonnerSplash(page);
     const at = await parkPointerOverPane(page, editorBounds);
 
-    await expectSurfaceFrameProbeReady(page);
     const owner = await findProbedCanvasApplicationWorker(page);
     expect(owner, "the pinch parity case must find the application canvas owner").not.toBeNull();
     if (owner === null) return;
