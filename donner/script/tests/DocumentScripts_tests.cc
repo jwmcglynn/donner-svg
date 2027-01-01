@@ -37,6 +37,7 @@ using svg::SVGElement;
 using svg::parser::SVGParser;
 using testing::ElementsAre;
 using testing::Eq;
+using testing::Field;
 using testing::Gt;
 using testing::HasSubstr;
 using testing::IsEmpty;
@@ -298,6 +299,15 @@ TEST_F(DocumentScriptsTest, AnErrorEndsOnlyOneScript) {
   Send(document, "root", "click");
   EXPECT_THAT(Reasons(document.takeScriptDiagnostics()), ElementsAre(HasSubstr("Error: click")));
   EXPECT_THAT(document.takeScriptDiagnostics(), IsEmpty());
+}
+
+TEST_F(DocumentScriptsTest, KindOfAnErrorSaysIfAllScriptsEnded) {
+  const auto kind = [](DiagnosticKind value) { return Field(&ParseDiagnostic::kind, value); };
+  SVGDocument document = parse(Source("", "onclick='throw 1' onfocus='for (;;) {}'"));
+  Send(document, "root", "click");
+  Send(document, "root", "focus");
+  EXPECT_THAT(document.takeScriptDiagnostics(),
+              ElementsAre(kind(DiagnosticKind::ScriptError), kind(DiagnosticKind::ScriptsStopped)));
 }
 
 TEST_F(DocumentScriptsTest, KeepsAtMostOneHundredErrors) {

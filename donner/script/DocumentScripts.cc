@@ -119,9 +119,20 @@ std::vector<ElementScript> ReadScripts(const svg::SVGDocument& document, const S
   return result;
 }
 
+/// Get what an error is about. Every error that is not listed is a limit, which ends the engine.
+DiagnosticKind KindOf(ScriptErrorType type) {
+  switch (type) {
+    case ScriptErrorType::Exception:
+    case ScriptErrorType::SourceTooLong: return DiagnosticKind::ScriptError;
+    case ScriptErrorType::StackTooSmall: return DiagnosticKind::ScriptLowStack;
+    default: return DiagnosticKind::ScriptsStopped;
+  }
+}
+
 ParseDiagnostic ToDiagnostic(const ScriptError& error, SourceRange location) {
   const std::string line = error.line ? " in line " + std::to_string(*error.line) : std::string();
-  return ParseDiagnostic::Warning(RcString("Script error" + line + ": " + error.message), location);
+  return ParseDiagnostic::Warning(RcString("Script error" + line + ": " + error.message), location,
+                                  KindOf(error.type));
 }
 
 /**
@@ -186,13 +197,14 @@ void DocumentScripts::runElements(const svg::SVGDocument& document, const Script
   for (const ElementScript& script : ReadScripts(document, limits, addLineNumbers)) {
     if (script.notSupported) {
       if (!script.notSupported->empty()) {
-        addDiagnostic(ParseDiagnostic::Warning(RcString(*script.notSupported), script.location));
+        addDiagnostic(ParseDiagnostic::Warning(RcString(*script.notSupported), script.location,
+                                               DiagnosticKind::ScriptError));
       }
       continue;
     }
     if (std::chrono::steady_clock::now() >= end) {
-      addDiagnostic(
-          ParseDiagnostic::Warning("The scripts together reached the time limit", script.location));
+      addDiagnostic(ParseDiagnostic::Warning("The scripts together reached the time limit",
+                                             script.location, DiagnosticKind::ScriptError));
       return;
     }
     const std::optional<ScriptError> error =
@@ -271,7 +283,7 @@ void RunDocumentScripts(svg::SVGDocument& document, const ScriptLimits& limits,
   std::vector<ParseDiagnostic> diagnostics = scripts->takeDiagnostics();
   if (!scripts->started() && diagnostics.empty()) {
     warnings.add(ParseDiagnostic::Warning("Scripts need a higher memory or time limit to start",
-                                          NoLocation()));
+                                          NoLocation(), DiagnosticKind::ScriptsStopped));
   }
   for (ParseDiagnostic& diagnostic : diagnostics) {
     warnings.add(std::move(diagnostic));

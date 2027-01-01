@@ -188,7 +188,8 @@ _RULES: List[_Rule] = [
     ),
     _Rule(
         pattern=re.compile(
-            r"\bSVGParser::Parse(?:SVG|XMLDocument)\s*\((?![^;]*\b(?:Editor|PreviewCopy)ParseOptions\(\))"
+            r"\bSVGParser::Parse(?:SVG|XMLDocument)\s*\("
+            r"(?![^;]*\b(?:EditorParseOptions\(\)|PreviewCopyParseOptions\())"
         ),
         description="SVG parsed in the editor without EditorParseOptions()",
         remediation=(
@@ -1145,7 +1146,6 @@ _UNLINKED_TODO_ALLOWLIST: Dict[str, int] = {
     "donner/svg/components/shadow/ComputedShadowTreeComponent.h": 1,
     "donner/svg/components/shadow/ShadowTreeSystem.cc": 1,
     "donner/svg/components/text/TextSystem.cc": 1,
-    "donner/svg/compositor/LayerResolver.cc": 1,
     "donner/svg/core/tests/Path_tests.cc": 4,
     "donner/svg/parser/tests/PointsListParser_tests.cc": 1,
     "donner/svg/parser/tests/SVGParser_tests.cc": 3,
@@ -1171,6 +1171,9 @@ _CLASSIFIED_COMMENT_PATHS: Tuple[str, ...] = (
     "donner/base/tasks/",
     "donner/css/",
     "donner/svg/components/filter/",
+    "donner/svg/graph/",
+    "donner/svg/renderer/benchmarks/",
+    "donner/svg/renderer/wasm/",
 )
 
 

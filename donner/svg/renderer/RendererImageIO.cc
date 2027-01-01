@@ -11,8 +11,9 @@ namespace {
 /// Returns the row stride in bytes, or zero if the span or encoder dimensions are invalid.
 int PngRowStride(std::span<const uint8_t> pixels, int width, int height, size_t strideInPixels) {
   constexpr int kMaxInt = std::numeric_limits<int>::max();
-  // stb_image_write keeps row offsets, filter scores, filtered input sizes, and stretchy-buffer
-  // capacities in signed ints. Stay within every one of those arithmetic domains before calling it.
+  // INVARIANT: stb_image_write keeps row offsets, filter scores, filtered input sizes and
+  // stretchy-buffer capacities in signed ints. Every limit below must hold before it is called, or
+  // a large image overflows one of them.
   constexpr size_t kMaxFilteredBytes = (static_cast<size_t>(kMaxInt) - 32'766u) / 2u;
   constexpr size_t kMaxScoredRowBytes = static_cast<size_t>(kMaxInt) / 128u;
   if (width <= 0 || height <= 0 || static_cast<size_t>(width) > kMaxScoredRowBytes / 4u) {

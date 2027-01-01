@@ -737,6 +737,32 @@ TEST(EditorShellTest, LoadFailureNoticeNamesTheElementLimitOrTheParseError) {
             "The SVG could not be parsed.");
 }
 
+TEST(EditorShellTest, PreviewScriptMessageSaysHowToGoOn) {
+  const auto message = [](std::string_view reason, DiagnosticKind kind) {
+    return internal::PreviewScriptMessageFor(
+        ParseDiagnostic::Warning(RcString(reason), FileOffset::Offset(0), kind));
+  };
+  EXPECT_EQ(message("Script error: The script takes too long", DiagnosticKind::ScriptsStopped),
+            "Script error: The script takes too long. All scripts of this document stopped. Click "
+            "Edit, then Preview to start them again.");
+  EXPECT_EQ(message("Script error: Scripts need 64 KiB", DiagnosticKind::ScriptLowStack),
+            "The scripts of this document stopped, because the editor has too little free stack "
+            "memory for them. This is a fault of the editor, not of the document.");
+  EXPECT_EQ(message("Script error in line 3: Error: a\nb", DiagnosticKind::ScriptError),
+            "Script error in line 3: Error: a");
+}
+
+TEST(EditorShellTest, PreviewScriptMessageCutsALongTextBetweenCharacters) {
+  const std::string text(159, 'a');
+  const auto message = [](const std::string& reason) {
+    return internal::PreviewScriptMessageFor(ParseDiagnostic::Warning(
+        RcString(reason), FileOffset::Offset(0), DiagnosticKind::ScriptError));
+  };
+  EXPECT_EQ(message(text + "b"), text + "b");
+  EXPECT_EQ(message(text + "bc"), text + "b...");
+  EXPECT_EQ(message(text + "\u00E9"), text + "...") << "The last character has two bytes";
+}
+
 TEST(EditorShellTest, OpenSaveAndRevertUpdateDocumentAndSourceState) {
   gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {

@@ -31,6 +31,7 @@
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLParser.h"
 #include "donner/editor/CommandQueue.h"
+#include "donner/script/ScriptLimits.h"
 #include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/source/SourceView.h"
@@ -183,11 +184,22 @@ public:
    */
   void startPreview();
 
+  /// Set what the scripts of the next \ref startPreview can use. The default limits measure real
+  /// time, so a busy computer can end a script that does little.
+  void setPreviewScriptLimits(const script::ScriptLimits& limits) { previewScriptLimits_ = limits; }
+
   /// End what \ref startPreview started, and throw the copy away.
   void endPreview();
 
   /// Whether \ref presentedDocument is a copy that runs scripts.
   [[nodiscard]] bool isPreviewCopyPresented() const { return preview_.has_value(); }
+
+  /// The error of the scripts to show to the user: the one that stopped them, or else the last one
+  /// since \ref startPreview. Empty if there was none. A script writes the text of its exceptions.
+  [[nodiscard]] const std::optional<ParseDiagnostic>& previewScriptError() const
+      UTILS_LIFETIME_BOUND {
+    return previewScriptError_;
+  }
 
   /**
    * Send the DOM events for an action of a pointer to the copy that runs scripts. This thread must
@@ -474,7 +486,10 @@ private:
 
   /// Parse the text of \ref sourceView_ as a document that runs its scripts.
   /// @pre \ref sourceView_ has a value.
-  ParseResult<svg::SVGDocument> parsePreviewCopy() const;
+  ParseResult<svg::SVGDocument> parsePreviewCopy(ParseWarningSink& sink) const;
+
+  /// Update \ref previewScriptError with those of \p diagnostics that are about scripts.
+  void notePreviewScriptErrors(std::span<const ParseDiagnostic> diagnostics);
 
   /// A copy of the document that runs its scripts.
   struct ScriptPreview {
@@ -487,6 +502,8 @@ private:
 
   std::optional<svg::source::SourceView> sourceView_;
   std::optional<ScriptPreview> preview_;
+  std::optional<ParseDiagnostic> previewScriptError_;
+  script::ScriptLimits previewScriptLimits_;
   RcString documentUrl_;             //!< URL of the open document, or empty.
   bool documentUrlPending_ = false;  //!< \ref sourceView_ does not have \ref documentUrl_ yet.
   CommandQueue queue_;

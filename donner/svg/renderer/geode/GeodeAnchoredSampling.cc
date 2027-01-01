@@ -30,7 +30,8 @@ bool SplitTexelCoordinate(double coordinate, int& whole, float& fraction) {
   whole = static_cast<int>(floored);
   fraction = static_cast<float>(remainder);
   if (fraction >= 1.0f) {
-    // A remainder just below one can round up to one in single precision.
+    // INVARIANT: Keep the fraction below 1. A remainder just below 1 can round up to it in single
+    // precision.
     whole += 1;
     fraction = 0.0f;
   }
@@ -66,7 +67,6 @@ std::optional<AnchoredTexelRows> AnchoredTexelRowsFor(const Transform2d& targetF
   const Vector2d anchorTexel = texelFromTarget.transformPosition(Vector2d(anchor.x, anchor.y));
 
   AnchoredTexelRows rows;
-  // Transform2d stores [a b c d e f] with x' = a*x + c*y + e and y' = b*x + d*y + f.
   rows.linear = {
       static_cast<float>(texelFromTarget.data[0]), static_cast<float>(texelFromTarget.data[2]),
       static_cast<float>(texelFromTarget.data[1]), static_cast<float>(texelFromTarget.data[3])};

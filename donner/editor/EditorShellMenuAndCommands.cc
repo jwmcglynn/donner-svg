@@ -1154,6 +1154,7 @@ void EditorShell::resetPreviewPointer() {
   previewPressedDoubleClick_ = false;
   previewPressedPoint_.reset();
   previewPointerOverflow_ = false;
+  previewCursor_ = {};
 }
 
 namespace {
@@ -1353,6 +1354,28 @@ bool EditorShell::canApplyPreviewPointerInput() const {
   return animationPreview_ && !animationResetPending_ && animationFramePresented() &&
          !renderCoordinator_.renderWorker().isBusy() &&
          animationPreviewDocumentGeneration_ == app_.document().documentGeneration();
+}
+
+void EditorShell::updatePreviewCursor() {
+  // INVARIANT: The query waits for the document. Skip the frame if another thread has it, or this
+  // thread stops until that one is done.
+  if (!previewPointerInput_.documentPoint || !canApplyPreviewPointerInput() ||
+      previewPointerInput_.documentGeneration != app_.document().documentGeneration() ||
+      !app_.document().presentedDocument().tryWriteAccess()) {
+    return;
+  }
+  const PreviewCursor::Query query{
+      .documentPoint = *previewPointerInput_.documentPoint,
+      .frameVersion = app_.document().currentFrameVersion(),
+      .deviceScaleFactor = RotateCursorSet::DocumentCursorScale(window_.contentScale().x),
+  };
+  SetImGuiOsCursorManagementEnabled(
+      !previewCursor_.update(app_.document().presentedDocument(), query, rotateCursorSet_));
+}
+
+bool EditorShell::keepsCanvasCursor(bool showPanCursor) const {
+  return showPanCursor ||
+         (previewPointerInput_.point.has_value() && rotateCursorSet_.showsDocumentCursor());
 }
 
 bool EditorShell::hasPreviewPointerChanges() const {
@@ -1971,6 +1994,24 @@ bool PreviewTimeSlider(double& seconds, double limit, float width) {
 }
 }  // namespace
 
+void EditorShell::renderPreviewScriptMessage() {
+  const std::optional<ParseDiagnostic>& error = app_.document().previewScriptError();
+  std::string message = error ? internal::PreviewScriptMessageFor(*error) : std::string();
+  if (message != previewScriptMessage_) {
+    previewScriptMessage_ = std::move(message);
+    // INVARIANT: This frame only measures the text, and the next one has room for it.
+    window_.wakeEventLoop();
+  }
+  if (previewScriptMessage_.empty()) {
+    return;
+  }
+  ImGui::PushStyleColor(ImGuiCol_Text, EditorTheme::Active().warning);
+  ImGui::PushTextWrapPos(0.0f);
+  ImGui::TextUnformatted(previewScriptMessage_.c_str());
+  ImGui::PopTextWrapPos();
+  ImGui::PopStyleColor();
+}
+
 void EditorShell::renderPreviewTransport() {
   if (!animationPreview_ || contentOnlyCaptureThisFrame_ || showSamplePicker_) {
     return;
@@ -1994,6 +2035,7 @@ void EditorShell::renderPreviewTransport() {
                    ImGuiWindowFlags_NoFocusOnAppearing);
   ImGui::PopStyleColor();
   ImGui::PopStyleVar(2);
+  renderPreviewScriptMessage();
   const double now = AnimationPreviewClockSeconds();
   if (TransportButton("##preview_play", previewPaused_ ? TransportIcon::Play : TransportIcon::Pause,
                       previewPaused_ ? "Play" : "Pause")) {

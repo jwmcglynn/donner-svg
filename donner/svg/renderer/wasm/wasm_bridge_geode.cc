@@ -62,8 +62,6 @@ uint8_t* CopySnapshot(const donner::svg::RendererBitmap& bitmap, int width, int 
     return nullptr;
   }
 
-  // Copy rows, handling potential stride differences between the renderer's
-  // rowBytes and the tightly-packed output expected by the caller.
   for (int y = 0; y < height; ++y) {
     const size_t srcOffset = static_cast<size_t>(y) * bitmap.rowBytes;
     const size_t dstOffset = static_cast<size_t>(y) * dstRowBytes;
@@ -85,11 +83,9 @@ int donner_prepare_resources() {
 }
 #endif
 
-void donner_geode_init() {
-  // Reserved for future use. WebGPU device creation happens lazily on
-  // first render because the browser's adapter/device request is async
-  // and requires ASYNCIFY yield.
-}
+/// Reserved for future use. It does not create the WebGPU device. The first render does, because
+/// the adapter and device requests of the browser are asynchronous and need an ASYNCIFY yield.
+void donner_geode_init() {}
 
 uint8_t* donner_geode_render_svg_len(const char* svgText, size_t svgTextSize, int width,
                                      int height) {
@@ -139,7 +135,6 @@ uint8_t* donner_geode_render_svg_len(const char* svgText, size_t svgTextSize, in
   }
 #endif
 
-  // Parse the SVG document.
   std::cerr << "[wasm] parsing SVG (" << svgTextSize << " bytes)" << std::endl;
   ParseWarningSink warnings;
   ParseResult<SVGDocument> maybeDocument =
@@ -154,18 +149,12 @@ uint8_t* donner_geode_render_svg_len(const char* svgText, size_t svgTextSize, in
   SVGDocument document = std::move(maybeDocument.result());
   document.setCanvasSize(width, height);
 
-  // Render using the Geode (WebGPU) backend. Under Emscripten the
-  // RendererGeode constructor calls GeodeDevice::CreateHeadless() which
-  // requests an adapter and device - these are async in the browser and
-  // require ASYNCIFY to complete synchronously.
   std::cerr << "[wasm] constructing RendererGeode (will acquire WebGPU device)" << std::endl;
   RendererGeode renderer(/*verbose=*/true);
   std::cerr << "[wasm] RendererGeode constructed; calling draw()" << std::endl;
   renderer.draw(document);
   std::cerr << "[wasm] draw() returned; calling takeSnapshot()" << std::endl;
 
-  // Take a snapshot to get RGBA pixel data. This submits a GPU→CPU copy
-  // and maps the readback buffer, which again requires ASYNCIFY yield.
   RendererBitmap bitmap = renderer.takeSnapshot();
   std::cerr << "[wasm] takeSnapshot() returned; pixels.size=" << bitmap.pixels.size()
             << " rowBytes=" << bitmap.rowBytes << std::endl;

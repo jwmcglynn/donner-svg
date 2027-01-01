@@ -119,11 +119,8 @@ SourceEditFailureReason FailureReasonOf(DiagnosticKind kind) {
     case DiagnosticKind::NodeLimit: return SourceEditFailureReason::TreeNodeLimit;
     case DiagnosticKind::DepthLimit: return SourceEditFailureReason::TreeDepthLimit;
     case DiagnosticKind::AttributeLimit: return SourceEditFailureReason::ParsedPayloadLimit;
-    case DiagnosticKind::General:
-    case DiagnosticKind::UnclosedSection:
-    case DiagnosticKind::UnclosedElement: return SourceEditFailureReason::ParseError;
+    default: return SourceEditFailureReason::ParseError;
   }
-  return SourceEditFailureReason::ParseError;
 }
 
 void RecordDiagnosticFailure(const ParseDiagnostic& diagnostic, SourceEditResult& outResult) {

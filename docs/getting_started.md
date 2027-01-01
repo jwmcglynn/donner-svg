@@ -307,7 +307,9 @@ After parsing, scripts run when the application sends something to the document:
   without this call no timer runs.
 
 Errors during parsing go to the `ParseWarningSink`. Get later ones from
-`SVGDocument::takeScriptDiagnostics()`. A script writes the text of its errors, so do not trust it.
+`SVGDocument::takeScriptDiagnostics()`. If `ParseDiagnostic::kind` is `ScriptsStopped` or
+`ScriptLowStack`, all scripts of the document ended. A script writes the text of its errors, so do
+not trust it.
 
 There are two ways to keep scripts from running:
 

@@ -63,6 +63,7 @@
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/editor/tests/CompositorDebugPanelTestAccess.h"
 #include "donner/editor/tests/ImGuiPopupTestUtils.h"
+#include "donner/editor/tests/PreviewScriptTestUtils.h"
 #include "donner/editor/tests/RenderCoordinatorTestAccess.h"
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGRectElement.h"
@@ -189,7 +190,9 @@ class EditorShellTestAccess {
 public:
   using NativeSaveOutcome = EditorShell::NativeSaveOutcome;
 
+  /// Scripts get \ref PreviewScriptTestLimits.
   static void SetAnimationPreview(EditorShell& shell, bool enabled) {
+    shell.app_.document().setPreviewScriptLimits(PreviewScriptTestLimits());
     shell.setAnimationPreview(enabled);
   }
   static void SeekPausedPreview(EditorShell& shell, double seconds) {
@@ -604,6 +607,7 @@ public:
   }
 
   static void RenderPasteError(EditorShell& shell) { shell.renderPasteError(); }
+  static void RenderPreviewTransport(EditorShell& shell) { shell.renderPreviewTransport(); }
 
   static std::optional<float> NextPasteErrorWake(const EditorShell& shell) {
     return shell.nextPasteErrorWake();

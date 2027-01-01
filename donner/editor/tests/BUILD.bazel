@@ -304,6 +304,13 @@ _EDITOR_SHELL_TEST_DEPS = [
 ]
 
 donner_cc_library(
+    name = "preview_script_test_utils",
+    testonly = 1,
+    hdrs = ["PreviewScriptTestUtils.h"],
+    deps = ["//donner/script:script_limits"],
+)
+
+donner_cc_library(
     name = "editor_shell_test_fixture",
     # Depends on Geode-only editor libraries.
     variant_neutral = False,
@@ -311,6 +318,7 @@ donner_cc_library(
     srcs = ["EditorShellTestFixture.cc"],
     hdrs = ["EditorShellTestFixture.h"],
     deps = _EDITOR_SHELL_TEST_DEPS + [
+        ":preview_script_test_utils",
         "//donner/svg/renderer/geode:test_gpu_wait_limit",
     ],
 )
@@ -996,6 +1004,7 @@ donner_cc_test(
     srcs = ["AsyncSVGDocument_tests.cc"],
     deps = [
         ":bitmap_golden_compare",
+        ":preview_script_test_utils",
         "//donner/base:threading_config",
         "//donner/base/encoding:base64",
         "//donner/editor:async_svg_document",
@@ -2447,6 +2456,7 @@ donner_cc_test(
         "FrameMissTelemetry_tests.cc",
         "KeyboardShortcutPolicy_tests.cc",
         "NativeWindowChrome_tests.cc",
+        "PreviewCursor_tests.cc",
         "RopeSimulation_tests.cc",
         "RotateCursorSet_tests.cc",
         "SelectionTransformHandles_tests.cc",
@@ -2475,6 +2485,7 @@ donner_cc_test(
         "//donner/editor:keyboard_shortcut_policy",
         "//donner/editor:menu_bar_presenter",
         "//donner/editor:native_window_chrome",
+        "//donner/editor:preview_cursor",
         "//donner/editor:rope_simulation",
         "//donner/editor:rotate_cursor_set",
         "//donner/editor:selection_transform_handles",
@@ -2486,7 +2497,9 @@ donner_cc_test(
         "//donner/editor:transform_syntax_preserving",
         "//donner/editor:viewport_interaction_controller",
         "//donner/editor:xml_autocomplete",
+        "//donner/svg",
         "//donner/svg/parser",
+        "//donner/svg/renderer:renderer_image_io",
         "//donner/svg/renderer:renderer_interface",
         "//donner/svg/source:source_view",
         "//donner/svg/source:source_view_internal",

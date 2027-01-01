@@ -13,8 +13,8 @@ import wasm_module
 BLUE = "0080ffff"
 ORANGE = "ff8000ff"
 
-# The one diagnostic of a document whose scripts do not run.
-REFUSAL = (r"^\[Script error: Scripts need 256 KiB of free stack, but this thread has (\d+) KiB\. "
+# The one diagnostic of a document whose scripts do not run. The program puts its kind in front.
+REFUSAL = (r"^\[stack: Script error: Scripts need 256 KiB of free stack, but this thread has (\d+) KiB\. "
            r"Link the module with -sSTACK_SIZE=524288 or more\]$")
 
 

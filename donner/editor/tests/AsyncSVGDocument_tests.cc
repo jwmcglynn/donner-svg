@@ -16,6 +16,7 @@
 #include "donner/base/encoding/Base64.h"
 #include "donner/editor/EditorCommand.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
+#include "donner/editor/tests/PreviewScriptTestUtils.h"
 #include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/parser/SVGParser.h"
@@ -30,6 +31,7 @@ namespace donner::editor {
 namespace {
 
 using ::donner::svg::test::Rgba;
+using ::testing::AllOf;
 using ::testing::DoubleNear;
 using ::testing::Field;
 using ::testing::Gt;
@@ -903,6 +905,7 @@ TEST(AsyncSVGDocumentTest, PreviewRunsScriptsInACopy) {
     return doc.presentedDocument().querySelector("#r")->getAttribute(name);
   };
 
+  doc.setPreviewScriptLimits(PreviewScriptTestLimits());
   doc.startPreview();
   ASSERT_TRUE(doc.isPreviewCopyPresented());
   EXPECT_NE(doc.documentGeneration(), generation);
@@ -933,12 +936,112 @@ TEST(AsyncSVGDocumentTest, PreviewRunsScriptsInACopy) {
   EXPECT_EQ(doc.sourceText(), source);
 }
 
+TEST(AsyncSVGDocumentTest, PreviewEndsScriptsAtTheLimitThatIsSet) {
+  AsyncSVGDocument doc;
+  ASSERT_TRUE(doc.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <script>
+        const root = document.documentElement;
+        root.setAttribute('class', 'started');
+        for (let i = 1e6; i > 0; --i) {}
+        root.setAttribute('class', 'finished');
+      </script>
+    </svg>)svg"));
+  const auto classWithChecks = [&doc](std::uint64_t timeChecks) {
+    script::ScriptLimits limits = PreviewScriptTestLimits();
+    limits.timeChecks = timeChecks;
+    doc.setPreviewScriptLimits(limits);
+    doc.startPreview();
+    return doc.presentedDocument().svgElement().getAttribute("class");
+  };
+
+  EXPECT_THAT(classWithChecks(1'000'000), testing::Optional(testing::Eq("finished")));
+  EXPECT_THAT(classWithChecks(500), testing::Optional(testing::Eq("started")));
+}
+
+/// Matches an optional diagnostic about scripts with this kind and a part of its text.
+auto ScriptDiagnosticIs(DiagnosticKind kind, std::string_view text) {
+  return testing::Optional(
+      AllOf(Field("kind", &ParseDiagnostic::kind, kind),
+            Field("reason", &ParseDiagnostic::reason,
+                  testing::ResultOf([](const RcString& reason) { return std::string(reason); },
+                                    testing::HasSubstr(std::string(text))))));
+}
+
+TEST(AsyncSVGDocumentTest, PreviewKeepsTheLastScriptErrorUntilItEnds) {
+  AsyncSVGDocument doc;
+  ASSERT_TRUE(doc.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <rect id="r" width="100" height="100" onmousedown="for (;;) {}"/>
+      <script>
+        setTimeout(() => { throw new Error('later'); }, 500);
+        throw new Error('at the start');
+      </script>
+    </svg>)svg"));
+  doc.setPreviewScriptLimits(PreviewScriptTestLimits());
+  EXPECT_THAT(doc.previewScriptError(), testing::Eq(std::nullopt));
+
+  doc.startPreview();
+  EXPECT_THAT(doc.previewScriptError(),
+              ScriptDiagnosticIs(DiagnosticKind::ScriptError, "Error: at the start"));
+
+  EXPECT_TRUE(doc.setAnimationTime(0.5));
+  EXPECT_THAT(doc.previewScriptError(),
+              ScriptDiagnosticIs(DiagnosticKind::ScriptError, "Error: later"));
+
+  const svg::DonnerController::PointerTarget target{
+      .element = doc.presentedDocument().querySelector("#r")->cast<svg::SVGGraphicsElement>(),
+      .instancePath = {}};
+  doc.dispatchPreviewPointer(svg::DonnerController::PointerAction::Down, Vector2d(50, 50), {},
+                             target);
+  EXPECT_THAT(doc.previewScriptError(),
+              ScriptDiagnosticIs(DiagnosticKind::ScriptsStopped, "takes too long"));
+
+  doc.endPreview();
+  EXPECT_THAT(doc.previewScriptError(), testing::Eq(std::nullopt));
+}
+
+TEST(AsyncSVGDocumentTest, PreviewErrorThatStoppedTheScriptsStays) {
+  AsyncSVGDocument doc;
+  ASSERT_TRUE(doc.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <script>for (;;) {}</script>
+      <script type="module">0</script>
+    </svg>)svg"));
+  doc.setPreviewScriptLimits(PreviewScriptTestLimits());
+
+  doc.startPreview();
+  EXPECT_THAT(doc.previewScriptError(),
+              ScriptDiagnosticIs(DiagnosticKind::ScriptsStopped, "takes too long"))
+      << "The second script is not supported, but that is less important";
+
+  ASSERT_TRUE(doc.loadFromString(kTrivialSvg));
+  EXPECT_THAT(doc.previewScriptError(), testing::Eq(std::nullopt)) << "This is another document";
+}
+
+TEST(AsyncSVGDocumentTest, PreviewSaysThatScriptsCannotStart) {
+  AsyncSVGDocument doc;
+  ASSERT_TRUE(doc.loadFromString(kScriptedSource));
+  script::ScriptLimits limits = PreviewScriptTestLimits();
+  limits.memoryBytes = 1024;
+  doc.setPreviewScriptLimits(limits);
+
+  doc.startPreview();
+  EXPECT_FALSE(doc.isPreviewCopyPresented());
+  EXPECT_THAT(doc.previewScriptError(),
+              ScriptDiagnosticIs(DiagnosticKind::ScriptsStopped, "to start"));
+
+  doc.endPreview();
+  EXPECT_THAT(doc.previewScriptError(), testing::Eq(std::nullopt));
+}
+
 TEST(AsyncSVGDocumentTest, PreviewRunsTheScriptsOfAUtf16File) {
   const std::string declaration = "<?xml version=\"1.0\" encoding=\"UTF-16\"?>";
   const std::string element(kScriptedSource.substr(kScriptedSource.find('<')));
   AsyncSVGDocument doc;
   ASSERT_THAT(doc.loadFromString(AsciiAsUtf16(declaration + element)), testing::IsTrue());
 
+  doc.setPreviewScriptLimits(PreviewScriptTestLimits());
   doc.startPreview();
 
   ASSERT_THAT(doc.isPreviewCopyPresented(), testing::IsTrue());
@@ -961,6 +1064,7 @@ TEST(AsyncSVGDocumentTest, PreviewWithoutScriptsKeepsTheDocument) {
 TEST(AsyncSVGDocumentTest, ReplacingTheDocumentEndsThePreviewCopy) {
   AsyncSVGDocument doc;
   ASSERT_TRUE(doc.loadFromString(kScriptedSource));
+  doc.setPreviewScriptLimits(PreviewScriptTestLimits());
   doc.startPreview();
   ASSERT_TRUE(doc.isPreviewCopyPresented());
   ASSERT_TRUE(doc.loadFromString(kTrivialSvg));
