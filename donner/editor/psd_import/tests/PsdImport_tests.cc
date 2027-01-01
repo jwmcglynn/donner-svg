@@ -1785,6 +1785,24 @@ TEST(PsdImportTest, ShowsThePlaceholderOfAFileWithoutLayers) {
               HoldsValue(AllOf(IsFlatPicture(), HasWarnings(IsEmpty()))));
 }
 
+TEST(PsdImportTest, UsesTheFlatPictureWhenTheWarningAboutAMissingImageIsDropped) {
+  const PsdImportOptions defaults;
+  // Each adjustment layer gives one warning, so none is left for the image over the limit.
+  std::vector<LayerSpec> layers(defaults.limits.maxWarnings,
+                                MakeInfoBlockLayer("Adjustment", "levl"));
+  layers.push_back(MakeSmall8BitLayer("Small"));
+  layers.push_back(MakeSmall8BitLayer("Small"));
+  EXPECT_THAT(ImportPsdToSvg(BuildPsdWithGlobalBlocks(4, 8, {}, layers)),
+              HoldsValue(AllOf(HasLayers(ElementsAre("Small", "Small")),
+                               HasWarnings(AllOf(testing::SizeIs(defaults.limits.maxWarnings),
+                                                 testing::Each("unsupported_adjustment_layer"))))));
+
+  PsdImportOptions fewImageBytes;
+  fewImageBytes.limits.maxTotalRasterEmbedBytes = 100;
+  EXPECT_THAT(ImportPsdToSvg(BuildPsdWithGlobalBlocks(4, 8, {}, layers), fewImageBytes),
+              HoldsValue(AllOf(IsFlatPicture(), HasWarnings(ElementsAre("omitted_layers")))));
+}
+
 TEST(PsdImportTest, KeepsTheLayersWhenOnlyHiddenOnesAreMissing) {
   const LayerSpec small = MakeSmall8BitLayer("Small");
   LayerSpec hidden = MakeSmall8BitLayer("Hidden");
