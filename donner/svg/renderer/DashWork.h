@@ -92,9 +92,18 @@ private:
 [[nodiscard]] std::optional<std::size_t> EstimateDashWorkUnits(const Path& path,
                                                                const StrokeStyle& style);
 
-/// The longest dash pattern, in device pixels, that \ref ReplaceFineDashes replaces. The coverage
-/// of a pixel then differs from the mean coverage of the dashes by at most 1/32.
+/// The longest dash pattern, in device pixels, that \ref ReplaceFineDashes replaces. On a straight
+/// part of a line that does not cross itself, the coverage of a pixel then differs from the mean
+/// coverage of the dashes by at most 1/32. At corners and crossings it can differ more.
 inline constexpr double kLongestFineDashPattern = 0.125;
+
+/// How a stroke draws its corners.
+struct StrokeCorners {
+  /// Join of two segments.
+  StrokeLinejoin join = StrokeLinejoin::Miter;
+  /// Maximum miter ratio before a miter join becomes a bevel join.
+  double miterLimit = 4.0;
+};
 
 /// The dashes to draw a stroke with, see \ref ReplaceFineDashes.
 struct DrawnDashes {
@@ -102,6 +111,9 @@ struct DrawnDashes {
   std::span<const double> lengths;
   /// What to multiply the opacity of the stroke with.
   double coverage = 1.0;
+  /// Corners of the stroke. In place of fine dashes, a solid stroke has the corners that the caps
+  /// of the dashes give it.
+  StrokeCorners corners;
 };
 
 /**
@@ -111,15 +123,17 @@ struct DrawnDashes {
  * much work, and a renderer can refuse the stroke because of a limit on dashes or on curves.
  *
  * @param dashes Lengths of the dashes and gaps in turn, in the units of the stroke. An odd number
- * of lengths is repeated once, as SVG specifies.
+ *   of lengths is repeated once, as SVG specifies.
  * @param width Width of the stroke.
- * @param cap Cap of each dash, which covers a part of the gaps.
+ * @param cap Cap of each dash, which covers a part of the gaps and reaches over the corners.
+ * @param corners Corners of the stroke, which a dash has if it lies on a corner.
  * @param deviceFromStroke Transform from the units of the stroke to device pixels.
- * @return No lengths and the coverage if the pattern is at most \ref kLongestFineDashPattern long,
- *   and \p dashes with the coverage 1 otherwise.
+ * @return No lengths, the coverage and the corners of the solid stroke if the pattern is at most
+ *   \ref kLongestFineDashPattern long. Otherwise \p dashes and \p corners with the coverage 1.
  */
 [[nodiscard]] DrawnDashes ReplaceFineDashes(std::span<const double> dashes UTILS_LIFETIME_BOUND,
                                             double width, StrokeLinecap cap,
+                                            const StrokeCorners& corners,
                                             const Transform2d& deviceFromStroke);
 
 }  // namespace donner::svg

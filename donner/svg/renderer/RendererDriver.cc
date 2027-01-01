@@ -8508,15 +8508,20 @@ void RendererDriver::drawPathWithFineDashes(RenderingInstanceView& view, Registr
   const Transform2d surfaceFromStroke =
       UseHostSpaceStroke(instance, style, paint) ? surfaceFromCanvasTransform_ : deviceFromLocal;
   const StrokeParams& stroke = paint.strokeParams;
-  const DrawnDashes dashes =
-      ReplaceFineDashes(stroke.dashArray, stroke.strokeWidth, stroke.lineCap,
-                        surfaceFromStroke * Transform2d::Scale(rasterFromSurfaceScale_));
-  if (dashes.lengths.size() == stroke.dashArray.size()) {
+  const DrawnDashes dashes = ReplaceFineDashes(
+      stroke.dashArray, stroke.strokeWidth, stroke.lineCap, {stroke.lineJoin, stroke.miterLimit},
+      surfaceFromStroke * Transform2d::Scale(rasterFromSurfaceScale_));
+  // SPEC: SVG 2 section 13.5.7 (Computing the shape of an element's stroke): a subpath without a
+  // length has a cap only if its dash offset is in a dash. A solid stroke has one always, so a path
+  // without a length keeps its dashes.
+  if (dashes.lengths.size() == stroke.dashArray.size() || path.localPathLength() == 0.0) {
     drawPathWithPaintOrder(view, registry, instance, path, style, paint, deviceFromLocal);
     return;
   }
   PaintParams solidPaint = paint;
   solidPaint.strokeParams.dashArray.clear();
+  solidPaint.strokeParams.lineJoin = dashes.corners.join;
+  solidPaint.strokeParams.miterLimit = dashes.corners.miterLimit;
   solidPaint.strokeOpacity *= dashes.coverage;
   renderer_.setPaint(solidPaint);
   drawPathWithPaintOrder(view, registry, instance, path, style, solidPaint, deviceFromLocal);

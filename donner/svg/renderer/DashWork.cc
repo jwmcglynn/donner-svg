@@ -86,6 +86,27 @@ double UncoveredGap(double gap, double width, StrokeLinecap cap) {
   return std::max(0.0, gap * (1.0 - touchY / radius) - coveredBeyondTouch);
 }
 
+/// Corners of a solid stroke in place of fine dashes, each of which starts or ends next to a corner
+/// or lies on it.
+///
+/// Round caps next to a corner make it round. A miter tip is there only if a dash lies on the
+/// corner, so it stays if that is more likely than not. Square caps next to a right angle, whose
+/// miter ratio is the square root of 2, fill it up to the miter tip, whatever the join is.
+/// @param dashShare Share of the dashes in the pattern, without their caps.
+StrokeCorners CornersOfFineDashes(const StrokeCorners& corners, StrokeLinecap cap,
+                                  double dashShare) {
+  constexpr double kMiterLimitOfARightAngle = 1.42;
+  const bool isMiter = corners.join == StrokeLinejoin::Miter;
+  if (cap == StrokeLinecap::Round && !(isMiter && dashShare > 0.5)) {
+    return {StrokeLinejoin::Round, corners.miterLimit};
+  }
+  if (cap == StrokeLinecap::Square) {
+    return {StrokeLinejoin::Miter, isMiter ? std::max(corners.miterLimit, kMiterLimitOfARightAngle)
+                                           : kMiterLimitOfARightAngle};
+  }
+  return corners;
+}
+
 }  // namespace
 
 std::optional<std::size_t> EstimateDashWorkUnits(const Path& path, const StrokeStyle& style) {
@@ -104,21 +125,26 @@ std::optional<std::size_t> EstimateDashWorkUnits(const Path& path, const StrokeS
 }
 
 DrawnDashes ReplaceFineDashes(std::span<const double> dashes, double width, StrokeLinecap cap,
-                              const Transform2d& deviceFromStroke) {
+                              const StrokeCorners& corners, const Transform2d& deviceFromStroke) {
+  const DrawnDashes unchanged{.lengths = dashes, .corners = corners};
   if (!StrokeStyle::DescribesDashes(dashes)) {
-    return {dashes};
+    return unchanged;
   }
   const std::size_t repeats = dashes.size() % 2 == 0 ? 1 : 2;
   const double pattern =
       static_cast<double>(repeats) * std::accumulate(dashes.begin(), dashes.end(), 0.0);
   if (!(pattern * LongestUnitVector(deviceFromStroke) <= kLongestFineDashPattern)) {
-    return {dashes};
+    return unchanged;
   }
+  double gaps = 0.0;
   double uncovered = 0.0;
   for (std::size_t i = 1; i < dashes.size() * repeats; i += 2) {
-    uncovered += UncoveredGap(dashes[i % dashes.size()], width, cap);
+    const double gap = dashes[i % dashes.size()];
+    gaps += gap;
+    uncovered += UncoveredGap(gap, width, cap);
   }
-  return {{}, std::clamp(1.0 - uncovered / pattern, 0.0, 1.0)};
+  return {.coverage = std::clamp(1.0 - uncovered / pattern, 0.0, 1.0),
+          .corners = CornersOfFineDashes(corners, cap, 1.0 - gaps / pattern)};
 }
 
 }  // namespace donner::svg

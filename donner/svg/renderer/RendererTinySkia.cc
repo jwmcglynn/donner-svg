@@ -4624,7 +4624,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
     std::optional<tiny_skia::Paint> spanFillPaint = fillPaint;
     std::optional<tiny_skia::Paint> spanStrokePaint = strokePaint;
     tiny_skia::Stroke spanTinyStroke = tinyStroke;
-    DrawnDashes spanDashes{params.strokeParams.dashArray};
+    DrawnDashes spanDashes{.lengths = params.strokeParams.dashArray};
     PaintOrder spanPaintOrder;
     double spanOpacity = 1.0;
     const OpenTypeSvgGlyphContextPaint svgGlyphContext = TextRunSvgGlyphContextPaint(
@@ -4644,6 +4644,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
       spanOpacity = span.opacity;
       const css::RGBA spanCurrentColor = paint_.currentColor;
       spanDashes = ReplaceFineDashes(span.strokeDashLengths(), span.strokeWidth, span.strokeLinecap,
+                                     {span.strokeLinejoin, span.strokeMiterLimit},
                                      deviceFromLocalTransform_);
       const float spanStrokeOpacity =
           spanPaintOpacity(span.strokeOpacity * spanDashes.coverage, span.opacity);
@@ -4651,9 +4652,9 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
       spanFillPaint = resolveSpanFillPaint(span, fillPaint, textBounds, params.fillColor);
 
       spanTinyStroke.width = NarrowToFloat(span.strokeWidth);
-      spanTinyStroke.miterLimit = NarrowToFloat(span.strokeMiterLimit);
+      spanTinyStroke.miterLimit = NarrowToFloat(spanDashes.corners.miterLimit);
       spanTinyStroke.lineCap = toTinyLineCap(span.strokeLinecap);
-      spanTinyStroke.lineJoin = toTinyLineJoin(span.strokeLinejoin);
+      spanTinyStroke.lineJoin = toTinyLineJoin(spanDashes.corners.join);
       bool spanDashHasOnlyZeroLengthGaps = false;
       spanTinyStroke.dash = ToTinyStrokeDash(spanDashes.lengths, span.strokeDashOffset,
                                              spanDashHasOnlyZeroLengthGaps);

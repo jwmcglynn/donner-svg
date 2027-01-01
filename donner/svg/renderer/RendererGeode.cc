@@ -13389,12 +13389,12 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
         const auto& span = text.spans[runIndex];
         runStrokeParams.strokeWidth = span.strokeWidth;
         runStrokeParams.lineCap = span.strokeLinecap;
-        runStrokeParams.lineJoin = span.strokeLinejoin;
-        runStrokeParams.miterLimit = span.strokeMiterLimit;
-        const DrawnDashes dashes =
-            ReplaceFineDashes(span.strokeDashLengths(), span.strokeWidth, span.strokeLinecap,
-                              impl_->deviceFromLocalTransform);
+        const DrawnDashes dashes = ReplaceFineDashes(
+            span.strokeDashLengths(), span.strokeWidth, span.strokeLinecap,
+            {span.strokeLinejoin, span.strokeMiterLimit}, impl_->deviceFromLocalTransform);
         dashCoverage = dashes.coverage;
+        runStrokeParams.lineJoin = dashes.corners.join;
+        runStrokeParams.miterLimit = dashes.corners.miterLimit;
         runStrokeParams.dashArray.assign(dashes.lengths.begin(), dashes.lengths.end());
         runStrokeParams.dashOffset = span.strokeDashOffset;
         runHasStroke = !std::holds_alternative<PaintServer::None>(span.resolvedStroke);

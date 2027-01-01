@@ -9,6 +9,7 @@
 #include <cmath>
 #include <limits>
 #include <optional>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -98,7 +99,7 @@ TEST(DashWork, HasNoEstimateForALengthThatIsNotFinite) {
 DrawnDashes Replace(const std::vector<double>& dashes UTILS_LIFETIME_BOUND, double width = 1.0,
                     StrokeLinecap cap = StrokeLinecap::Butt,
                     const Transform2d& deviceFromStroke = Transform2d()) {
-  return ReplaceFineDashes(dashes, width, cap, deviceFromStroke);
+  return ReplaceFineDashes(dashes, width, cap, StrokeCorners(), deviceFromStroke);
 }
 
 /// Matches dashes that are replaced by \p coverage.
@@ -176,6 +177,51 @@ TEST(ReplaceFineDashes, RoundCapsCoverAPartOfTheGaps) {
               IsReplacedBy(kPi / 6.0 + std::sqrt(3.0) / 4.0))
       << "dots that overlap";
   EXPECT_THAT(Replace({0.0, 1e-6}, 1.0, StrokeLinecap::Round), IsReplacedBy(1.0));
+}
+
+/// The caps next to a corner decide how it looks. A miter tip stays under round caps if a dash lies
+/// on the corner more often than not. Square caps fill a right angle, whose miter ratio is the
+/// square root of 2.
+TEST(ReplaceFineDashes, CapsShapeTheCorners) {
+  struct CornerCase {
+    std::string_view label;
+    std::vector<double> dashes;
+    StrokeLinecap cap;
+    StrokeCorners corners;
+    StrokeLinejoin join;
+    testing::Matcher<double> miterLimit;
+  };
+  const auto justOverARightAngle = AllOf(testing::Gt(std::sqrt(2.0)), testing::Lt(1.45));
+  using enum StrokeLinejoin;
+  const std::vector<CornerCase> cases = {
+      {"butt", {1e-3, 1e-3}, StrokeLinecap::Butt, {Miter, 3.0}, Miter, Eq(3.0)},
+      {"butt_bevel", {0.0, 1e-3}, StrokeLinecap::Butt, {Bevel, 3.0}, Bevel, Eq(3.0)},
+      {"round_dots", {0.0, 1e-3}, StrokeLinecap::Round, {Miter, 3.0}, Round, Eq(3.0)},
+      {"round_half", {1e-3}, StrokeLinecap::Round, {Miter, 3.0}, Round, Eq(3.0)},
+      {"round_long_dashes", {3e-3, 1e-3}, StrokeLinecap::Round, {Miter, 3.0}, Miter, Eq(3.0)},
+      {"round_bevel", {3e-3, 1e-3}, StrokeLinecap::Round, {Bevel, 3.0}, Round, Eq(3.0)},
+      {"square", {1e-3, 1e-3}, StrokeLinecap::Square, {Miter, 3.0}, Miter, Eq(3.0)},
+      {"square_low_limit",
+       {1e-3, 1e-3},
+       StrokeLinecap::Square,
+       {Miter, 1.0},
+       Miter,
+       justOverARightAngle},
+      {"square_round",
+       {3e-3, 1e-3},
+       StrokeLinecap::Square,
+       {Round, 3.0},
+       Miter,
+       justOverARightAngle},
+      {"dashes_that_can_be_seen", {1.0, 1.0}, StrokeLinecap::Round, {Bevel, 3.0}, Bevel, Eq(3.0)},
+  };
+  for (const CornerCase& cornerCase : cases) {
+    SCOPED_TRACE(cornerCase.label);
+    const DrawnDashes drawn = ReplaceFineDashes(cornerCase.dashes, 10.0, cornerCase.cap,
+                                                cornerCase.corners, Transform2d());
+    EXPECT_THAT(drawn.corners.join, Eq(cornerCase.join));
+    EXPECT_THAT(drawn.corners.miterLimit, cornerCase.miterLimit);
+  }
 }
 
 }  // namespace

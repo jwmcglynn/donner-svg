@@ -461,6 +461,9 @@ TEST_F(RendererRegressionTests, DashedPointHasCapsOnlyInsideADash) {
       {R"(stroke-dasharray="10% 10%" stroke-dashoffset="-3")", false},
       {R"(stroke-dasharray="1 1" stroke-dashoffset="10%")", true},
       {R"(stroke-dasharray="1 1" stroke-dashoffset="-10%")", false},
+      // Dashes too fine to see one by one.
+      {R"(stroke-dasharray="1e-3" stroke-dashoffset="0.5e-3")", true},
+      {R"(stroke-dasharray="1e-3" stroke-dashoffset="1.5e-3")", false},
   };
   const RendererBitmap empty = RenderReferenceContract("");
   const RendererBitmap square =
@@ -12312,9 +12315,9 @@ TEST_F(RendererRegressionTests, AuthorPathLengthScalesDashes) {
       {"zero_large_gap", line,
        R"(pathLength="0" stroke-dasharray="0 1 1e40" stroke-linecap="round")",
        R"(stroke-dasharray="0 1000" stroke-linecap="round")"},
-      // Dashes too fine to see cover the same share as without an author path length.
-      {"fine_dashes", line, R"(pathLength="1e9" stroke-dasharray="1 1")",
-       R"(stroke-dasharray="1e-7 1e-7")"},
+      // The author path length makes these dashes too fine to see.
+      {"fine_dashes", line, R"(pathLength="1e9" stroke-dasharray="3 1")",
+       R"(stroke-opacity="0.75")"},
       {"none_overrides_zero", line,
        R"(pathLength="0" style="path-length: none" stroke-dasharray="10 5")",
        R"(stroke-dasharray="10 5")"},
@@ -19429,6 +19432,29 @@ TEST_F(RendererRegressionTests, FineDashesDrawAsTheirMeanCoverage) {
               paint-order="stroke" stroke-dasharray="3e-3 1e-3"/>)svg",
        R"svg(<circle cx="40" cy="40" r="25" fill="yellow" stroke="blue" stroke-width="6"
               paint-order="stroke" stroke-opacity="0.75"/>)svg"},
+      // Dots next to a corner make it round. At half of the pattern, dashes do too.
+      {"round_dots_at_corners",
+       R"svg(<path d="M15 15H80L30 60" fill="none" stroke="blue" stroke-width="20"
+              stroke-linecap="round" stroke-dasharray="0 1e-3"/>)svg",
+       R"svg(<path d="M15 15H80L30 60" fill="none" stroke="blue" stroke-width="20"
+              stroke-linecap="round" stroke-linejoin="round"/>)svg"},
+      {"round_dashes_at_corners",
+       R"svg(<rect x="15" y="15" width="60" height="50" fill="none" stroke="blue"
+              stroke-width="20" stroke-linecap="round" stroke-dasharray="1e-3"/>)svg",
+       R"svg(<rect x="15" y="15" width="60" height="50" fill="none" stroke="blue"
+              stroke-width="20" stroke-linejoin="round"/>)svg"},
+      // A dash lies on the corner most of the time, and draws its join.
+      {"long_round_dashes_at_corners",
+       R"svg(<path d="M15 15H80V60" fill="none" stroke="blue" stroke-width="20"
+              stroke-linecap="round" stroke-dasharray="9e-4 1e-4"/>)svg",
+       R"svg(<path d="M15 15H80V60" fill="none" stroke="blue" stroke-width="20"
+              stroke-linecap="round"/>)svg"},
+      // Square caps fill a right angle, whatever the join is.
+      {"square_dashes_at_corners",
+       R"svg(<path d="M15 15H80V60" fill="none" stroke="blue" stroke-width="20"
+              stroke-linecap="square" stroke-linejoin="bevel" stroke-dasharray="1e-3"/>)svg",
+       R"svg(<path d="M15 15H80V60" fill="none" stroke="blue" stroke-width="20"
+              stroke-linecap="square"/>)svg"},
       {"gradient",
        R"svg(<linearGradient id="g"><stop stop-color="red"/><stop offset="1" stop-color="blue"/>
               </linearGradient><rect x="10" y="10" width="60" height="40" fill="none"
@@ -19455,6 +19481,11 @@ TEST_F(RendererRegressionTests, FineDashesDrawAsTheirMeanCoverage) {
               stroke-dasharray="1e-5">ab</text>)svg",
        R"svg(<text x="4" y="60" font-size="60" fill="none" stroke="black" stroke-width="3"
               stroke-opacity="0.5">ab</text>)svg"},
+      {"text_with_round_dots",
+       R"svg(<text x="4" y="60" font-size="60" fill="none" stroke="black" stroke-width="8"
+              stroke-linecap="round" stroke-dasharray="0 1e-5">ME</text>)svg",
+       R"svg(<text x="4" y="60" font-size="60" fill="none" stroke="black" stroke-width="8"
+              stroke-linejoin="round">ME</text>)svg"},
   };
   const auto parse = [](std::string_view element) {
     SVGDocument document = instantiateSubtree(
