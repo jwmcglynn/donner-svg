@@ -2,12 +2,15 @@
 
 #include <algorithm>
 #include <array>
+#include <bitset>
+#include <cstddef>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "donner/base/xml/components/AttributesComponent.h"
@@ -27,6 +30,7 @@
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/graph/Reference.h"
+#include "donner/svg/properties/Property.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 
 namespace donner::svg::components {
@@ -41,23 +45,53 @@ std::optional<RcString> AuthoredHref(const Registry& registry, Entity entity) {
   return href ? href : xml::components::FindXLinkAttribute(registry, entity, *attributes, "href");
 }
 
-/// Whether \p entity takes its value of the property \p name from its parent.
-bool InheritsProperty(const Registry& registry, Entity entity, std::string_view name) {
-  const auto* style = registry.try_get<ComputedStyleComponent>(entity);
-  if (style == nullptr || style->properties() == nullptr) {
-    return false;
+/// One bit for each property, in the order of \ref PropertyRegistry::allProperties.
+using PropertySet = std::bitset<PropertyRegistry::numProperties()>;
+
+const std::array<std::string_view, PropertyRegistry::numProperties()>& PropertyNames() {
+  static const auto kNames = [] {
+    std::array<std::string_view, PropertyRegistry::numProperties()> names;
+    const PropertyRegistry registry;
+    const auto properties = registry.allProperties();
+    PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>(
+        [&](auto i) { names[i.value] = std::get<i.value>(properties).name; });
+    return names;
+  }();
+  return kNames;
+}
+
+/// The property that the attribute \p name sets, or an empty set if no element inherits it.
+PropertySet InheritedProperty(std::string_view name) {
+  PropertySet result;
+  if (PropertyRegistry::isPresentationAttributeInherited(name)) {
+    result.set(static_cast<std::size_t>(std::ranges::find(PropertyNames(), name) -
+                                        PropertyNames().begin()));
   }
-  bool result = false;
-  const auto properties = style->properties()->allProperties();
+  return result;
+}
+
+/// The properties that an element with \p style takes from its parent, if they are inherited ones.
+PropertySet PropertiesFromParent(const PropertyRegistry& style) {
+  PropertySet result;
+  const auto properties = style.allProperties();
   PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto i) {
+    // INVARIANT: If the parent has no value, the state stays that of the declaration.
     const auto& property = std::get<i.value>(properties);
-    result |= property.name == name && (property.inherited || !property.isSpecified());
+    result[i.value] = property.inherited || property.state == PropertyState::NotSet ||
+                      property.state == PropertyState::Inherit ||
+                      property.state == PropertyState::ExplicitUnset;
   });
   return result;
 }
 
+/// The element that \p entity is or is a copy of.
+Entity ElementOf(const Registry& registry, Entity entity) {
+  const auto* shadow = registry.try_get<ShadowEntityComponent>(entity);
+  return shadow != nullptr ? shadow->lightEntity : entity;
+}
+
 /// Whether \p entity uses the inherited property \p name itself, and does not only pass it on to
-/// its children. \p entity has a computed style.
+/// its children. \p entity is an element or a copy of one, and has a computed style.
 bool UsesInheritedProperty(const Registry& registry, Entity entity, std::string_view name) {
   constexpr std::array kTypesWithoutPaint = {
       ElementType::A,    ElementType::ClipPath,       ElementType::Defs,
@@ -70,7 +104,7 @@ bool UsesInheritedProperty(const Registry& registry, Entity entity, std::string_
       name == "color-interpolation-filters") {
     return true;
   }
-  const ElementType type = registry.get<ElementTypeComponent>(entity).type();
+  const ElementType type = registry.get<ElementTypeComponent>(ElementOf(registry, entity)).type();
   // INVARIANT: The colors of a stop or a filter primitive can be `currentColor`.
   if (type == ElementType::Stop || IsFilterElementFamily(type)) {
     return name == "color";
@@ -83,7 +117,8 @@ bool UsesInheritedProperty(const Registry& registry, Entity entity, std::string_
          std::ranges::find(kTypesWithoutPaint, type) == kTypesWithoutPaint.end();
 }
 
-/// Marks the elements that lack the value of an animation, and the elements that inherit it.
+/// Marks the elements that lack the value of an animation, and the elements and copies that inherit
+/// it.
 class LossMarker {
 public:
   explicit LossMarker(Registry& registry) : registry_(registry) {}
@@ -103,40 +138,84 @@ public:
     const auto* attributes = registry_.try_get<donner::components::AttributesComponent>(animation);
     const std::optional<RcString> property =
         attributes ? attributes->getAttribute("attributeName") : std::nullopt;
-    if (property && PropertyRegistry::isPresentationAttributeInherited(*property)) {
-      markInheritingElements(target, *property);
+    if (property) {
+      lost_[target] |= InheritedProperty(*property);
     }
   }
 
-private:
-  void markInheritingElements(Entity target, const RcString& property) {
-    // INVARIANT: Enter each element once for each property, or many animations of nested elements
+  /// Marks what inherits a lost value. Call this once, after all targets are marked.
+  void markInheritingElements() {
+    if (lost_.empty()) {
+      return;
+    }
+    std::vector<std::pair<Entity, PropertySet>> pending(lost_.begin(), lost_.end());
+    for (const auto& [copy, shadow] : registry_.view<const ShadowEntityComponent>().each()) {
+      if (const auto it = lost_.find(shadow.lightEntity); it != lost_.end()) {
+        pending.emplace_back(copy, it->second);
+      }
+      if (registry_.get<donner::components::TreeComponent>(copy).parent() == entt::null) {
+        rootsByParent_[registry_.get<donner::components::TreeComponent>(shadow.lightEntity)
+                           .parent()]
+            .push_back(copy);
+      }
+    }
+    // INVARIANT: Enter each element once for each property, or many lost values of nested elements
     // take quadratic time.
-    std::unordered_set<Entity>& visited = visited_[std::string(property)];
-    std::vector<Entity> pending = {target};
+    std::unordered_map<Entity, PropertySet> passedOn;
     while (!pending.empty()) {
-      const Entity parent = pending.back();
+      const auto [parent, lost] = pending.back();
       pending.pop_back();
-      if (!visited.insert(parent).second) {
+      const PropertySet added = lost & ~passedOn[parent];
+      if (added.none()) {
         continue;
       }
-      Entity child = registry_.get<donner::components::TreeComponent>(parent).firstChild();
-      for (; child != entt::null;
-           child = registry_.get<donner::components::TreeComponent>(child).nextSibling()) {
-        if (!registry_.all_of<ShadowEntityComponent>(child) &&
-            InheritsProperty(registry_, child, property)) {
-          if (UsesInheritedProperty(registry_, child, property)) {
-            registry_.emplace_or_replace<LostInheritedAnimationTag>(child);
-          }
-          pending.push_back(child);
+      passedOn[parent] |= added;
+      for (const Entity child : styleChildren(parent)) {
+        if (const PropertySet inherited = markChild(child, added); inherited.any()) {
+          pending.emplace_back(child, inherited);
         }
       }
     }
   }
 
+private:
+  /// The elements and copies that inherit from \p parent. The root of a copy without a parent, such
+  /// as that of a pattern, inherits from the place of its element in the document.
+  std::vector<Entity> styleChildren(Entity parent) const {
+    std::vector<Entity> result;
+    if (const auto it = rootsByParent_.find(parent); it != rootsByParent_.end()) {
+      result = it->second;
+    }
+    for (Entity child = registry_.get<donner::components::TreeComponent>(parent).firstChild();
+         child != entt::null;
+         child = registry_.get<donner::components::TreeComponent>(child).nextSibling()) {
+      result.push_back(child);
+    }
+    return result;
+  }
+
+  /// Marks \p child if it uses one of the values \p lost of its parent.
+  /// @return The ones that it inherits.
+  PropertySet markChild(Entity child, const PropertySet& lost) {
+    const auto* style = registry_.try_get<ComputedStyleComponent>(child);
+    if (style == nullptr || style->properties() == nullptr) {
+      return PropertySet();
+    }
+    const PropertySet inherited = lost & PropertiesFromParent(*style->properties());
+    for (std::size_t i = 0; i < inherited.size(); ++i) {
+      if (inherited[i] && UsesInheritedProperty(registry_, child, PropertyNames()[i])) {
+        registry_.emplace_or_replace<LostInheritedValueTag>(child);
+        break;
+      }
+    }
+    return inherited;
+  }
+
   Registry& registry_;
-  /// For each property, the elements whose children are marked.
-  std::unordered_map<std::string, std::unordered_set<Entity>> visited_;
+  /// For each element, the inherited properties whose value it lost.
+  std::unordered_map<Entity, PropertySet> lost_;
+  /// For each element, the roots of copies without a parent that inherit from it.
+  std::unordered_map<Entity, std::vector<Entity>> rootsByParent_;
 };
 
 /// Whether \p animation sets a value at the time of this frame. Needs a resolved timeline.
@@ -284,7 +363,7 @@ void MarkTargetsOfMotionsWithoutPath(Registry& registry, const std::vector<Entit
 }  // namespace
 
 void MarkLostAnimations(Registry& registry) {
-  registry.clear<LostAnimationTag, LostInheritedAnimationTag>();
+  registry.clear<LostAnimationTag, LostInheritedValueTag>();
   if (!CanLackAnimations(registry)) {
     return;
   }
@@ -293,6 +372,7 @@ void MarkLostAnimations(Registry& registry) {
   MarkTargetsOfRefusedAnimations(registry, animations, marker);
   // INVARIANT: Look at the motion paths last, because a path can lack an animation too.
   MarkTargetsOfMotionsWithoutPath(registry, animations, marker);
+  marker.markInheritingElements();
 }
 
 }  // namespace donner::svg::components

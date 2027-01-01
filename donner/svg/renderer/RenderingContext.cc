@@ -42,6 +42,7 @@
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/animation/AnimationBaseValue.h"
+#include "donner/svg/components/animation/AnimationLoss.h"
 #include "donner/svg/components/animation/AnimationSystem.h"
 #include "donner/svg/components/animation/AnimationValueMath.h"
 #include "donner/svg/components/filter/FilterSupport.h"
@@ -158,14 +159,6 @@ bool IsInstanceRoot(const Registry& registry, Entity entity) {
   }
   const auto* type = registry.try_get<ElementTypeComponent>(entity);
   return entity == ExternalUseInstanceRoot(registry) && type && type->type() == ElementType::Symbol;
-}
-
-/// Whether \p entity is the root of the content that a `<use>` shows, which inherits from the
-/// `<use>`. The roots of other copies inherit from the place of their element in the document.
-bool IsRootOfUseContent(const Registry& registry, Entity entity) {
-  return registry.all_of<ShadowTreeRootComponent>(entity) &&
-         !registry.all_of<OffscreenBranchPlaceComponent>(entity) &&
-         ReferencedPatternOrMarkerRoot(registry, entity) == entt::null;
 }
 
 /// Whether a limit refused the whole style of an element.
@@ -489,6 +482,12 @@ public:
     std::optional<ContextPaintServers> savedContextPaintServers;
   };
 
+  /// The element that \p element is or is a copy of.
+  EntityHandle lightHandle(EntityHandle element) const {
+    const auto* shadow = element.try_get<ShadowEntityComponent>();
+    return shadow ? EntityHandle(registry_, shadow->lightEntity) : element;
+  }
+
   /// Whether \p instance is a part of a text that has content on a refused path.
   bool isInTextWithoutPath(const RenderingInstanceComponent& instance) const {
     const auto* text = instance.textSpanRoot != entt::null
@@ -537,43 +536,33 @@ public:
     return std::exchange(refusedContents_, refusedContents_ + static_cast<std::size_t>(isRefused));
   }
 
-  /// Whether a limit refused an animation of \p text, of an element in it, or of a path that its
-  /// characters are on. Values that they inherit from around the text count if \p withInherited.
-  bool lacksTextAnimation(EntityHandle text, bool withInherited) const {
+  /// Whether a limit refused an animation of \p element, or one whose value it inherits. \p element
+  /// can be a copy of an element, which inherits from its own place.
+  bool lacksElementAnimation(EntityHandle element) const {
+    return element.all_of<LostInheritedValueTag>() ||
+           HasLostAnimation(registry_, lightHandle(element).entity(), /*withInherited=*/false);
+  }
+
+  /// \ref lacksElementAnimation for \p text, an element in it, or a path that its characters are
+  /// on.
+  bool lacksTextAnimation(EntityHandle text) const {
     bool isLost = false;
     donner::components::ForAllChildrenRecursive(text, [&](EntityHandle element) {
-      const auto* path = element.try_get<TextPathLaidOutTargetComponent>();
-      isLost = isLost || HasLostAnimation(registry_, element.entity(), withInherited) ||
+      const auto* path = lightHandle(element).try_get<TextPathLaidOutTargetComponent>();
+      isLost = isLost || lacksElementAnimation(element) ||
                (path && path->target != entt::null &&
                 HasLostAnimation(registry_, path->target, /*withInherited=*/false));
     });
     return isLost;
   }
 
-  /// Whether \p element can lack a value that the element in the document inherits. The content
-  /// that a `<use>` shows inherits from the `<use>`, which counts on its own.
-  bool canLackInheritedAnimation(EntityHandle element) const {
-    if (registry_.view<const LostInheritedAnimationTag>().empty()) {
-      return false;
-    }
-    Entity entity = element.entity();
-    while (entity != entt::null && !IsRootOfUseContent(registry_, entity)) {
-      entity = registry_.get<donner::components::TreeComponent>(entity).parent();
-    }
-    return entity == entt::null;
-  }
-
-  /// Whether a limit refused an animation of \p element, which can be an instance of the element.
+  /// Whether a limit refused an animation that \p element needs, which can be a copy of an element.
   bool lacksAnimation(EntityHandle element) const {
     if (!HasAnyLostAnimation(registry_)) {
       return false;
     }
-    const auto* shadow = element.try_get<ShadowEntityComponent>();
-    const EntityHandle data = shadow ? EntityHandle(registry_, shadow->lightEntity) : element;
-    const bool withInherited = canLackInheritedAnimation(element);
-    return data.all_of<TextRootComponent>()
-               ? lacksTextAnimation(data, withInherited)
-               : HasLostAnimation(registry_, data.entity(), withInherited);
+    return lightHandle(element).all_of<TextRootComponent>() ? lacksTextAnimation(element)
+                                                            : lacksElementAnimation(element);
   }
 
   /// Counts \p element if it lacks an animation and \p isDrawn. An animation can change whether the
@@ -2196,8 +2185,7 @@ public:
     if (ShapeSystem::geometryHandle(entity).all_of<RefusedComputedPathComponent>()) {
       return true;
     }
-    const auto* shadow = entity.try_get<ShadowEntityComponent>();
-    const EntityHandle data = shadow ? EntityHandle(registry_, shadow->lightEntity) : entity;
+    const EntityHandle data = lightHandle(entity);
     return (documentLostStylesheet_ || LacksRefusedValues(entity, data) ||
             lacksAnimation(entity)) &&
            isClipShape(data);
@@ -6841,9 +6829,10 @@ bool RenderingContext::instantiateComputedSubsystems(ParseWarningSink& warningSi
   }
 
   using PhaseFn = void (*)(Registry&, ParseWarningSink&);
-  constexpr std::array<PhaseFn, 8> kPhases = {
+  constexpr std::array<PhaseFn, 9> kPhases = {
       &PopulateOffscreenPaintTrees,
       &InstantiateNestedPaintTrees,
+      [](Registry& reg, ParseWarningSink&) { MarkLostAnimations(reg); },
       [](Registry& reg, ParseWarningSink& sink) {
         ShapeSystem::ensureTransformReferenceBoxProvider(reg);
         LayoutSystem().instantiateAllComputedComponents(reg, sink);

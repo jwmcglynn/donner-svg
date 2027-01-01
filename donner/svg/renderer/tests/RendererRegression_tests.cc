@@ -27426,6 +27426,18 @@ TEST_F(RendererRegressionTests, MaskThatInheritsALostAnimationHidesItsElement) {
                      <rect fill="url(#r)" )svg" +
                    later + "/>",
                true},
+           // The content of a template inherits from the place of the pattern that uses it.
+           InheritedLossCase{"pattern_with_template_elsewhere", R"(fill="white")",
+                             R"svg(<set attributeName="fill" to="black"/><pattern id="r" href="#t"/>
+                     <g fill="black"><pattern id="t" patternUnits="userSpaceOnUse" width="64"
+                     height="64"><g><rect width="64" height="64"/></g></pattern></g>)svg",
+                             "<rect fill=\"url(#r)\" " + later + "/>", true},
+           InheritedLossCase{
+               "template_with_lost_animation", R"(fill="white")",
+               R"svg(<set attributeName="fill" to="black"/><g fill="black"><pattern id="r"
+                     href="#t"/></g><pattern id="t" patternUnits="userSpaceOnUse" width="64"
+                     height="64"><g><rect width="64" height="64"/></g></pattern>)svg",
+               "<rect fill=\"url(#r)\" " + later + "/>", false},
            InheritedLossCase{"marker", R"(fill="white")",
                              R"svg(<set attributeName="fill" to="black"/>)svg",
                              R"svg(<marker id="r" markerUnits="userSpaceOnUse" markerWidth="24"
