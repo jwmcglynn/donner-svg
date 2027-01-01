@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -41,6 +42,9 @@ struct AnimationStateComponent {
 
   /// Resolved begin time in seconds (from timing attributes).
   double beginTime = 0.0;
+
+  /// Order of activation among the animations with the same \ref beginTime, lowest first.
+  std::size_t activationRank = 0;
 
   /// Retained runtime begin instance times, sorted in document seconds.
   std::vector<double> eventBeginTimes;

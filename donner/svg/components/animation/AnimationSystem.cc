@@ -8,6 +8,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <tuple>
 #include <unordered_set>
 #include <vector>
 
@@ -128,6 +129,7 @@ struct AnimationSamplePosition {
   double iteration = 0;
   double sampleTime = 0;
   double beginTime = 0;
+  std::size_t activationRank = 0;
   bool repeatingContentEnded = false;
   AnimationPhase phase = AnimationPhase::Before;
 };
@@ -178,8 +180,18 @@ std::optional<AnimationSamplePosition> SamplePositionAtTime(const AnimationState
       .iteration = iteration,
       .sampleTime = cappedTime,
       .beginTime = selected->begin,
+      .activationRank = state.activationRank,
       .repeatingContentEnded = sampleTime >= selected->begin + selected->repeatDuration,
       .phase = phase};
+}
+
+/// Whether \p first has a lower priority than \p second, which are both an
+/// \ref AnimationSamplePosition or an \ref AnimationStateComponent. See
+/// https://www.w3.org/TR/2001/REC-smil-animation-20010904/#AnimationSandwichModel
+template <typename Activation>
+bool ActivatesBefore(const Activation& first, const Activation& second) {
+  return std::tie(first.beginTime, first.activationRank) <
+         std::tie(second.beginTime, second.activationRank);
 }
 
 bool IsPartialFrozenToOnly(const AnimationSamplePosition& sample,
@@ -443,15 +455,8 @@ std::optional<std::vector<FrozenLowerLayer>> CollectFrozenLowerLayers(
     Registry& registry, std::span<const Entity> documentAnimations, Entity upperAnimation,
     const AnimationSamplePosition& upperSample, Entity target, std::string_view attribute,
     bool contextualOnly, AnimationResourceBudget& budget) {
-  const auto upperOrder =
-      std::find(documentAnimations.begin(), documentAnimations.end(), upperAnimation);
-  if (upperOrder == documentAnimations.end()) {
-    return std::vector<FrozenLowerLayer>{};
-  }
-
   std::vector<FrozenLowerLayer> result;
-  for (auto it = documentAnimations.begin(); it != documentAnimations.end(); ++it) {
-    const Entity entity = *it;
+  for (const Entity entity : documentAnimations) {
     if (entity == upperAnimation || !budget.reserveReferenceWork(attribute.size() + 1)) {
       if (budget.rejected()) {
         return std::nullopt;
@@ -475,15 +480,14 @@ std::optional<std::vector<FrozenLowerLayer>> CollectFrozenLowerLayers(
     }
     const auto sample = SamplePositionAtTime(state, registry.get<AnimationTimingComponent>(entity),
                                              upperSample.sampleTime);
-    if (!sample || sample->beginTime > upperSample.beginTime ||
-        (sample->beginTime == upperSample.beginTime && it >= upperOrder)) {
+    if (!sample || !ActivatesBefore(*sample, upperSample)) {
       continue;
     }
     result.push_back(FrozenLowerLayer{
         .entity = entity, .sample = *sample, .set = set, .value = value, .transform = transform});
   }
-  std::stable_sort(result.begin(), result.end(), [](const auto& first, const auto& second) {
-    return first.sample.beginTime < second.sample.beginTime;
+  std::sort(result.begin(), result.end(), [](const auto& first, const auto& second) {
+    return ActivatesBefore(first.sample, second.sample);
   });
   return result;
 }
@@ -1210,9 +1214,9 @@ void AnimationSystem::advance(Registry& registry, double documentTime,
     return;
   }
   const std::vector<Entity> documentAnimations = animations;
-  std::stable_sort(animations.begin(), animations.end(), [&](Entity first, Entity second) {
-    return registry.get<AnimationStateComponent>(first).beginTime <
-           registry.get<AnimationStateComponent>(second).beginTime;
+  std::sort(animations.begin(), animations.end(), [&](Entity first, Entity second) {
+    return ActivatesBefore(registry.get<AnimationStateComponent>(first),
+                           registry.get<AnimationStateComponent>(second));
   });
   std::stable_partition(animations.begin(), animations.end(), [&](Entity entity) {
     return !registry.all_of<AnimateMotionComponent>(entity);

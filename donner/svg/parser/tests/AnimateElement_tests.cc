@@ -56,6 +56,15 @@ std::string repeatedAnimationValues(std::size_t count) {
   return values;
 }
 
+/// Replace each `TO` in \p animations with attributes that set the width.
+std::string widthAnimations(std::string_view animations) {
+  std::string result(animations);
+  for (size_t pos = result.find("TO="); pos != std::string::npos; pos = result.find("TO=", pos)) {
+    result.replace(pos, 3, "attributeName='width' to=");
+  }
+  return result;
+}
+
 std::optional<std::string> getAnimatedFill(SVGDocument& document, SVGElement element, double time) {
   // Paint stacks are resolved only after the final inheritance and color context is known.
   document.setTime(time);
@@ -1831,6 +1840,64 @@ TEST(SVGAnimateElement, FrozenPartialToOnlyValueKeepsLowerLayerAtFreezeBoundary)
     <svg xmlns="http://www.w3.org/2000/svg"><rect id="r" x="0">
       <animate attributeName="x" from="0" to="100" dur="10s"/>
       <animate attributeName="x" to="200" dur="2s" repeatCount="0.5" fill="freeze"/>
+    </rect></svg>)svg");
+  for (double time : {5.0, 1.0, 5.0}) {
+    SCOPED_TRACE(time);
+    EXPECT_THAT(getAnimatedValue(document, "#r", "x", time),
+                testing::Optional(testing::StrEq("105")));
+  }
+}
+
+// SMIL Animation, section 3.5: "If one animation is a time dependent of another (e.g., it is
+// specified to begin when another begins), then the time dependent is considered to activate after
+// the syncbase element, and so has higher priority." Animations without this relationship have the
+// priority of their order in the document.
+// https://www.w3.org/TR/2001/REC-smil-animation-20010904/#AnimationSandwichModel
+TEST(SVGAnimateElement, DependentOutranksSyncbaseWithEqualBegin) {
+  for (const std::string_view animations : {
+           "<set id='b' begin='a.begin' TO='20'/><set id='a' begin='1s' TO='10'/>",
+           "<set id='b' begin='a.end-2s' TO='20'/><set id='a' begin='1s' dur='2s' TO='10'/>",
+           "<set id='c' begin='b.begin' TO='20'/><set id='b' begin='a.begin' TO='15'/>"
+           "<set id='a' begin='1s' TO='10'/>",
+           "<set id='c' begin='a.begin' TO='15'/><set id='b' begin='a.begin' TO='20'/>"
+           "<set id='a' begin='1s' TO='10'/>",
+           "<set id='a' begin='c.begin;b.begin' TO='10'/><set id='b' begin='a.begin' TO='20'/>"
+           "<set id='c' begin='1s' TO='15'/>",
+           "<set id='b' begin='a.begin' TO='20'/><set id='a' begin='1s;b.begin' TO='10'/>",
+       }) {
+    SCOPED_TRACE(animations);
+    auto document =
+        parseSVGWithExperimental("<svg xmlns='http://www.w3.org/2000/svg'><rect id='r'>" +
+                                 widthAnimations(animations) + "</rect></svg>");
+    EXPECT_THAT(getAnimatedValue(document, "#r", "width", 1.5),
+                testing::Optional(testing::StrEq("20")));
+  }
+}
+
+TEST(SVGAnimateElement, EqualBeginWithoutDependencyKeepsDocumentOrder) {
+  for (const std::string_view animations : {
+           "<set id='a' begin='1s' TO='10'/><set id='b' begin='1s' TO='20'/>",
+           "<set id='a' begin='1s' TO='10'/><set id='b' begin='a.begin' TO='20'/>",
+           "<set id='a' begin='1s;b.begin' TO='10'/><set id='b' begin='1s' TO='20'/>",
+           "<set id='a' begin='1s' end='b.begin+9s' TO='10'/><set id='b' begin='1s' TO='20'/>",
+           "<set id='a' begin='b.begin' TO='10'/><set id='c' begin='1.25s' TO='20'/>"
+           "<set id='b' begin='1s' TO='15'/>",
+       }) {
+    SCOPED_TRACE(animations);
+    auto document =
+        parseSVGWithExperimental("<svg xmlns='http://www.w3.org/2000/svg'><rect id='r'>" +
+                                 widthAnimations(animations) + "</rect></svg>");
+    EXPECT_THAT(getAnimatedValue(document, "#r", "width", 1.5),
+                testing::Optional(testing::StrEq("20")));
+  }
+}
+
+TEST(SVGAnimateElement, FrozenPartialToOnlyValueOfDependentUsesSyncbaseLayer) {
+  auto document = parseSVGWithExperimental(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg"><rect id="r" x="0">
+      <animate attributeName="x" to="200" begin="a.begin" dur="2s" repeatCount="0.5"
+        fill="freeze"/>
+      <animate id="a" attributeName="x" from="0" to="100" dur="10s"/>
     </rect></svg>)svg");
   for (double time : {5.0, 1.0, 5.0}) {
     SCOPED_TRACE(time);

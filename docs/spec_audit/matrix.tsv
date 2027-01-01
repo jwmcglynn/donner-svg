@@ -1413,7 +1413,7 @@ animation	val:attributeName/css-property	partial	medium	M	yes
 animation	val:attributeName/xml-attribute	partial	medium	M	yes
 animation	val:attributeName/prefixed-name	conformant	-	-	yes
 animation	feat:svg-animations/sandwich-model	conformant	-	-	yes
-animation	feat:svg-animations/sandwich-priority-order	partial	low	S	yes
+animation	feat:svg-animations/sandwich-priority-order	conformant	-	-	yes
 animation	feat:svg-animations/interval-computation	partial	low	M	yes
 animation	feat:svg-animations/restart-semantics	conformant	-	-	yes
 animation	feat:svg-animations/active-duration	conformant	-	-	yes
