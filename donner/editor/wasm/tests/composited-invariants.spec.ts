@@ -347,6 +347,9 @@ async function captureConfirmedSplashArtWidth(
 // every epoch class the invariants examine.
 const kMinimumProbeSamples = process.env.CI ? 12 : 20;
 
+// The quiet part after each burst of a zoom storm, in animation frames of a settled editor.
+const kSettledFramesPerBurst = 12;
+
 function assertProbeUsable(
   result: CompositedProbeResult,
   minimumSamples: number,
@@ -407,7 +410,7 @@ test.describe("composited output invariants", () => {
     const stream = await burstZoomStorm(page, at, {
       bursts: 3,
       notchesPerBurst: 6,
-      settleMs: scaledMs(200),
+      settledFrames: kSettledFramesPerBurst,
     });
     const result = await stopCompositedProbe(page, test.info(), stream);
 
@@ -499,7 +502,7 @@ test.describe("composited output invariants", () => {
     const stream = await burstZoomStorm(page, at, {
       bursts: 3,
       notchesPerBurst: 6,
-      settleMs: scaledMs(200),
+      settledFrames: kSettledFramesPerBurst,
     });
     const result = await stopCompositedProbe(page, test.info(), stream);
 

@@ -628,6 +628,8 @@ js_run_binary(
         "composited-probe.ts",
         "drag-ordering.ts",
         "gesture-streams.ts",
+        "test-timing.cjs",
+        "test-timing.ts",
     ],
     outs = ["composited-drag-controls.cjs"],
     args = [
@@ -649,6 +651,38 @@ js_test(
     copy_data_to_bin = False,
     data = [":node_modules/@playwright/test"],
     entry_point = ":composited_drag_controls_node",
+    node_options = ["--test"],
+)
+
+js_run_binary(
+    name = "gesture_streams_node",
+    testonly = True,
+    srcs = [
+        "gesture-streams.ts",
+        "gesture-streams_tests.ts",
+        "test-timing.cjs",
+        "test-timing.ts",
+    ],
+    outs = ["gesture-streams-tests.cjs"],
+    args = [
+        "gesture-streams_tests.ts",
+        "--bundle",
+        "--platform=node",
+        "--external:@playwright/test",
+        "--outfile=gesture-streams-tests.cjs",
+    ],
+    chdir = package_name(),
+    tool = ":esbuild",
+    # The esbuild entry point belongs to the execution platform.
+    use_execroot_entry_point = False,
+)
+
+# The waits of the gesture helpers, driven against a fake page with its own clock.
+js_test(
+    name = "gesture_streams_tests",
+    size = "small",
+    copy_data_to_bin = False,
+    entry_point = ":gesture_streams_node",
     node_options = ["--test"],
 )
 
