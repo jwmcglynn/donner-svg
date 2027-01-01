@@ -41,7 +41,6 @@ using testing::IsEmpty;
 using testing::IsTrue;
 using testing::Le;
 using testing::Lt;
-using testing::Ne;
 using testing::Optional;
 using testing::SizeIs;
 
@@ -49,6 +48,7 @@ namespace donner::svg {
 namespace {
 
 using editor::tests::CompareBitmapToBitmap;
+using editor::tests::ExpectMismatchCountAbove;
 using editor::tests::PixelmatchIdentityParams;
 
 #if DONNER_THREADING_ENABLED
@@ -129,6 +129,14 @@ void ExpectSameDrawing(std::string_view content, std::string_view expectedConten
                        std::string_view label) {
   SVGDocument document = Parse(Host(content));
   ExpectDraws(document, expectedContent, label);
+}
+
+/// Checks that \p content does not look like \p otherContent. A test that compares two drawings
+/// proves nothing if what it is about cannot be seen in them.
+void ExpectDifferentDrawing(std::string_view content, std::string_view otherContent,
+                            std::string_view label) {
+  ExpectMismatchCountAbove(DrawHost(content), DrawHost(otherContent),
+                           "external_paint_differs_" + std::string(label), 0);
 }
 
 /// Number of linear gradients that \p document holds ready to paint with.
@@ -254,8 +262,7 @@ TEST(ExternalPaintServerTests, PaintsLikeAGradientInTheDocument) {
       const std::string label = std::string(gradient.label) + "_" + std::string(use.label);
       SCOPED_TRACE(label);
       const std::string expected = gradient.gradient + use.content("url(#g)");
-      EXPECT_THAT(DrawHost(expected).pixels, Ne(DrawHost(use.content("none")).pixels))
-          << "The gradient must be visible for the comparison to mean anything";
+      ExpectDifferentDrawing(expected, use.content("none"), label);
       ExpectSameDrawing(use.content(PaintUrl(gradient.gradient)), expected, label);
     }
   }
@@ -678,8 +685,7 @@ TEST(ExternalPaintServerTests, MaskShowsNothingIfALimitRefusedItsGradient) {
   for (const PaintUse& use : PaintUses()) {
     SCOPED_TRACE(use.label);
     const std::string expected = black + MaskedSquare(use.content("url(#g)"));
-    EXPECT_THAT(DrawHost(expected).pixels, Ne(DrawHost("").pixels))
-        << "The mask must show something for the comparison to mean anything";
+    ExpectDifferentDrawing(expected, "", "mask_" + std::string(use.label));
     ExpectSameDrawing(MaskedSquare(use.content(PaintUrl(black))), expected,
                       "mask_" + std::string(use.label));
 
@@ -856,8 +862,7 @@ TEST(ExternalPaintServerTests, ReachesAnElementThatFeImageDraws) {
              "<rect id=\"other\" y=\"26\" width=\"" +
              std::string(width) + "\" height=\"4\" fill=\"purple\"/>";
     };
-    ASSERT_THAT(DrawHost(redBlue + content("url(#g)", "8")).pixels,
-                Ne(DrawHost(content("none", "8")).pixels));
+    ExpectDifferentDrawing(redBlue + content("url(#g)", "8"), content("none", "8"), "fe_image");
 
     SVGDocument document = Parse(Host(content(PaintUrl(redBlue), "8")));
     ExpectDraws(document, redBlue + content("url(#g)", "8"), "fe_image");
