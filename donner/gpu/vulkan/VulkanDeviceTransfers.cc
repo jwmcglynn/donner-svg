@@ -773,7 +773,7 @@ Status VulkanDevice::Impl::encodeCopyTextureToBuffer(EncodingState& state,
   const uint32_t texelSize = TextureFormatBytesPerTexel(texture->format);
   VkBufferImageCopy copyRegion = {};
   copyRegion.bufferOffset = copy.layout.offsetBytes;
-  copyRegion.bufferRowLength = copy.layout.bytesPerRow / texelSize;  // In texels.
+  copyRegion.bufferRowLength = copy.layout.bytesPerRow / texelSize;
   copyRegion.bufferImageHeight = copy.layout.rowsPerImage;
   copyRegion.imageSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
   copyRegion.imageOffset = VkOffset3D{0, 0, 0};
