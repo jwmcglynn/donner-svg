@@ -61,6 +61,20 @@ py_test(
 )
 
 py_library(
+    name = "check_fixed_waits",
+    srcs = ["check_fixed_waits.py"],
+    visibility = ["//tools/ci:__pkg__"],
+)
+
+py_test(
+    name = "check_fixed_waits_tests",
+    size = "small",
+    srcs = ["check_fixed_waits_tests.py"],
+    main = "check_fixed_waits_tests.py",
+    deps = [":check_fixed_waits"],
+)
+
+py_library(
     name = "check_gpu_routing",
     srcs = ["check_gpu_routing.py"],
     visibility = ["//tools/ci:__pkg__"],

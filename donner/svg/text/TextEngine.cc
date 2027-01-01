@@ -15476,7 +15476,10 @@ std::vector<std::shared_ptr<const PropertyRegistry>>* PseudoStyleByRunOutput(
 const components::ComputedTextGeometryComponent& TextEngine::ensureComputedTextGeometryComponent(
     EntityHandle handle) const {
   const Entity textRootEntity = findTextRootEntity(handle);
-  UTILS_RELEASE_ASSERT_MSG(textRootEntity != entt::null, "Text content element has no text root");
+  if (textRootEntity == entt::null) {
+    static const components::ComputedTextGeometryComponent kNoGeometry;
+    return kNoGeometry;
+  }
   const ScopedTextPathMeasurementWorkEpoch textPathWorkEpoch(registry_);
 
   if (const auto* existing =

@@ -1549,14 +1549,16 @@ TEST(EditorShellTest, PreviewScriptSeesAButtonReleasedOutsideTheCanvas) {
   io.AddMousePosEvent(static_cast<float>(point->x), static_cast<float>(point->y));
   RunShellFrame(window, shell);
   io.AddMouseButtonEvent(0, true);
-  EXPECT_THAT(runUntilClass("down"), testing::Optional(testing::Eq("down")));
+  EXPECT_THAT(runUntilClass("down"), testing::Optional(testing::Eq("down")))
+      << EditorShellTestAccess::PreviewScriptErrors(shell);
   io.AddMousePosEvent(-50.0f, -50.0f);
   RunShellFrame(window, shell);
   RunShellFrame(window, shell);
   EXPECT_THAT(runUntilClass("down"), testing::Optional(testing::Eq("down")))
-      << "The button is still down";
+      << "The button is still down. " << EditorShellTestAccess::PreviewScriptErrors(shell);
   io.AddMouseButtonEvent(0, false);
-  EXPECT_THAT(runUntilClass("up"), testing::Optional(testing::Eq("up")));
+  EXPECT_THAT(runUntilClass("up"), testing::Optional(testing::Eq("up")))
+      << EditorShellTestAccess::PreviewScriptErrors(shell);
 }
 
 TEST(EditorShellTest, PreviewScriptSeesTheKeysThatAreHeld) {
@@ -1586,7 +1588,8 @@ TEST(EditorShellTest, PreviewScriptSeesTheKeysThatAreHeld) {
   for (const tests::HangGuard guard; guard.active() && !keys();) {
     RunShellFrame(window, shell);
   }
-  EXPECT_THAT(keys(), testing::Optional(testing::Eq("false,true,true,false")));
+  EXPECT_THAT(keys(), testing::Optional(testing::Eq("false,true,true,false")))
+      << EditorShellTestAccess::PreviewScriptErrors(shell);
   io.AddMouseButtonEvent(0, false);
   io.AddKeyEvent(ImGuiMod_Shift, false);
   io.AddKeyEvent(ImGuiMod_Alt, false);
@@ -1627,7 +1630,8 @@ TEST(EditorShellTest, PreviewRunsScriptsWithoutChangingTheDocument) {
   for (const tests::HangGuard guard; guard.active() && presentedFill() != RcString("blue");) {
     RunShellFrame(window, shell);
   }
-  EXPECT_THAT(presentedFill(), testing::Optional(testing::Eq("blue")));
+  EXPECT_THAT(presentedFill(), testing::Optional(testing::Eq("blue")))
+      << EditorShellTestAccess::PreviewScriptErrors(shell);
 
   EditorShellTestAccess::SetAnimationPreview(shell, false);
   RunShellFrame(window, shell);

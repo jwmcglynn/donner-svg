@@ -135,6 +135,7 @@ donner_cc_library(
     name = "animation_system",
     srcs = [
         "AnimationBaseValue.cc",
+        "AnimationLoss.cc",
         "AnimationMotion.cc",
         "AnimationReference.cc",
         "AnimationSystem.cc",
@@ -142,6 +143,7 @@ donner_cc_library(
     ],
     hdrs = [
         "AnimationBaseValue.h",
+        "AnimationLoss.h",
         "AnimationMotion.h",
         "AnimationReference.h",
     ],

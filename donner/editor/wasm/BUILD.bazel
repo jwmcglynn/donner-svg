@@ -1,5 +1,6 @@
 load("//build_defs:rules.bzl", "ci_darwin_targets", "ci_platform_data", "wasm_ci_test")
 load("//build_defs:dep_audit.bzl", "configured_dependency_audit_test")
+load("//donner/script:asyncify.bzl", "SCRIPT_ENGINE_ASYNCIFY_LINKOPTS")
 load("@aspect_rules_js//js:defs.bzl", "js_run_binary")
 load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 load("@emsdk//emscripten_toolchain:wasm_rules.bzl", "wasm_cc_binary")
@@ -156,7 +157,7 @@ _EDITOR_LINKOPTS = [
         # Synchronous WebGPU initialization and readback can suspend from the full editor stack.
         "-sASYNCIFY",
         "-sASYNCIFY_STACK_SIZE=16384",
-    ],
+    ] + SCRIPT_ENGINE_ASYNCIFY_LINKOPTS,
 }) + [
     # Linear memory is FIXED: `INITIAL_MEMORY` with `ALLOW_MEMORY_GROWTH=0`.
     # Growth is not a slow path here, it is the crash.
@@ -540,20 +541,17 @@ no_rust_dependency_audit_test(
     target = ":_wasm_web_package_for_serve",
 )
 
-# WebAssembly has no script engine, whatever the setting is.
+# The web editor's Preview runs scripts. Without the count of active calls, a script could stop it.
 configured_dependency_audit_test(
-    name = "wasm_no_script_dependency_audit_test",
+    name = "wasm_script_dependency_audit_test",
     size = "small",
-    forbidden = [
-        "//donner/script:document_scripts_impl",
-        "//donner/script:script_engine",
-    ],
-    forbidden_packages = ["@quickjs-ng//"],
+    forbidden = ["//donner/script:document_scripts_none"],
     required = [
         "//donner/editor/wasm:_editor_wasm_binary",
-        "//donner/script:document_scripts_none",
+        "//donner/script:document_scripts_impl",
+        "//donner/script:quickjs_call_stack",
     ],
-    scripting = "true",
+    scripting = "false",
     target = ":_wasm_web_package_for_serve",
 )
 

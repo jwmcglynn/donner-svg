@@ -477,6 +477,7 @@ public:
     bool selectSwitchChild = false;
     int layerDepth = 0;
     std::size_t refusedContentsBefore = 0;  ///< Value of \ref refusedContents_ before this node.
+    std::size_t lostAnimationsBefore = 0;   ///< Value of \ref lostAnimations_ before this node.
     std::optional<ContextPaintServers> savedContextPaintServers;
   };
 
@@ -526,6 +527,37 @@ public:
     instance.lacksRefusedContent = isRefused;
     instance.lacksReference = documentLostStylesheet_;
     return std::exchange(refusedContents_, refusedContents_ + static_cast<std::size_t>(isRefused));
+  }
+
+  /// Whether a limit refused an animation of \p text, of an element in it, or of a path that its
+  /// characters are on.
+  bool lacksTextAnimation(EntityHandle text) const {
+    bool isLost = false;
+    donner::components::ForAllChildrenRecursive(text, [&](EntityHandle element) {
+      const auto* path = element.try_get<TextPathLaidOutTargetComponent>();
+      isLost = isLost || HasLostAnimation(registry_, element.entity()) ||
+               (path && path->target != entt::null && HasLostAnimation(registry_, path->target));
+    });
+    return isLost;
+  }
+
+  /// Whether a limit refused an animation of \p element, which can be an instance of the element.
+  bool lacksAnimation(EntityHandle element) const {
+    if (!HasAnyLostAnimation(registry_)) {
+      return false;
+    }
+    const auto* shadow = element.try_get<ShadowEntityComponent>();
+    const EntityHandle data = shadow ? EntityHandle(registry_, shadow->lightEntity) : element;
+    return data.all_of<TextRootComponent>() ? lacksTextAnimation(data)
+                                            : HasLostAnimation(registry_, data.entity());
+  }
+
+  /// Counts \p element if it lacks an animation and \p isDrawn. An animation can change whether the
+  /// element has an instance, so this does not need one.
+  /// @return The count before that.
+  std::size_t countLostAnimation(EntityHandle element, bool isDrawn) {
+    const bool isLost = isDrawn && lacksAnimation(element);
+    return std::exchange(lostAnimations_, lostAnimations_ + static_cast<std::size_t>(isLost));
   }
 
   Box2d localViewportClip(Entity treeEntity, const Box2d& bounds) const {
@@ -660,6 +692,9 @@ public:
         }
       }
     }
+
+    const std::size_t lostAnimationsBefore =
+        countLostAnimation(dataHandle, /*isDrawn=*/!isShadowOnlyInLightTree);
 
     const auto& styleComponent = registry_.get<ComputedStyleComponent>(styleEntity);
     const auto& properties = *styleComponent.properties();
@@ -866,6 +901,7 @@ public:
         .selectSwitchChild = dataHandle.get<ElementTypeComponent>().type() == ElementType::Switch,
         .layerDepth = layerDepth,
         .refusedContentsBefore = refusedContentsBefore,
+        .lostAnimationsBefore = lostAnimationsBefore,
         .savedContextPaintServers = std::move(savedContextPaintServers),
     };
   }
@@ -1559,6 +1595,7 @@ public:
     auto& instance = registry_.get<RenderingInstanceComponent>(prepared.styleEntity);
     instance.subtreeLastEntity = lastRenderedEntity_;
     instance.lacksRefusedContent = refusedContents_ != prepared.refusedContentsBefore;
+    instance.lacksAnimation = lostAnimations_ != prepared.lostAnimationsBefore;
 
     if (prepared.layerDepth > 0) {
       instance.subtreeInfo =
@@ -2147,15 +2184,16 @@ public:
     }
   }
 
-  /// Whether a limit refused the path of the clip path child \p entity, its attributes or its
-  /// style.
+  /// Whether a limit refused the path of the clip path child \p entity, its attributes, its style
+  /// or an animation.
   bool isRefusedClipChild(EntityHandle entity) const {
     if (ShapeSystem::geometryHandle(entity).all_of<RefusedComputedPathComponent>()) {
       return true;
     }
     const auto* shadow = entity.try_get<ShadowEntityComponent>();
     const EntityHandle data = shadow ? EntityHandle(registry_, shadow->lightEntity) : entity;
-    return (documentLostStylesheet_ || LacksRefusedValues(entity, data)) && isClipShape(data);
+    return (documentLostStylesheet_ || LacksRefusedValues(entity, data) || lacksAnimation(data)) &&
+           isClipShape(data);
   }
 
   /// Marks the clip as refused if a limit refused its child \p entity.
@@ -2163,7 +2201,7 @@ public:
                               ClipPathCollection& collection) {
     const auto* style = entity.try_get<ComputedStyleComponent>();
     if (!isRefusedClipChild(entity) || !style ||
-        !clipChildIsVisible(*style->properties(), enforceVisibility)) {
+        !(clipChildIsVisible(*style->properties(), enforceVisibility) || lacksAnimation(entity))) {
       return;
     }
     // INVARIANT: Every clip child has a record, or a clip path that lost its only child has no list
@@ -2360,6 +2398,7 @@ public:
     const Entity savedClipPathRoot = collection.clipPathRoot;
     collection.clipPathRoot = clipPathHandle.entity();
     collection.layer = baseLayer;
+    collection.geometryRefused = collection.geometryRefused || lacksAnimation(clipPathHandle);
     collection.valid = collectNestedClipForEntity(clipPathHandle, nullptr, collection);
     const std::size_t childFlattenedBegin = collection.flattenedCount;
     const bool hasGroupClip = collection.entries.size() != entryBegin;
@@ -2551,12 +2590,14 @@ public:
     const Entity savedOffscreenRoot = std::exchange(offscreenRoot_, firstEntity);
     const bool savedOnIsolatedSpine = std::exchange(onIsolatedSpine_, false);
     const Entity savedLastRenderedEntity = lastRenderedEntity_;
-    // INVARIANT: Restore the count. This content is not a part of the box of the element that uses
-    // it.
+    // INVARIANT: Restore the counts. This content is not a part of the box of the element that uses
+    // it. Only the renderer knows whether the element shows it, and counts its losses when it does.
     const std::size_t savedRefusedContents = refusedContents_;
+    const std::size_t savedLostAnimations = lostAnimations_;
     Entity lastEntity = entt::null;
     traverseTree(firstEntity, &lastEntity);
     refusedContents_ = savedRefusedContents;
+    lostAnimations_ = savedLostAnimations;
     onIsolatedSpine_ = savedOnIsolatedSpine;
     offscreenRoot_ = savedOffscreenRoot;
     // INVARIANT: Restore the last rendered entity. Only the element that uses this content draws
@@ -3407,6 +3448,8 @@ private:
   std::unordered_map<Entity, std::unordered_set<Entity>> firstLetterSourceCache_;
   /// Number of instances so far that lack content because a limit refused it.
   std::size_t refusedContents_ = 0;
+  /// Number of elements so far that lack an animation because of a limit.
+  std::size_t lostAnimations_ = 0;
   /// Root of the offscreen subtree, such as pattern or marker content, being instantiated.
   Entity offscreenRoot_ = entt::null;
   /// Holds the current paint servers for resolving the `context-fill` and `context-stroke` paint

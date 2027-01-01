@@ -380,7 +380,8 @@ public:
                                   components::ComputedTextComponent& text,
                                   const TextStyleContext* styleContext = nullptr) const;
 
-  /// Ensure cached text geometry exists for the text root containing \p handle.
+  /// Ensure cached text geometry exists for the text root containing \p handle. Returns an empty
+  /// geometry if \p handle is not inside a text element.
   const components::ComputedTextGeometryComponent& ensureComputedTextGeometryComponent(
       EntityHandle handle) const;
 
@@ -455,9 +456,9 @@ public:
   /**
    * @brief The root \ref xml_text element that \p handle takes part in, if any.
    *
-   * Every geometry query here resolves through the text root and requires one to exist. Element
-   * types that carry text components without always being text content, notably \ref xml_a, reach
-   * those queries from outside any text element, so callers test this first.
+   * Every geometry query here resolves through the text root. Outside of a text element there is no
+   * text layout, so the queries find no characters, glyphs or bounds. An \ref xml_a there can still
+   * have a box, which comes from its children, so callers that need a box test this first.
    *
    * @param handle The element to resolve.
    * @return The root text entity, or `entt::null` when \p handle is not inside a text element.
