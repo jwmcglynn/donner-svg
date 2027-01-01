@@ -26,9 +26,9 @@ VERY_LARGE_STACK_KIB = 1800
 # getAttribute() calls, events that send events, and listeners that move the focus when it is taken
 # away. The values are provisional, until the limit is based on measured depths.
 MINIMUM_DEPTH = {
-    "function": 76,
-    "json": 112,
-    "parentheses": 50,
+    "function": 73,
+    "json": 105,
+    "parentheses": 48,
     "functions": 14,
     "attribute": 4,
     "events": 5,
@@ -97,7 +97,8 @@ class ScriptCallStackTest(unittest.TestCase):
         for name, maximum in MAXIMUM_DEPTH.items():
             with self.subTest(depth=name):
                 self.assertLessEqual(normal[name], maximum, normal)
-        self.assertAlmostEqual(double["function"] / normal["function"], 2, delta=0.1)
+        # A little more than twice, because what is active before the first call counts only once.
+        self.assertAlmostEqual(double["function"] / normal["function"], 2, delta=0.15)
 
     def test_nested_code_needs_few_functions_of_the_engine(self):
         depths = []

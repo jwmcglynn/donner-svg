@@ -1,8 +1,9 @@
 /// @file
 /// The values here are provisional. They are calculated from the size of the functions in the
 /// compiled modules and from the source code of browsers, not measured, so that twice the normal
-/// limit should fit into the stack that a script finds. `script-call-stack.spec.ts` measures the
-/// real depths.
+/// limit should fit into the stack that a script finds. They leave about 5% more room than the
+/// calculation asks for, because the functions can change. `script-call-stack.spec.ts` measures
+/// the real depths.
 
 #include "donner/script/QuickJsCallStack.h"
 
@@ -11,7 +12,7 @@ namespace {
 /// What each active function of the engine counts for. A browser reserves room for the registers of
 /// each call, and for each local variable. Most functions here have few variables, so one value
 /// fits them. The parser of nested classes sets it: its functions need the most in proportion.
-constexpr int kBytesPerCall = 976;
+constexpr int kBytesPerCall = 1024;
 
 /// What `JS_CallInternal` counts for in addition. It has several times as many local variables as
 /// other functions, and each call of a script function needs it.
@@ -19,10 +20,13 @@ constexpr int kMoreBytesForCallInternal = 400;
 
 /// What a call from the engine into Donner counts for. It has to be enough for all functions of
 /// Donner between a function of the script and the next one. Moving the focus sets it, which takes
-/// the focus from another element first and sends that element an event. Functions that call no
-/// script can need more, but they end before the next ones start. They use the stack that the limit
-/// leaves free.
-constexpr int kBytesPerDonnerCall = 13888;
+/// the focus from another element first and sends that element an event. That way goes through
+/// `DocumentFocus`, `DomEvent`, the listeners in `DomEvents.cc` and `ScriptEngine::call()`. If a
+/// change adds a function there or makes one much larger, this value needs a new calculation.
+///
+/// Functions that call no script can need more, but they end before the next ones start. They use
+/// the stack that the limit leaves free.
+constexpr int kBytesPerDonnerCall = 14656;
 
 int BytesOf(const void* function) {
   return function == donner_quickjs_call_internal ? kBytesPerCall + kMoreBytesForCallInternal

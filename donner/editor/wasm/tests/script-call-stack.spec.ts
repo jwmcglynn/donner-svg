@@ -145,8 +145,9 @@ test.describe("script call stack", () => {
     // Without enough stack in linear memory, the engine would silently use a lower limit.
     const normal = await readDepths(page, 1);
     const double = await readDepths(page, 2);
+    // It is a little more than twice as deep, because what is active before counts only once.
     expect(double.function / normal.function).toBeGreaterThan(1.9);
-    expect(double.function / normal.function).toBeLessThan(2.1);
+    expect(double.function / normal.function).toBeLessThan(2.15);
 
     const problems: string[] = [];
     for (let round = 1; round <= kRounds; ++round) {

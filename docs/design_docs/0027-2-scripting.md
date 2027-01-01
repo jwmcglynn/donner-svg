@@ -271,8 +271,8 @@ engine therefore supports calls inside a call, with these rules:
   through `DomCall::Run`, which does this in WebAssembly only.
   **These values are provisional.** They are calculated from the compiled module and from the source
   code of browsers, not measured, so that twice the limit should fit into the smallest stack that a
-  worker gets. Until then, a simple function can call itself about 80 times in the web editor. Function
-  expressions that are called at once can be nested about 15 times, and calls that go through Donner,
+  worker gets. Until then, a simple function can call itself about 75 times in the web editor. Function
+  expressions that are called at once can be nested about 14 times, and calls that go through Donner,
   such as events that send events, only about 5 times. **Scripts that need more run in a native
   application, but not in the web editor.** One limit applies to all browsers. `script_call_stack_test`
   runs scripts that call without end in many ways, and checks how deep scripts can go.

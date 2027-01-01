@@ -296,7 +296,7 @@ than 256 KiB left when scripts would start, the document's scripts do not run, a
 the setting. The same check comes before each later call, also `SVGDocument::nextTime()`, so one call
 from a thread with a small stack ends the scripts of the document for all threads. Do not raise
 `scriptLimits.stackBytes` there: browsers have a second stack for calls, whose size the program cannot
-find out. A simple function can call itself only about 80 times there. To count these calls,
+find out. A simple function can call itself only about 75 times there. To count these calls,
 `donner/script/QuickJsCallStack.cc` defines `__cyg_profile_func_enter` and `__cyg_profile_func_exit`
 for the whole program, so a WebAssembly program with scripts cannot define them itself.
 
