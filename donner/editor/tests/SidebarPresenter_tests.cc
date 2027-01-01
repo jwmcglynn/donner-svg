@@ -887,7 +887,7 @@ TEST(SidebarPresenterTest, RefreshSnapshotCapturesXmlAttributesAndComputedStyle)
 
 TEST(SidebarPresenterTest, InspectorShowsTheFallbackNoneOfAPaint) {
   constexpr std::string_view kSource =
-      R"(<svg xmlns="http://www.w3.org/2000/svg"><rect fill="url(#a) none" stroke="url(#a)"/></svg>)";
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg"><rect fill="url(#a) none" stroke="url(#a)"/></svg>)svg";
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kSource));
   app.setCleanSourceText(kSource);

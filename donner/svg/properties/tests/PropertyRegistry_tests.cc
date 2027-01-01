@@ -6602,7 +6602,7 @@ TEST(PropertyRegistry, TextDecorationLineOfErrors) {
       SCOPED_TRACE(name + ": " + std::string(line));
       PropertyRegistry registry;
       registry.parseStyle(name + ": " + std::string(line));
-      EXPECT_THAT(registry.textDecoration.get(), Optional(ToStringIs(line)));
+      EXPECT_THAT(registry.textDecoration.get(), Optional(ToStringIs(std::string(line))));
 
       // It cannot be combined with another line.
       for (const std::string_view other :
