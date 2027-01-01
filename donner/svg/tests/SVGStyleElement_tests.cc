@@ -371,6 +371,29 @@ TEST(SVGStyleElementTests, SetRulesRefusesStylesheetExceedingBudget) {
   EXPECT_THAT(style.rules().version, testing::Eq(version));
 }
 
+/// New rules would hide that the style sheet of the element was lost to a limit.
+TEST(SVGStyleElementTests, SetRulesKeepsTheMarkOfALostStylesheet) {
+  parser::SVGParser::Options options;
+  options.maximumContentProjectionChunks = 2;
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><style>rect { fill: red }<![CDATA[ ]]><!-- -->)"
+      R"(<![CDATA[ ]]></style><rect/></svg>)",
+      warnings, options);
+  ASSERT_FALSE(parsed.hasError());
+  SVGDocument document = std::move(parsed.result());
+  auto style = document.querySelector("style")->cast<SVGStyleElement>();
+  const auto& budget = document.registry().ctx().get<components::ParsedPayloadResourceBudget>();
+  ASSERT_THAT(budget.refusedContents(), testing::ElementsAre(style.entityHandle().entity()));
+
+  EXPECT_THAT(style.setRules("rect { fill: blue }"), testing::Eq(std::nullopt));
+  EXPECT_THAT(budget.refusedContents(), testing::ElementsAre(style.entityHandle().entity()));
+
+  style.setContents("rect { fill: red }");
+  EXPECT_THAT(budget.refusedContents(), testing::IsEmpty());
+  EXPECT_THAT(style.setRules("rect { fill: blue }"), testing::Ne(std::nullopt));
+}
+
 /// The rules are not in the source, so an edit must not take them for what is there.
 TEST(SVGStyleElementTests, SourceEditAfterSetRules) {
   // `lime` and `blue` have the same length, so the size of the text does not show the difference.

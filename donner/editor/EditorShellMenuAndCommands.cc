@@ -497,6 +497,7 @@ ToolbarPaintSlotState ToolbarPaintSlotStateForPaintServer(const svg::PaintServer
     state.isCustom = true;
     state.reference = ToolbarPaintReferenceStateFor(document, source, ref.reference);
     state.reference->fallback = ref.fallback;
+    state.reference->hasNoneFallback = ref.hasNoneFallback;
     if (ref.fallback.has_value()) {
       state.color = ref.fallback->resolve(currentColor, 1.0f);
     }

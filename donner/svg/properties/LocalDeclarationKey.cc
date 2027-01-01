@@ -143,9 +143,9 @@ private:
   void append(const css::Color& value) { appendMembers<2>(value); }
   void append(const PaintServer& value) { appendMembers<1>(value); }
   void append(const PaintServer::Solid& value) { appendMembers<1>(value); }
-  void append(const PaintServer::ElementReference& value) { appendMembers<2>(value); }
+  void append(const PaintServer::ElementReference& value) { appendMembers<3>(value); }
   void append(const Reference& value) { appendMembers<1>(value); }
-  void append(const PaintOrder& value) { appendMembers<1>(value); }
+  void append(const PaintOrder& value) { appendMembers<2>(value); }
   void append(const TextDecorationThickness& value) { appendMembers<2>(value); }
   void append(const TextUnderlineOffset& value) { appendMembers<2>(value); }
   void append(const TextShadow& value) { appendMembers<4>(value); }

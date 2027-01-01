@@ -51,6 +51,18 @@ struct StyleCascadeCounters {
   /// Times a style pass's ancestor filter was disabled below an ancestor because its keys
   /// exceeded the count or input-byte limit.
   std::uint64_t ancestorFilterKeyLimits = 0;
+  /// Built-in rules tested against an element after the budget refused work. No budget admits them.
+  std::uint64_t builtInRulesPastLimit = 0;
+  /// Stylesheets visited for an element after the budget refused work.
+  std::uint64_t sheetsPastLimit = 0;
+
+  /// Compare the work of the ancestor filter.
+  bool sameAncestorFilterWork(const StyleCascadeCounters& other) const {
+    return ancestorFilterRejections == other.ancestorFilterRejections &&
+           ancestorFilterFalsePositives == other.ancestorFilterFalsePositives &&
+           ancestorFilterSaturations == other.ancestorFilterSaturations &&
+           ancestorFilterKeyLimits == other.ancestorFilterKeyLimits;
+  }
 
   /// Compare work that is independent of physical cache placement and stealing.
   bool sameLogicalWork(const StyleCascadeCounters& other) const {
@@ -58,10 +70,8 @@ struct StyleCascadeCounters {
            rulesMatched == other.rulesMatched && declarationsApplied == other.declarationsApplied &&
            fullClears == other.fullClears && budgetRejections == other.budgetRejections &&
            matchedPropertiesCacheUncacheable == other.matchedPropertiesCacheUncacheable &&
-           ancestorFilterRejections == other.ancestorFilterRejections &&
-           ancestorFilterFalsePositives == other.ancestorFilterFalsePositives &&
-           ancestorFilterSaturations == other.ancestorFilterSaturations &&
-           ancestorFilterKeyLimits == other.ancestorFilterKeyLimits;
+           sameAncestorFilterWork(other) && builtInRulesPastLimit == other.builtInRulesPastLimit &&
+           sheetsPastLimit == other.sheetsPastLimit;
   }
 
   /// Equality operator.
@@ -97,6 +107,8 @@ struct StyleCascadeCounters {
         .ancestorFilterSaturations =
             after.ancestorFilterSaturations - before.ancestorFilterSaturations,
         .ancestorFilterKeyLimits = after.ancestorFilterKeyLimits - before.ancestorFilterKeyLimits,
+        .builtInRulesPastLimit = after.builtInRulesPastLimit - before.builtInRulesPastLimit,
+        .sheetsPastLimit = after.sheetsPastLimit - before.sheetsPastLimit,
     };
   }
 
@@ -117,7 +129,9 @@ struct StyleCascadeCounters {
               << ", ancestorFilterRejections=" << counters.ancestorFilterRejections
               << ", ancestorFilterFalsePositives=" << counters.ancestorFilterFalsePositives
               << ", ancestorFilterSaturations=" << counters.ancestorFilterSaturations
-              << ", ancestorFilterKeyLimits=" << counters.ancestorFilterKeyLimits << "}";
+              << ", ancestorFilterKeyLimits=" << counters.ancestorFilterKeyLimits
+              << ", builtInRulesPastLimit=" << counters.builtInRulesPastLimit
+              << ", sheetsPastLimit=" << counters.sheetsPastLimit << "}";
   }
 };
 

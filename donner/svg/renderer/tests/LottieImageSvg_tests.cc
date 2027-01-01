@@ -352,5 +352,57 @@ TEST(LottieImageSvgTest, BudgetRefusalDoesNotLatchFamilyBudget) {
             0u);
 }
 
+/// An animation that is nested deeper than the limit, so it is drawn only in part.
+constexpr std::string_view kTooDeepLottie = R"({
+  "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":32,
+  "assets":[{"id":"a","layers":[{
+    "ind":1,"ty":0,"refId":"a","w":64,"h":32,"ip":0,"op":30,"st":0,
+    "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}
+  }]}],
+  "layers":[{
+    "ind":1,"ty":0,"refId":"a","w":64,"h":32,"ip":0,"op":30,"st":0,
+    "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}
+  }]
+})";
+
+/// Expects that a mask of a white rectangle and an image of \p animation with \p attributes shows
+/// its green element, or nothing of it if not \p shown.
+void ExpectMaskWithLottieImage(std::string_view animation, std::string_view attributes, bool shown,
+                               std::string_view label) {
+  SCOPED_TRACE(label);
+  const std::string svg =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32">)"
+      R"(<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="32">)"
+      R"(<rect width="64" height="32" fill="white"/>)"
+      R"(<image href="data:application/lottie+json;base64,)" +
+      EncodeBase64Data(ToBytes(animation)) + "\" " + std::string(attributes) +
+      R"svg(/></mask><rect width="64" height="32" fill="green" mask="url(#m)"/></svg>)svg";
+  SVGDocument document = ParseSvgOrFail(svg);
+  ExpectSvgMatchesOracle(
+      document,
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32">)" +
+          std::string(shown ? R"(<rect width="64" height="32" fill="green"/>)" : "") + "</svg>",
+      label);
+}
+
+/// An animation that a limit refuses could have hidden something, so the mask hides everything. A
+/// broken one has nothing to hide.
+TEST(LottieImageSvgTest, MaskWithARefusedAnimationHidesItsElement) {
+  constexpr std::string_view kSize = R"(width="64" height="32")";
+  // The frame rate is over the limit.
+  ExpectMaskWithLottieImage(R"({"fr":1000,"ip":0,"op":30,"w":64,"h":32,"layers":[]})", kSize,
+                            /*shown=*/false, "lottie_mask_refused");
+  ExpectMaskWithLottieImage(R"({"fr":)", kSize, /*shown=*/true, "lottie_mask_broken");
+}
+
+/// The same for an animation that is drawn only in part, but not if the image has no size to show
+/// it.
+TEST(LottieImageSvgTest, MaskWithAPartlyDrawnAnimationHidesItsElementIfItIsSeen) {
+  ExpectMaskWithLottieImage(kTooDeepLottie, R"(width="64" height="32")", /*shown=*/false,
+                            "lottie_mask_partly_drawn");
+  ExpectMaskWithLottieImage(kTooDeepLottie, R"(width="0" height="32")", /*shown=*/true,
+                            "lottie_mask_partly_drawn_without_size");
+}
+
 }  // namespace
 }  // namespace donner::svg

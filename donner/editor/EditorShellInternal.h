@@ -49,6 +49,7 @@ namespace donner::editor::internal {
 struct ToolbarPaintReferenceState {
   std::string href;                    //!< Authored paint-server reference.
   std::optional<css::Color> fallback;  //!< Unresolved authored fallback, including currentColor.
+  bool hasNoneFallback = false;        //!< Whether the authored fallback is `none`.
   bool external = false;  //!< Whether the reference points outside the current document.
   std::optional<SourceByteRange>
       sourceRange;  //!< Authored byte range of the reference, when available.
