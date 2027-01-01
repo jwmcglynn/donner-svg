@@ -67,8 +67,7 @@ public:
 
   /// A fresh buffer restricted to what this destination can still retain.
   ///
-  /// @param repeated Warnings that the destination already has and that the buffer can get again.
-  /// It
+  /// @param repeated Warnings that the destination already has and that can come again. The buffer
   ///   has room for them too. The caller removes them before it merges the buffer.
   ParseWarningSink remainingAllowance(std::span<const ParseDiagnostic> repeated = {}) const {
     if (!enabled_ || resourceLimitExceeded_) {

@@ -95,8 +95,8 @@ The number of passes is limited, and what is still missing then is loaded for th
 same applies if the document that such a parser returned must be prepared again, because the
 application edited it or the media settings changed. Elements that an `<feImage>` draws get their
 instances only during the drawing, so the pass looks up their paint in advance, for the filters that
-drawn elements use. If such an element is a copy that `<use>` makes, its paint can be found only in
-the drawing, and the document is loaded before the next one.
+drawn elements use, and also in the targets of each `<use>`, the masks, the patterns and the markers
+among them.
 
 **`RendererDriver`** (`donner/svg/renderer/RendererDriver.cc`)
 

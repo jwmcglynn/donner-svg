@@ -1280,6 +1280,90 @@ TEST(ExternalPaintServerTests, FeImageDrawsPaintFromTheParserOfTheApplication) {
   EXPECT_EQ(calls, 1);
 }
 
+/// Documents in which only the drawing of a filter reaches an element with the paint \p paint,
+/// through a `<use>` or another reference.
+std::vector<std::pair<std::string, std::string>> FeImageUses(const std::string& paint) {
+  const std::string shape = "x=\"2\" y=\"2\" width=\"12\" height=\"20\"";
+  const std::string painted = "<rect id=\"r\" " + shape + " fill=\"" + paint + "\"/>";
+  const std::string filter =
+      "<filter id=\"f\" filterUnits=\"userSpaceOnUse\" width=\"32\" height=\"32\">"
+      "<feImage href=\"#s\"/></filter><rect width=\"32\" height=\"32\" filter=\"url(#f)\"/>";
+  const auto with = [&](const std::string& definitions) {
+    return "<defs>" + definitions + "</defs>" + filter;
+  };
+  const std::string square = " width=\"32\" height=\"32\"";
+  const std::string usesSymbol = "<use href=\"#y\"/>";
+  std::vector<std::pair<std::string, std::string>> result = {
+      {"in_group", with(painted + "<g id=\"s\"><use href=\"#r\" x=\"4\"/></g>")},
+      {"target", with(painted + "<use id=\"s\" href=\"#r\" x=\"4\"/>")},
+      {"use_of_use",
+       with(painted +
+            "<g id=\"u\"><use href=\"#r\" x=\"4\"/></g><g id=\"s\"><use href=\"#u\"/></g>")},
+      {"inherited", with("<rect id=\"r\" " + shape + "/><g id=\"s\"><use href=\"#r\" stroke=\"" +
+                         paint + "\" stroke-width=\"4\"/></g>")},
+      {"symbol",
+       with("<symbol id=\"y\">" + painted + "</symbol><g id=\"s\"><use href=\"#y\"/></g>")},
+      {"hidden_symbol", with("<symbol id=\"y\" display=\"none\">" + painted +
+                             "</symbol><g id=\"s\">" + usesSymbol + "</g>")},
+      {"symbol_in_target",
+       with("<g id=\"s\"><symbol id=\"y\">" + painted + "</symbol>" + usesSymbol + "</g>")},
+      {"nested_svg", with("<svg id=\"n\" width=\"20\" height=\"24\">" + painted +
+                          "</svg><g id=\"s\"><use href=\"#n\"/></g>")},
+      {"switch", with(painted + "<switch id=\"s\"><g systemLanguage=\"xx\"/><use href=\"#r\"/>"
+                                "<circle r=\"9\"/></switch>")},
+      {"circle", with("<g id=\"s\">" + painted + "<use href=\"#s\"/></g>")},
+      {"mask", with("<mask id=\"m\" maskUnits=\"userSpaceOnUse\"" + square + ">" + painted +
+                    "</mask><rect id=\"s\"" + square + " mask=\"url(#m)\"/>")},
+      {"second_mask",
+       with("<mask id=\"all\" maskUnits=\"userSpaceOnUse\"" + square + "><rect" + square +
+            " fill=\"white\"/></mask><mask id=\"m\" maskUnits=\"userSpaceOnUse\"" + square + ">" +
+            painted + "</mask><rect id=\"s\"" + square +
+            " style=\"mask-image: url(#all), url(#m); mask-composite: intersect\"/>")},
+      {"pattern",
+       with("<pattern id=\"p\" display=\"none\" patternUnits=\"userSpaceOnUse\"" + square + ">" +
+            painted + "</pattern><rect id=\"s\"" + square + " fill=\"url(#p)\"/>")},
+      {"pattern_template",
+       with("<pattern id=\"q\">" + painted +
+            "</pattern><pattern id=\"p\" href=\"#q\" patternUnits=\"userSpaceOnUse\"" + square +
+            "/><rect id=\"s\"" + square + " fill=\"url(#p)\"/>")},
+      {"marker", with("<marker id=\"k\" markerUnits=\"userSpaceOnUse\" markerWidth=\"32\" "
+                      "markerHeight=\"32\">" +
+                      painted + "</marker><path id=\"s\" d=\"M0 0H9\" marker-start=\"url(#k)\"/>")},
+  };
+  if (ActiveRendererSupportsFeature(RendererBackendFeature::Text)) {
+    result.emplace_back("first_letter",
+                        "<style>text::first-letter { fill: " + paint + " }</style>" +
+                            with("<text id=\"s\" x=\"2\" y=\"26\" font-size=\"28\">A</text>"));
+  }
+  return result;
+}
+
+/// The same for what such an element refers to.
+TEST(ExternalPaintServerTests, FeImageDrawsAUseWithPaintFromTheParserOfTheApplication) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not available";
+  }
+  const std::string gradient = Linear("red", "blue");
+  const auto uses = FeImageUses(PaintUrl(gradient) + " lime");
+  const auto expected = FeImageUses("url(#g)");
+  for (std::size_t i = 0; i < uses.size(); ++i) {
+    SCOPED_TRACE(uses[i].first);
+    const auto family = std::make_shared<components::DocumentResourceFamilyBudget>();
+    int calls = 0;
+    SVGDocument::Settings settings;
+    settings.resourceFamilyBudget = family;
+    settings.svgParseCallback = [&](const std::vector<uint8_t>& bytes, ParseWarningSink& warnings) {
+      ++calls;
+      return ParseForCallback(bytes, warnings, family);
+    };
+    SVGDocument document = Parse(Host(uses[i].second), std::move(settings));
+    for (int frame = 0; frame < 3; ++frame) {
+      ExpectDraws(document, gradient + expected[i].second, "parser_fe_image_" + uses[i].first);
+    }
+    EXPECT_EQ(calls, 1);
+  }
+}
+
 /// A filter that no drawn element uses needs no paint, so it calls no parser and uses up no limit.
 /// A filter can also be reached through an element that another `<feImage>` draws, or in a list.
 TEST(ExternalPaintServerTests, OnlyAUsedFilterNeedsThePaintOfItsFeImage) {
@@ -1295,13 +1379,21 @@ TEST(ExternalPaintServerTests, OnlyAUsedFilterNeedsThePaintOfItsFeImage) {
     return "<defs><rect id=\"s\" x=\"2\" y=\"2\" width=\"12\" height=\"20\" fill=\"" +
            std::string(paint) +
            "\"/><g id=\"nested\"><rect width=\"32\" height=\"32\" filter=\"url(#f)\"/></g></defs>" +
-           filter("f", "s") + filter("outer", "nested") +
+           filter("f", "s") + filter("outer", "nested") + filter("masked", "byMask") +
+           filter("patterned", "byPattern") +
+           "<mask id=\"m\" maskUnits=\"userSpaceOnUse\" width=\"32\" height=\"32\"><rect "
+           "width=\"32\" "
+           "height=\"32\" filter=\"url(#f)\"/></mask><pattern id=\"p\" "
+           "patternUnits=\"userSpaceOnUse\" width=\"32\" height=\"32\"><rect width=\"32\" "
+           "height=\"32\" filter=\"url(#f)\"/></pattern><defs><rect id=\"byMask\" width=\"32\" "
+           "height=\"32\" mask=\"url(#m)\"/><rect id=\"byPattern\" width=\"32\" height=\"32\" "
+           "fill=\"url(#p)\"/></defs>"
            "<rect width=\"32\" height=\"32\" display=\"none\" filter=\"url(#f)\"/>"
            "<rect id=\"user\" width=\"32\" height=\"32\" fill=\"lime\"/>";
   };
   const std::string gradient = Linear("red", "blue");
-  for (const std::string_view use :
-       {"url(#f)", "url(#outer)", "opacity(1) url(#f)", "url(#outer) opacity(1)"}) {
+  for (const std::string_view use : {"url(#f)", "url(#outer)", "url(#masked)", "url(#patterned)",
+                                     "opacity(1) url(#f)", "url(#outer) opacity(1)"}) {
     SCOPED_TRACE(use);
     const auto family = std::make_shared<components::DocumentResourceFamilyBudget>();
     int calls = 0;
