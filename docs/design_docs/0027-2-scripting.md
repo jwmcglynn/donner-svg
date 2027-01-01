@@ -323,11 +323,16 @@ Scripts see some differences from a browser:
 - Lists of elements, such as `children` and the result of `getElementsByTagName`, are arrays that do
   not change with the document.
 - Text and comments are not nodes. `textContent` reads and writes the text of an element.
+- `getPathData()` returns plain objects, and there is no `SVGPathSegment`. Like browsers, it reads the
+  `d` attribute and not the CSS property, and `setPathData()` writes the segments before the first
+  invalid one. Coordinates have the type `double`, so they are not rounded to `float`.
 - `createElementNS` creates only elements in the SVG namespace, and there is no `createElement`. An
   attribute in a namespace needs a name with a prefix.
 - `style` keeps shorthand properties such as `font` as one declaration, and shows the names of the
   CSS properties that Donner supports. Most values have the same text as in browsers; the others
   stay as the script wrote them. Properties that Donner does not know are kept.
+- `CSS` has only `supports()`. It is stricter than `@supports` in a style sheet, which does not look
+  for errors in the value of a custom property and accepts some properties without a value.
 - `cssRules`, `media` and `document.styleSheets` are arrays. Only `cssRules` changes with the sheet,
   and a script that changes the array itself does not change the sheet. `media` cannot be changed.
 - Rules inside a rule, such as those of `@media`, are only in its `cssText`. So are declarations of a

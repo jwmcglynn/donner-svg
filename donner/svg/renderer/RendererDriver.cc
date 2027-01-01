@@ -3245,8 +3245,10 @@ TextParams toTextParams(Registry& registry, const components::RenderingInstanceC
   params.wordSpacingPx = properties.wordSpacing.get().value().toPixels(
       params.viewBox, params.fontMetrics, Lengthd::Extent::X);
 
-  params.inlineSizePx = properties.inlineSize.get().value().toPixels(
-      params.viewBox, params.fontMetrics, Lengthd::Extent::X);
+  if (const auto inlineSize = properties.inlineSize.get()) {
+    params.inlineSizePx =
+        inlineSize->toPixels(params.viewBox, params.fontMetrics, Lengthd::Extent::X);
+  }
 
   if (textComp) {
     params.textLength = textComp->textLength;

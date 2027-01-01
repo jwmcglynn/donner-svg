@@ -38,6 +38,15 @@ public:
   static std::vector<ComponentValue> Parse(std::string_view str);
 
   /**
+   * Like \ref Parse, but with the limits for nesting and length that one rule of a style sheet has.
+   *
+   * @param str Input value string.
+   * @return Parsed value, or std::nullopt if it is over a limit. \ref Parse returns only a part of
+   *   the value then.
+   */
+  static std::optional<std::vector<ComponentValue>> ParseWithinLimits(std::string_view str);
+
+  /**
    * Parse a single `<resolution>` dimension in `x`, `dppx`, `dpi` or `dpcm`, per
    * https://www.w3.org/TR/css-values-4/#resolution. Math functions are not supported.
    *

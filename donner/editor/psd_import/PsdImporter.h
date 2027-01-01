@@ -44,12 +44,21 @@ struct PsdImportLimits {
   size_t maxFilterPrimitives = 32;
   size_t maxDecompressedChannelBytes = 64ULL * 1024 * 1024;
   size_t maxTotalDecompressedBytes = 128ULL * 1024 * 1024;
-  size_t maxExpansionRatio = 128;
+  /// RGBA bytes that all layer images and masks keep in memory until conversion ends. Checked after
+  /// each layer, so one more layer of \ref maxRasterEmbedPixels can be decoded above it.
+  size_t maxTotalLayerPixelBytes = 256ULL * 1024 * 1024;
+  /// Decoded bytes per encoded byte of one channel. The default is the most that deflate can reach,
+  /// because flat 16-bit channels come close to it.
+  size_t maxExpansionRatio = 1032;
   uint64_t maxRasterEmbedPixels = 4'194'304ULL;
   size_t maxTotalRasterEmbedBytes = 32ULL * 1024 * 1024;
   size_t maxOutputSvgBytes = 48ULL * 1024 * 1024;
   size_t maxWarnings = 256;
 };
+
+/// Returns limits for the browser editor, whose WebAssembly memory has a small fixed size and which
+/// saves at most 8 MiB of SVG.
+[[nodiscard]] PsdImportLimits BrowserPsdImportLimits();
 
 /// Error classification returned when a `.psd` import fails closed.
 enum class PsdImportErrorCode : uint8_t {
@@ -59,7 +68,6 @@ enum class PsdImportErrorCode : uint8_t {
   UnsupportedVersion,
   UnsupportedColorMode,
   UnsupportedBitDepth,
-  EncryptedOrProtected,
   MalformedHeader,
   MalformedColorModeData,
   MalformedImageResources,
@@ -79,7 +87,6 @@ inline std::ostream& operator<<(std::ostream& os, PsdImportErrorCode code) {
     case PsdImportErrorCode::UnsupportedVersion: return os << "UnsupportedVersion";
     case PsdImportErrorCode::UnsupportedColorMode: return os << "UnsupportedColorMode";
     case PsdImportErrorCode::UnsupportedBitDepth: return os << "UnsupportedBitDepth";
-    case PsdImportErrorCode::EncryptedOrProtected: return os << "EncryptedOrProtected";
     case PsdImportErrorCode::MalformedHeader: return os << "MalformedHeader";
     case PsdImportErrorCode::MalformedColorModeData: return os << "MalformedColorModeData";
     case PsdImportErrorCode::MalformedImageResources: return os << "MalformedImageResources";
@@ -136,10 +143,11 @@ struct PsdImportOptions {
 };
 
 /**
- * Checks whether \p bytes begins with a Photoshop `.psd` header (`8BPS`, version 1).
+ * Checks whether \p bytes begins with a Photoshop header: `8BPS` and version 1 (`.psd`) or
+ * version 2 (`.psb`). \ref ImportPsdToSvg rejects version 2 with an error that names the format.
  *
  * @param bytes Input byte buffer.
- * @return True if the leading signature matches PSD version 1.
+ * @return True if the signature and version match.
  */
 [[nodiscard]] bool IsPsdData(std::span<const uint8_t> bytes);
 

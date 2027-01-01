@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 #include <zlib.h>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -17,6 +18,7 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/encoding/Base64.h"
 #include "donner/base/encoding/Decompress.h"
+#include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/xml/XMLParser.h"
 #include "donner/editor/psd_import/PsdCompression.h"
 #include "donner/editor/psd_import/PsdImporter.h"
@@ -26,17 +28,60 @@
 namespace donner::editor::psd_import {
 namespace {
 
+using testing::AllOf;
 using testing::Contains;
 using testing::ElementsAre;
 using testing::Eq;
 using testing::Field;
 using testing::HasSubstr;
+using testing::IsEmpty;
 using testing::Not;
 
 template <typename T>
 void ExpectErrorCode(const Expected<T, PsdImportError>& result, PsdImportErrorCode expected) {
   ASSERT_FALSE(result.has_value()) << "Expected error " << expected << " but succeeded";
   EXPECT_EQ(result.error().code, expected) << "Full error: " << result.error();
+}
+
+/// Returns the names of the layers and groups in \p result, in the order of the SVG.
+std::vector<std::string> LayerNames(const PsdImportResult& result) {
+  constexpr std::string_view kAttribute = " data-name=\"";
+  std::vector<std::string> names;
+  size_t pos = result.svg.find(kAttribute);
+  while (pos != std::string::npos) {
+    const size_t start = pos + kAttribute.size();
+    const size_t end = result.svg.find('"', start);
+    names.push_back(result.svg.substr(start, end - start));
+    pos = result.svg.find(kAttribute, end);
+  }
+  return names;
+}
+
+/// Returns the codes of the warnings of \p result.
+std::vector<std::string> WarningCodes(const PsdImportResult& result) {
+  std::vector<std::string> codes;
+  for (const PsdImportWarning& warning : result.warnings) {
+    codes.push_back(warning.code);
+  }
+  return codes;
+}
+
+/// Matches an import result whose layers and groups have names that match \p names.
+template <typename Matcher>
+auto HasLayers(const Matcher& names) {
+  return testing::ResultOf("layer names", LayerNames, names);
+}
+
+/// Matches an import result whose warnings have codes that match \p codes.
+template <typename Matcher>
+auto HasWarnings(const Matcher& codes) {
+  return testing::ResultOf("warning codes", WarningCodes, codes);
+}
+
+/// Matches an import result that shows the flat picture, and no layers.
+auto IsFlatPicture() {
+  return AllOf(Field(&PsdImportResult::svg, HasSubstr("<image id=\"background\"")),
+               HasLayers(IsEmpty()));
 }
 
 uint32_t ReadU32BEAt(std::span<const uint8_t> bytes, size_t offset) {
@@ -303,6 +348,38 @@ struct LayerSpec {
   std::vector<uint8_t> additionalInfo;
 };
 
+/// Encodes the layer count, records and channel data, without a leading section length.
+std::vector<uint8_t> MakeLayerInfoBody(const std::vector<LayerSpec>& layers) {
+  PsdBuilder layerInfo;
+  layerInfo.i16(static_cast<int16_t>(layers.size()));
+  for (const LayerSpec& layer : layers) {
+    layerInfo.i32(layer.top);
+    layerInfo.i32(layer.left);
+    layerInfo.i32(layer.bottom);
+    layerInfo.i32(layer.right);
+    layerInfo.u16(static_cast<uint16_t>(layer.channels.size()));
+    for (const auto& [chId, chData] : layer.channels) {
+      layerInfo.i16(chId);
+      layerInfo.u32(static_cast<uint32_t>(chData.size()));
+    }
+    layerInfo.raw("8BIM");
+    layerInfo.raw(layer.blendMode);
+    layerInfo.u8(layer.opacity);
+    layerInfo.u8(layer.clipping);
+    layerInfo.u8(layer.flags);
+    layerInfo.u8(0);
+    const auto extra = MakeLayerExtra(layer.name, layer.additionalInfo, layer.maskData);
+    layerInfo.section(extra);
+  }
+  for (const LayerSpec& layer : layers) {
+    for (const auto& [chId, chData] : layer.channels) {
+      (void)chId;
+      layerInfo.rawBytes(chData);
+    }
+  }
+  return layerInfo.data();
+}
+
 std::vector<uint8_t> BuildPsdWithLayers(uint32_t width, uint32_t height, uint16_t headerChannels,
                                         uint16_t depth, uint16_t colorMode,
                                         const std::vector<LayerSpec>& layers,
@@ -316,36 +393,8 @@ std::vector<uint8_t> BuildPsdWithLayers(uint32_t width, uint32_t height, uint16_
   if (layers.empty()) {
     psd.u32(0);
   } else {
-    PsdBuilder layerInfo;
-    layerInfo.i16(static_cast<int16_t>(layers.size()));
-    for (const LayerSpec& layer : layers) {
-      layerInfo.i32(layer.top);
-      layerInfo.i32(layer.left);
-      layerInfo.i32(layer.bottom);
-      layerInfo.i32(layer.right);
-      layerInfo.u16(static_cast<uint16_t>(layer.channels.size()));
-      for (const auto& [chId, chData] : layer.channels) {
-        layerInfo.i16(chId);
-        layerInfo.u32(static_cast<uint32_t>(chData.size()));
-      }
-      layerInfo.raw("8BIM");
-      layerInfo.raw(layer.blendMode);
-      layerInfo.u8(layer.opacity);
-      layerInfo.u8(layer.clipping);
-      layerInfo.u8(layer.flags);
-      layerInfo.u8(0);
-      const auto extra = MakeLayerExtra(layer.name, layer.additionalInfo, layer.maskData);
-      layerInfo.section(extra);
-    }
-    for (const LayerSpec& layer : layers) {
-      for (const auto& [chId, chData] : layer.channels) {
-        (void)chId;
-        layerInfo.rawBytes(chData);
-      }
-    }
-
     PsdBuilder lmi;
-    lmi.section(layerInfo.data());
+    lmi.section(MakeLayerInfoBody(layers));
     lmi.u32(0);
     psd.section(lmi.data());
   }
@@ -429,7 +478,7 @@ TEST(PsdImportTest, RejectsInvalidAndUnsupportedHeaders) {
 
   PsdBuilder psb;
   psb.header(2, 3, 4, 4, 8, 3);
-  EXPECT_FALSE(IsPsdData(psb.data()));
+  EXPECT_TRUE(IsPsdData(psb.data()));
   ExpectErrorCode(ImportPsdToSvg(psb.data()), PsdImportErrorCode::UnsupportedVersion);
 
   PsdBuilder lab;
@@ -1105,6 +1154,850 @@ TEST(PsdImportTest, LowersCompatibleLayerEffectsToSvgFiltersAndWarnsOnUnsupporte
   EXPECT_THAT(extraFxRes->warnings,
               Contains(Field(&PsdImportWarning::code, Eq("unsupported_layer_effect_type"))));
   VerifySvgRoundTrips(extraFxRes->svg);
+}
+
+/// A 1x1 gray layer whose single raw channel holds \p sample.
+LayerSpec MakeGrayPixelLayer(std::string name, std::span<const uint8_t> sample) {
+  LayerSpec layer;
+  layer.name = std::move(name);
+  layer.bottom = 1;
+  layer.right = 1;
+  layer.channels = {{int16_t{0}, MakeRawChannel(sample)}};
+  return layer;
+}
+
+/// Encodes a global `Lr16` block, which starts at a 4-byte boundary and is padded to one.
+std::vector<uint8_t> MakeLr16Block(std::vector<uint8_t> body) {
+  PsdBuilder block;
+  block.raw("8BIM");
+  block.raw("Lr16");
+  block.u32(static_cast<uint32_t>(body.size()));
+  body.resize((body.size() + 3) / 4 * 4);
+  block.rawBytes(body);
+  return block.data();
+}
+
+/// Builds a gray file with \p globalBlocks. \p sectionLayers go in the ordinary layer section, and
+/// the flat picture is black.
+std::vector<uint8_t> BuildPsdWithGlobalBlocks(uint32_t size, uint16_t depth,
+                                              std::span<const uint8_t> globalBlocks,
+                                              const std::vector<LayerSpec>& sectionLayers = {},
+                                              std::span<const uint8_t> imageResources = {}) {
+  PsdBuilder lmi;
+  if (sectionLayers.empty()) {
+    lmi.u32(0);
+  } else {
+    const std::vector<uint8_t> section = MakeLayerInfoBody(sectionLayers);
+    lmi.section(section);
+    if (section.size() % 2 != 0) {
+      lmi.u8(0);
+    }
+  }
+  lmi.u32(0);
+  lmi.rawBytes(globalBlocks);
+
+  PsdBuilder psd;
+  psd.header(1, 1, size, size, depth, 1);
+  psd.u32(0);
+  psd.section(imageResources);
+  psd.section(lmi.data());
+  psd.u16(0);
+  psd.rawBytes(std::vector<uint8_t>(static_cast<size_t>(size) * size * (depth / 8)));
+  return psd.data();
+}
+
+/// Encodes a 16-bit channel in which every sample is \p sample, as ZIP with prediction.
+std::vector<uint8_t> MakeFlatZip16Channel(uint32_t size, uint16_t sample) {
+  PsdBuilder rows;
+  for (uint32_t y = 0; y < size; ++y) {
+    for (uint32_t x = 0; x < size; ++x) {
+      rows.u16(x == 0 ? sample : 0);
+    }
+  }
+  PsdBuilder channel;
+  channel.u16(3);
+  channel.rawBytes(ZlibCompress(rows.data()));
+  return channel.data();
+}
+
+/// An opaque gray layer of \p size by \p size pixels with 16-bit samples.
+LayerSpec MakeFlatZip16Layer(std::string name, uint32_t size) {
+  LayerSpec layer;
+  layer.name = std::move(name);
+  layer.bottom = static_cast<int32_t>(size);
+  layer.right = static_cast<int32_t>(size);
+  layer.channels = {{int16_t{-1}, MakeFlatZip16Channel(size, 0xFFFF)},
+                    {int16_t{0}, MakeFlatZip16Channel(size, 0x8000)}};
+  return layer;
+}
+
+TEST(PsdImportTest, ReadsTheLayersOf16BitFilesFromTheirGlobalBlock) {
+  const std::array<uint8_t, 2> dark = {0x20, 0x00};
+  const std::array<uint8_t, 2> light = {0xE0, 0x00};
+  const auto psd = BuildPsdWithGlobalBlocks(
+      1, 16,
+      MakeLr16Block(MakeLayerInfoBody(
+          {MakeGrayPixelLayer("Lower", dark), MakeGrayPixelLayer("Upper", light)})));
+  const auto result = ImportPsdToSvg(psd);
+  ASSERT_THAT(result,
+              HoldsValue(AllOf(HasLayers(ElementsAre("Lower", "Upper")), HasWarnings(IsEmpty()))));
+  EXPECT_THAT(ExtractAndVerifyPngScanline(result->svg, 1, 1), ElementsAre(0, 32, 32, 32, 255));
+  VerifySvgRoundTrips(result->svg);
+}
+
+TEST(PsdImportTest, PrefersTheGlobal16BitLayersOverTheCompatibilityCopy) {
+  const std::array<uint8_t, 2> deep = {0x20, 0x00};
+  const std::array<uint8_t, 1> shallow = {0x20};
+  const auto psd = BuildPsdWithGlobalBlocks(
+      1, 16, MakeLr16Block(MakeLayerInfoBody({MakeGrayPixelLayer("Deep", deep)})),
+      {MakeGrayPixelLayer("Shallow", shallow)});
+  const auto result = ImportPsdToSvg(psd);
+  EXPECT_THAT(result, HoldsValue(HasLayers(ElementsAre("Deep"))));
+}
+
+TEST(PsdImportTest, SkipsGlobalLayerBlocksOfAnotherBitDepth) {
+  const std::array<uint8_t, 1> shallow = {0x20};
+  const std::array<uint8_t, 2> deep = {0xE0, 0x00};
+  const auto psd = BuildPsdWithGlobalBlocks(
+      1, 8, MakeLr16Block(MakeLayerInfoBody({MakeGrayPixelLayer("Deep", deep)})),
+      {MakeGrayPixelLayer("Shallow", shallow)});
+  const auto result = ImportPsdToSvg(psd);
+  EXPECT_THAT(result, HoldsValue(AllOf(HasLayers(ElementsAre("Shallow")),
+                                       HasWarnings(ElementsAre("unsupported_lr16_block")))));
+}
+
+TEST(PsdImportTest, ReadsHighlyCompressed16BitLayers) {
+  const LayerSpec layer = MakeFlatZip16Layer("Opaque", 256);
+  const size_t decodedBytes = 256u * 256u * 2u;
+  EXPECT_GT(decodedBytes / layer.channels[0].second.size(), 128u);
+  const auto result =
+      ImportPsdToSvg(BuildPsdWithGlobalBlocks(256, 16, MakeLr16Block(MakeLayerInfoBody({layer}))));
+  EXPECT_THAT(result, HoldsValue(AllOf(HasLayers(ElementsAre("Opaque")), HasWarnings(IsEmpty()))));
+}
+
+TEST(PsdImportTest, FallsBackToTheFlatPictureWhenThe16BitLayersCannotBeRead) {
+  const std::array<uint8_t, 2> sample = {0x20, 0x00};
+  LayerSpec cut = MakeGrayPixelLayer("Cut", sample);
+  cut.channels[0].second.pop_back();
+  PsdImportOptions options;
+  options.limits.maxTotalLayerPixelBytes = 256u * 256u * 4u;
+  options.limits.maxTotalDecompressedBytes = 256u * 256u * 2u * 4u;
+  const std::vector<std::vector<uint8_t>> files = {
+      BuildPsdWithGlobalBlocks(1, 16, MakeLr16Block(MakeLayerInfoBody({cut}))),
+      BuildPsdWithGlobalBlocks(256, 16,
+                               MakeLr16Block(MakeLayerInfoBody(
+                                   {MakeFlatZip16Layer("A", 256), MakeFlatZip16Layer("B", 256)}))),
+  };
+  for (const std::vector<uint8_t>& file : files) {
+    const auto result = ImportPsdToSvg(file, options);
+    EXPECT_THAT(result,
+                HoldsValue(AllOf(IsFlatPicture(), HasWarnings(ElementsAre("unreadable_layers")))));
+  }
+}
+
+TEST(PsdImportTest, FallsBackToTheFlatPictureWhenThe16BitLayersMakeTooLargeAnSvg) {
+  const std::array<uint8_t, 2> sample = {0x20, 0x00};
+  std::vector<LayerSpec> layers;
+  for (int i = 0; i < 40; ++i) {
+    layers.push_back(MakeGrayPixelLayer("Layer", sample));
+  }
+  const auto psd = BuildPsdWithGlobalBlocks(1, 16, MakeLr16Block(MakeLayerInfoBody(layers)));
+  PsdImportOptions options;
+  options.limits.maxOutputSvgBytes = 2048;
+  const auto result = ImportPsdToSvg(psd, options);
+  EXPECT_THAT(result,
+              HoldsValue(AllOf(IsFlatPicture(), HasWarnings(ElementsAre("oversized_layers")))));
+
+  options.limits.maxOutputSvgBytes = 64;
+  ExpectErrorCode(ImportPsdToSvg(psd, options), PsdImportErrorCode::OutputTooLarge);
+}
+
+TEST(PsdImportTest, FlatPictureOfA16BitFileKeepsItsTransparency) {
+  const std::array<uint8_t, 2> sample = {0x20, 0x00};
+  LayerSpec cut = MakeGrayPixelLayer("Cut", sample);
+  cut.channels[0].second.pop_back();
+  const struct {
+    std::string_view warning;
+    std::vector<LayerSpec> layers;
+  } cases[] = {
+      {"unreadable_layers", {cut}},
+      {"oversized_layers", std::vector<LayerSpec>(40, MakeGrayPixelLayer("Layer", sample))},
+  };
+  for (const auto& testCase : cases) {
+    SCOPED_TRACE(testCase.warning);
+    std::vector<uint8_t> body = MakeLayerInfoBody(testCase.layers);
+    // A negative layer count marks the last channel of the flat picture as transparency.
+    const auto count = static_cast<uint16_t>(-static_cast<int>(testCase.layers.size()));
+    body[0] = static_cast<uint8_t>(count >> 8);
+    body[1] = static_cast<uint8_t>(count & 0xFFu);
+
+    PsdBuilder lmi;
+    lmi.u32(0);
+    lmi.u32(0);
+    lmi.rawBytes(MakeLr16Block(body));
+    PsdBuilder psd;
+    psd.header(1, 2, 1, 1, 16, 1);
+    psd.u32(0);
+    psd.u32(0);
+    psd.section(lmi.data());
+    psd.u16(0);
+    psd.u16(0x2000);
+    psd.u16(0x8000);
+
+    PsdImportOptions options;
+    options.limits.maxOutputSvgBytes = 2048;
+    const auto result = ImportPsdToSvg(psd.data(), options);
+    ASSERT_THAT(result,
+                HoldsValue(AllOf(IsFlatPicture(), HasWarnings(ElementsAre(Eq(testCase.warning))))));
+    EXPECT_THAT(ExtractAndVerifyPngScanline(result->svg, 1, 1), ElementsAre(0, 32, 32, 32, 128));
+  }
+}
+
+/// Limits under which the flat picture of a file of 32 by 32 pixels is too large to embed.
+PsdImportOptions OptionsWithoutFlatPicture() {
+  PsdImportOptions options;
+  options.limits.maxRasterEmbedPixels = 32u * 32u - 1u;
+  return options;
+}
+
+TEST(PsdImportTest, ReportsUnreadable16BitLayersWithoutAFlatPicture) {
+  const std::array<uint8_t, 2> sample = {0x20, 0x00};
+  LayerSpec cut = MakeGrayPixelLayer("Cut", sample);
+  cut.channels[0].second.pop_back();
+  ExpectErrorCode(
+      ImportPsdToSvg(BuildPsdWithGlobalBlocks(32, 16, MakeLr16Block(MakeLayerInfoBody({cut}))),
+                     OptionsWithoutFlatPicture()),
+      PsdImportErrorCode::DecompressionFailed);
+}
+
+TEST(PsdImportTest, ReportsOversized16BitLayersWithoutAFlatPicture) {
+  const std::array<uint8_t, 2> sample = {0x20, 0x00};
+  const std::vector<LayerSpec> layers(40, MakeGrayPixelLayer("Layer", sample));
+  PsdImportOptions options = OptionsWithoutFlatPicture();
+  options.limits.maxOutputSvgBytes = 2048;
+  const auto result = ImportPsdToSvg(
+      BuildPsdWithGlobalBlocks(32, 16, MakeLr16Block(MakeLayerInfoBody(layers))), options);
+  ExpectErrorCode(result, PsdImportErrorCode::OutputTooLarge);
+}
+
+TEST(PsdImportTest, DropsTheWarningsOfDiscarded16BitLayers) {
+  const std::array<uint8_t, 2> sample = {0x20, 0x00};
+  LayerSpec adjustment = MakeGrayPixelLayer("Levels", sample);
+  PsdBuilder levels;
+  levels.evenBlock("8BIM", "levl", std::array<uint8_t, 4>{0, 0, 0, 0});
+  adjustment.additionalInfo = levels.data();
+  adjustment.flags = 0x02;
+  LayerSpec cut = MakeGrayPixelLayer("Cut", sample);
+  cut.channels[0].second.pop_back();
+  const auto readable = ImportPsdToSvg(
+      BuildPsdWithGlobalBlocks(1, 16, MakeLr16Block(MakeLayerInfoBody({adjustment}))));
+  ASSERT_THAT(readable, HoldsValue(HasWarnings(ElementsAre("unsupported_adjustment_layer"))));
+
+  const auto result = ImportPsdToSvg(
+      BuildPsdWithGlobalBlocks(1, 16, MakeLr16Block(MakeLayerInfoBody({adjustment, cut}))));
+  EXPECT_THAT(result, HoldsValue(HasWarnings(ElementsAre("unreadable_layers"))));
+}
+
+std::vector<uint8_t> MakeUserMaskMeta(int32_t top, int32_t left, int32_t bottom, int32_t right,
+                                      uint8_t defaultColor, uint8_t flags = 0) {
+  PsdBuilder b;
+  b.i32(top);
+  b.i32(left);
+  b.i32(bottom);
+  b.i32(right);
+  b.u8(defaultColor);
+  b.u8(flags);
+  b.u16(0);
+  return b.data();
+}
+
+/// A layer that has the info block \p key, and no pixels.
+LayerSpec MakeInfoBlockLayer(std::string name, std::string_view key) {
+  PsdBuilder info;
+  info.evenBlock("8BIM", key, std::array<uint8_t, 4>{0, 0, 0, 0});
+  LayerSpec layer;
+  layer.name = std::move(name);
+  layer.additionalInfo = info.data();
+  return layer;
+}
+
+TEST(PsdImportTest, UsesTheFlatPictureWhenAVisible16BitLayerWouldBeMissing) {
+  const std::array<uint8_t, 2> sample = {0x20, 0x00};
+  LayerSpec masked = MakeGrayPixelLayer("LargeMask", sample);
+  masked.maskData = MakeUserMaskMeta(0, 0, 32, 32, 0);
+  masked.channels.emplace_back(int16_t{-2}, MakeFlatZip16Channel(32, 0xFFFF));
+  PsdImportOptions options;
+  options.limits.maxRasterEmbedPixels = 16;
+  for (const LayerSpec& missing :
+       {MakeFlatZip16Layer("LargeLayer", 32), masked, MakeInfoBlockLayer("Adjustment", "levl"),
+        MakeInfoBlockLayer("Pattern", "PtFl")}) {
+    SCOPED_TRACE(missing.name);
+    const std::vector<LayerSpec> layers = {MakeGrayPixelLayer("Small", sample), missing};
+    const auto result = ImportPsdToSvg(
+        BuildPsdWithGlobalBlocks(4, 16, MakeLr16Block(MakeLayerInfoBody(layers))), options);
+    EXPECT_THAT(result,
+                HoldsValue(AllOf(IsFlatPicture(), HasWarnings(ElementsAre("omitted_layers")))));
+  }
+}
+
+TEST(PsdImportTest, UsesTheFlatPictureWhenAll16BitLayersTogetherExceedTheImageBudget) {
+  const std::array<uint8_t, 2> sample = {0x20, 0x00};
+  const auto psd = BuildPsdWithGlobalBlocks(
+      1, 16,
+      MakeLr16Block(MakeLayerInfoBody(
+          {MakeGrayPixelLayer("Lower", sample), MakeGrayPixelLayer("Upper", sample)})));
+  // A PNG of one pixel takes about 70 bytes, so the limit has room for one.
+  PsdImportOptions options;
+  options.limits.maxTotalRasterEmbedBytes = 100;
+  const auto result = ImportPsdToSvg(psd, options);
+  EXPECT_THAT(result,
+              HoldsValue(AllOf(IsFlatPicture(), HasWarnings(ElementsAre("omitted_layers")))));
+}
+
+TEST(PsdImportTest, KeepsThe16BitLayersWhenTheMissingOneIsHiddenOrThereIsNoFlatPicture) {
+  const std::array<uint8_t, 2> sample = {0x20, 0x00};
+  const LayerSpec small = MakeGrayPixelLayer("Small", sample);
+  const LayerSpec large = MakeFlatZip16Layer("LargeLayer", 32);
+  LayerSpec hidden = large;
+  hidden.flags = 0x02;
+  LayerSpec groupStart;
+  groupStart.name = "</Layer group>";
+  groupStart.additionalInfo = MakeSectionDividerBlock(3);
+  LayerSpec hiddenGroup;
+  hiddenGroup.name = "HiddenGroup";
+  hiddenGroup.flags = 0x02;
+  hiddenGroup.additionalInfo = MakeSectionDividerBlock(1);
+  const struct {
+    std::string_view name;
+    std::vector<LayerSpec> layers;
+    uint32_t canvasSize;
+    std::vector<std::string> remaining;
+  } cases[] = {
+      {"hidden layer", {small, hidden}, 4, {"Small"}},
+      {"layer in a hidden group",
+       {small, groupStart, large, hiddenGroup},
+       4,
+       {"Small", "HiddenGroup"}},
+      {"flat picture too large as well", {small, large}, 32, {"Small"}},
+  };
+  PsdImportOptions options;
+  options.limits.maxRasterEmbedPixels = 16;
+  for (const auto& testCase : cases) {
+    SCOPED_TRACE(testCase.name);
+    const auto result =
+        ImportPsdToSvg(BuildPsdWithGlobalBlocks(testCase.canvasSize, 16,
+                                                MakeLr16Block(MakeLayerInfoBody(testCase.layers))),
+                       options);
+    EXPECT_THAT(result, HoldsValue(AllOf(HasLayers(Eq(testCase.remaining)),
+                                         HasWarnings(ElementsAre("raster_layer_too_large")))));
+  }
+}
+
+TEST(PsdImportTest, UsesTheFlatPictureWhen16BitGroupsAreNestedTooDeep) {
+  LayerSpec divider;
+  divider.name = "Divider";
+  divider.additionalInfo = MakeSectionDividerBlock(3);
+  PsdImportOptions options;
+  options.limits.maxGroupDepth = 2;
+  const auto result = ImportPsdToSvg(
+      BuildPsdWithGlobalBlocks(
+          1, 16, MakeLr16Block(MakeLayerInfoBody(std::vector<LayerSpec>(3, divider)))),
+      options);
+  EXPECT_THAT(result,
+              HoldsValue(AllOf(IsFlatPicture(), HasWarnings(ElementsAre("unreadable_layers")))));
+}
+
+TEST(PsdImportTest, ReportsTheErrorOfThe16BitLayersWhenTheFlatPictureIsDamagedToo) {
+  const std::array<uint8_t, 2> sample = {0x20, 0x00};
+  LayerSpec cut = MakeGrayPixelLayer("Cut", sample);
+  cut.channels[0].second.pop_back();
+  const std::vector<uint8_t> complete =
+      BuildPsdWithGlobalBlocks(1, 16, MakeLr16Block(MakeLayerInfoBody({cut})));
+  // The flat picture takes the last four bytes: its compression, then one sample.
+  for (const size_t missingBytes : {4u, 3u, 1u}) {
+    SCOPED_TRACE(missingBytes);
+    const auto result = ImportPsdToSvg(std::span(complete).first(complete.size() - missingBytes));
+    ExpectErrorCode(result, PsdImportErrorCode::DecompressionFailed);
+    EXPECT_THAT(result.error().message, Eq("Truncated raw channel data"));
+  }
+}
+
+TEST(PsdImportTest, ReadsOnlyTheColorAndAlphaPlanesOfTheFlatPicture) {
+  const std::array<uint8_t, 8> planes = {10, 20, 30, 40, 50, 60, 70, 80};
+  const std::array<uint8_t, 8> differences = {10, 10, 30, 10, 50, 10, 70, 10};
+  PsdBuilder raw;
+  raw.u16(0);
+  raw.rawBytes(planes);
+  PsdBuilder packBits;
+  packBits.u16(1);
+  for (int row = 0; row < 4; ++row) {
+    packBits.u16(3);
+  }
+  for (size_t row = 0; row < 4; ++row) {
+    packBits.u8(1);
+    packBits.rawBytes(std::span(planes).subspan(row * 2, 2));
+  }
+  PsdBuilder zip;
+  zip.u16(2);
+  zip.rawBytes(ZlibCompress(planes));
+  PsdBuilder zipWithPrediction;
+  zipWithPrediction.u16(3);
+  zipWithPrediction.rawBytes(ZlibCompress(differences));
+
+  PsdImportOptions options;
+  options.limits.maxTotalDecompressedBytes = 2;
+  for (const PsdBuilder& picture : {raw, packBits, zip, zipWithPrediction}) {
+    SCOPED_TRACE(testing::Message() << "compression " << int{picture.data()[1]});
+    const auto result =
+        ImportPsdToSvg(BuildPsdWithLayers(2, 1, 4, 8, 1, {}, {}, picture.data()), options);
+    ASSERT_THAT(result, HoldsValue(IsFlatPicture()));
+    EXPECT_THAT(ExtractAndVerifyPngScanline(result->svg, 2, 1),
+                ElementsAre(0, 10, 10, 10, 255, 20, 20, 20, 255));
+  }
+}
+
+TEST(PsdImportTest, TheErrorForTooLargeAnSvgFitsFilesWithoutLayers) {
+  const std::array<uint8_t, 3> picture = {0, 0, 0x40};
+  PsdImportOptions options;
+  options.limits.maxOutputSvgBytes = 64;
+  const auto result = ImportPsdToSvg(BuildPsdWithLayers(1, 1, 1, 8, 1, {}, {}, picture), options);
+  ExpectErrorCode(result, PsdImportErrorCode::OutputTooLarge);
+  EXPECT_THAT(result.error().message, HasSubstr("Make the picture smaller"));
+  EXPECT_THAT(result.error().message, Not(HasSubstr("layers")));
+}
+
+TEST(PsdImportTest, UsesTheFirst16BitBlockThatHasLayers) {
+  const std::array<uint8_t, 2> sample = {0x20, 0x00};
+  std::vector<uint8_t> blocks = MakeLr16Block({});
+  for (const std::vector<uint8_t>& block :
+       {MakeLr16Block(MakeLayerInfoBody({})),
+        MakeLr16Block(MakeLayerInfoBody({MakeGrayPixelLayer("First", sample)})),
+        MakeLr16Block(MakeLayerInfoBody({MakeGrayPixelLayer("Second", sample)}))}) {
+    blocks.insert(blocks.end(), block.begin(), block.end());
+  }
+  const auto result = ImportPsdToSvg(BuildPsdWithGlobalBlocks(1, 16, blocks));
+  EXPECT_THAT(result, HoldsValue(HasLayers(ElementsAre("First"))));
+
+  const auto sectionOnly = ImportPsdToSvg(BuildPsdWithGlobalBlocks(
+      1, 16, MakeLr16Block(MakeLayerInfoBody({})), {MakeGrayPixelLayer("Section", sample)}));
+  EXPECT_THAT(sectionOnly, HoldsValue(HasLayers(ElementsAre("Section"))));
+}
+
+/// \p count opaque gray layers of \p size by \p size pixels, made of 128-pixel PackBits runs.
+std::vector<LayerSpec> MakeFlatLayers(int32_t size, size_t count) {
+  PsdBuilder channel;
+  channel.u16(1);
+  const int32_t runsPerRow = size / 128;
+  for (int32_t y = 0; y < size; ++y) {
+    channel.u16(static_cast<uint16_t>(runsPerRow * 2));
+  }
+  for (int32_t run = 0; run < size * runsPerRow; ++run) {
+    channel.u8(0x81);
+    channel.u8(0x40);
+  }
+  LayerSpec layer;
+  layer.name = "Flat";
+  layer.bottom = size;
+  layer.right = size;
+  layer.channels = {{int16_t{0}, channel.data()}};
+  return std::vector<LayerSpec>(count, layer);
+}
+
+TEST(PsdImportTest, BrowserLimitsRejectSmallFilesThatNeedTooMuchMemory) {
+  PsdImportOptions options;
+  options.limits = BrowserPsdImportLimits();
+  const auto large = BuildPsdWithLayers(2048, 2048, 1, 8, 1, MakeFlatLayers(2048, 5));
+  EXPECT_LT(large.size(), 512u * 1024u);
+  const auto rejected = ImportPsdToSvg(large, options);
+  ExpectErrorCode(rejected, PsdImportErrorCode::LimitExceeded);
+  EXPECT_THAT(rejected.error().message, HasSubstr("Layer pixels"));
+}
+
+TEST(PsdImportTest, StandaloneUserMasksCountTowardTheLayerPixelLimit) {
+  LayerSpec layer = MakeFlatLayers(256, 1).front();
+  PsdBuilder mask;
+  mask.i32(0);
+  mask.i32(0);
+  mask.i32(256);
+  mask.i32(256);
+  mask.u8(0);
+  mask.u8(0);
+  mask.u16(0);
+  layer.maskData = mask.data();
+  layer.channels = {{int16_t{-2}, layer.channels[0].second}};
+  layer.additionalInfo = MakeSolidColorBlock(255, 0, 0);
+  const auto vectorMask = MakeVectorMaskRectBlock(0, 0, 1, 1);
+  layer.additionalInfo.insert(layer.additionalInfo.end(), vectorMask.begin(), vectorMask.end());
+
+  PsdImportOptions options;
+  options.limits.maxTotalLayerPixelBytes = 256u * 256u * 4u;
+  const auto one = ImportPsdToSvg(BuildPsdWithLayers(256, 256, 1, 8, 1, {layer}), options);
+  EXPECT_THAT(one, HoldsValue(HasLayers(ElementsAre("Flat"))));
+  ExpectErrorCode(ImportPsdToSvg(BuildPsdWithLayers(256, 256, 1, 8, 1, {layer, layer}), options),
+                  PsdImportErrorCode::LimitExceeded);
+}
+
+/// An 8-bit gray layer of one pixel.
+LayerSpec MakeSmall8BitLayer(std::string name) {
+  const std::array<uint8_t, 1> sample = {0x20};
+  return MakeGrayPixelLayer(std::move(name), sample);
+}
+
+/// An 8-bit gray layer of one pixel whose channel data is cut off.
+LayerSpec MakeCut8BitLayer() {
+  LayerSpec cut = MakeSmall8BitLayer("Cut");
+  cut.channels[0].second.pop_back();
+  return cut;
+}
+
+/// A global block that is longer than its data.
+std::vector<uint8_t> MakeCutGlobalBlock() {
+  PsdBuilder block;
+  block.raw("8BIM");
+  block.raw("Patt");
+  block.u32(100);
+  block.u32(0);
+  return block.data();
+}
+
+TEST(PsdImportTest, UsesTheFlatPictureWhenThe8BitLayersCannotBeUsed) {
+  const LayerSpec small = MakeSmall8BitLayer("Small");
+  LayerSpec divider;
+  divider.name = "Divider";
+  divider.additionalInfo = MakeSectionDividerBlock(3);
+  const PsdImportOptions defaults;
+  PsdImportOptions fewPixels;
+  fewPixels.limits.maxRasterEmbedPixels = 16;
+  PsdImportOptions fewImageBytes;
+  fewImageBytes.limits.maxTotalRasterEmbedBytes = 100;
+  PsdImportOptions fewLayerBytes;
+  fewLayerBytes.limits.maxTotalLayerPixelBytes = 4;
+  PsdImportOptions shortSection;
+  shortSection.limits.maxLayerAndMaskBytes = 8;
+  PsdImportOptions shallowGroups;
+  shallowGroups.limits.maxGroupDepth = 1;
+  PsdImportOptions smallSvg;
+  smallSvg.limits.maxOutputSvgBytes = 2048;
+  const struct {
+    std::string_view name;
+    std::vector<LayerSpec> layers;
+    PsdImportOptions options;
+    std::string_view warning;
+  } cases[] = {
+      {"layer too large", {small, MakeFlatLayers(128, 1).front()}, fewPixels, "omitted_layers"},
+      {"images too large together", {small, small}, fewImageBytes, "omitted_layers"},
+      {"layer pixels over the limit", {small, small}, fewLayerBytes, "unreadable_layers"},
+      {"layer section over the limit", {small}, shortSection, "unreadable_layers"},
+      {"cut channel", {small, MakeCut8BitLayer()}, defaults, "unreadable_layers"},
+      {"groups too deep", {divider, divider}, shallowGroups, "unreadable_layers"},
+      {"SVG too large", std::vector<LayerSpec>(40, small), smallSvg, "oversized_layers"},
+  };
+  for (const auto& testCase : cases) {
+    SCOPED_TRACE(testCase.name);
+    const auto result =
+        ImportPsdToSvg(BuildPsdWithGlobalBlocks(4, 8, {}, testCase.layers), testCase.options);
+    EXPECT_THAT(result,
+                HoldsValue(AllOf(IsFlatPicture(), HasWarnings(ElementsAre(Eq(testCase.warning))))));
+  }
+}
+
+TEST(PsdImportTest, Keeps8BitLayersNextToAnAdjustmentLayerOrWithoutAFlatPicture) {
+  const LayerSpec small = MakeSmall8BitLayer("Small");
+  EXPECT_THAT(ImportPsdToSvg(BuildPsdWithGlobalBlocks(
+                  4, 8, {}, {small, MakeInfoBlockLayer("Adjustment", "levl")})),
+              HoldsValue(AllOf(HasLayers(ElementsAre("Small")),
+                               HasWarnings(ElementsAre("unsupported_adjustment_layer")))));
+  EXPECT_THAT(
+      ImportPsdToSvg(BuildPsdWithGlobalBlocks(32, 8, {}, {small, MakeFlatLayers(128, 1).front()}),
+                     OptionsWithoutFlatPicture()),
+      HoldsValue(AllOf(HasLayers(ElementsAre("Small")),
+                       HasWarnings(ElementsAre("raster_layer_too_large")))));
+}
+
+/// Encodes image resource 1057, which holds a 4-byte version and then says with one byte whether
+/// the flat picture is real.
+std::vector<uint8_t> MakeVersionInfoResource(std::span<const uint8_t> payload) {
+  PsdBuilder resource;
+  resource.raw("8BIM");
+  resource.u16(1057);
+  resource.pascal("", 2);
+  resource.section(payload);
+  if (payload.size() % 2 != 0) {
+    resource.u8(0);
+  }
+  return resource.data();
+}
+
+constexpr std::array<uint8_t, 5> kVersionInfoWithoutRealPicture = {0, 0, 0, 1, 0};
+constexpr std::array<uint8_t, 5> kVersionInfoWithRealPicture = {0, 0, 0, 1, 1};
+
+TEST(PsdImportTest, KeepsTheLayersWhenTheFlatPictureIsAPlaceholder) {
+  const std::array<uint8_t, 2> deepSample = {0x20, 0x00};
+  const std::vector<uint8_t> deepBlocks = MakeLr16Block(MakeLayerInfoBody(
+      {MakeGrayPixelLayer("Small", deepSample), MakeFlatZip16Layer("Large", 128)}));
+  const std::vector<LayerSpec> shallow = {MakeSmall8BitLayer("Small"),
+                                          MakeFlatLayers(128, 1).front()};
+  const auto resources = MakeVersionInfoResource(kVersionInfoWithoutRealPicture);
+  PsdImportOptions options;
+  options.limits.maxRasterEmbedPixels = 16;
+  for (const std::vector<uint8_t>& file :
+       {BuildPsdWithGlobalBlocks(4, 8, {}, shallow, resources),
+        BuildPsdWithGlobalBlocks(4, 16, deepBlocks, {}, resources)}) {
+    SCOPED_TRACE(testing::Message() << int{file[23]} << " bits");
+    EXPECT_THAT(ImportPsdToSvg(file, options),
+                HoldsValue(AllOf(HasLayers(ElementsAre("Small")),
+                                 HasWarnings(ElementsAre("raster_layer_too_large")))));
+  }
+}
+
+TEST(PsdImportTest, ReportsTheErrorOfTheLayersWhenTheFlatPictureIsAPlaceholder) {
+  const auto resources = MakeVersionInfoResource(kVersionInfoWithoutRealPicture);
+  ExpectErrorCode(
+      ImportPsdToSvg(BuildPsdWithGlobalBlocks(4, 8, {}, {MakeCut8BitLayer()}, resources)),
+      PsdImportErrorCode::DecompressionFailed);
+  ExpectErrorCode(ImportPsdToSvg(BuildPsdWithGlobalBlocks(
+                      4, 8, MakeCutGlobalBlock(), {MakeSmall8BitLayer("Small")}, resources)),
+                  PsdImportErrorCode::MalformedLayerSection);
+}
+
+TEST(PsdImportTest, UsesTheFlatPictureUnlessTheFileCallsItAPlaceholder) {
+  const auto realPicture = MakeVersionInfoResource(kVersionInfoWithRealPicture);
+  const auto cutResource =
+      MakeVersionInfoResource(std::span(kVersionInfoWithoutRealPicture).first(4));
+  const std::vector<LayerSpec> layers = {MakeSmall8BitLayer("Small"),
+                                         MakeFlatLayers(128, 1).front()};
+  PsdImportOptions options;
+  options.limits.maxRasterEmbedPixels = 16;
+  const struct {
+    std::string_view name;
+    std::vector<uint8_t> resources;
+  } cases[] = {{"real picture", realPicture}, {"cut resource", cutResource}, {"no resource", {}}};
+  for (const auto& testCase : cases) {
+    SCOPED_TRACE(testCase.name);
+    EXPECT_THAT(
+        ImportPsdToSvg(BuildPsdWithGlobalBlocks(4, 8, {}, layers, testCase.resources), options),
+        HoldsValue(AllOf(IsFlatPicture(), HasWarnings(ElementsAre("omitted_layers")))));
+  }
+}
+
+TEST(PsdImportTest, ShowsThePlaceholderOfAFileWithoutLayers) {
+  const auto resources = MakeVersionInfoResource(kVersionInfoWithoutRealPicture);
+  EXPECT_THAT(ImportPsdToSvg(BuildPsdWithGlobalBlocks(4, 8, {}, {}, resources)),
+              HoldsValue(AllOf(IsFlatPicture(), HasWarnings(IsEmpty()))));
+}
+
+TEST(PsdImportTest, UsesTheFlatPictureWhenTheWarningAboutAMissingImageIsDropped) {
+  const PsdImportOptions defaults;
+  // Each adjustment layer gives one warning, so none is left for the image over the limit.
+  std::vector<LayerSpec> layers(defaults.limits.maxWarnings,
+                                MakeInfoBlockLayer("Adjustment", "levl"));
+  layers.push_back(MakeSmall8BitLayer("Small"));
+  layers.push_back(MakeSmall8BitLayer("Small"));
+  EXPECT_THAT(ImportPsdToSvg(BuildPsdWithGlobalBlocks(4, 8, {}, layers)),
+              HoldsValue(AllOf(HasLayers(ElementsAre("Small", "Small")),
+                               HasWarnings(AllOf(testing::SizeIs(defaults.limits.maxWarnings),
+                                                 testing::Each("unsupported_adjustment_layer"))))));
+
+  PsdImportOptions fewImageBytes;
+  fewImageBytes.limits.maxTotalRasterEmbedBytes = 100;
+  EXPECT_THAT(ImportPsdToSvg(BuildPsdWithGlobalBlocks(4, 8, {}, layers), fewImageBytes),
+              HoldsValue(AllOf(IsFlatPicture(), HasWarnings(ElementsAre("omitted_layers")))));
+}
+
+TEST(PsdImportTest, KeepsTheLayersWhenOnlyHiddenOnesAreMissing) {
+  const LayerSpec small = MakeSmall8BitLayer("Small");
+  LayerSpec hidden = MakeSmall8BitLayer("Hidden");
+  hidden.flags = 0x02;
+  const LayerSpec large = MakeFlatLayers(128, 1).front();
+  LayerSpec hiddenLarge = large;
+  hiddenLarge.flags = 0x02;
+  LayerSpec clippedLarge = large;
+  clippedLarge.clipping = 1;
+  PsdImportOptions fewPixels;
+  fewPixels.limits.maxRasterEmbedPixels = 16;
+  PsdImportOptions fewImageBytes;
+  fewImageBytes.limits.maxTotalRasterEmbedBytes = 100;
+  const struct {
+    std::string_view name;
+    std::vector<LayerSpec> layers;
+    PsdImportOptions options;
+    std::vector<std::string> remaining;
+    std::string_view warning;
+  } cases[] = {
+      {"too large", {small, hiddenLarge}, fewPixels, {"Small"}, "raster_layer_too_large"},
+      {"clipped to a hidden layer",
+       {small, hidden, clippedLarge},
+       fewPixels,
+       {"Small", "Hidden"},
+       "raster_layer_too_large"},
+      {"over the image limit", {small, hidden}, fewImageBytes, {"Small"}, "raster_encode_skipped"},
+  };
+  for (const auto& testCase : cases) {
+    SCOPED_TRACE(testCase.name);
+    const auto result =
+        ImportPsdToSvg(BuildPsdWithGlobalBlocks(4, 8, {}, testCase.layers), testCase.options);
+    EXPECT_THAT(result, HoldsValue(AllOf(HasLayers(Eq(testCase.remaining)),
+                                         HasWarnings(ElementsAre(Eq(testCase.warning))))));
+  }
+}
+
+TEST(PsdImportTest, UsesTheFlatPictureWhenAGlobalBlockIsDamaged) {
+  const std::array<uint8_t, 2> sample = {0x20, 0x00};
+  std::vector<uint8_t> deepBlocks =
+      MakeLr16Block(MakeLayerInfoBody({MakeGrayPixelLayer("Deep", sample)}));
+  const std::vector<uint8_t> cutBlock = MakeCutGlobalBlock();
+  deepBlocks.insert(deepBlocks.end(), cutBlock.begin(), cutBlock.end());
+  for (const std::vector<uint8_t>& file :
+       {BuildPsdWithGlobalBlocks(1, 16, deepBlocks),
+        BuildPsdWithGlobalBlocks(1, 8, cutBlock, {MakeSmall8BitLayer("Shallow")})}) {
+    SCOPED_TRACE(testing::Message() << int{file[23]} << " bits");
+    EXPECT_THAT(ImportPsdToSvg(file),
+                HoldsValue(AllOf(IsFlatPicture(), HasWarnings(ElementsAre("unreadable_layers")))));
+  }
+}
+
+TEST(PsdImportTest, FlatPictureOfAnUnreadable8BitFileKeepsItsTransparency) {
+  const struct {
+    std::string_view name;
+    LayerSpec layer;
+    std::vector<uint8_t> globalBlocks;
+  } cases[] = {{"cut channel", MakeCut8BitLayer(), {}},
+               {"cut global block", MakeSmall8BitLayer("Small"), MakeCutGlobalBlock()}};
+  for (const auto& testCase : cases) {
+    SCOPED_TRACE(testCase.name);
+    std::vector<uint8_t> body = MakeLayerInfoBody({testCase.layer});
+    // A layer count of -1 marks the last channel of the flat picture as transparency.
+    body[0] = 0xFF;
+    body[1] = 0xFF;
+    body.resize((body.size() + 1) / 2 * 2);
+    PsdBuilder lmi;
+    lmi.section(body);
+    lmi.u32(0);
+    lmi.rawBytes(testCase.globalBlocks);
+    PsdBuilder psd;
+    psd.header(1, 2, 1, 1, 8, 1);
+    psd.u32(0);
+    psd.u32(0);
+    psd.section(lmi.data());
+    psd.u16(0);
+    psd.u8(0x20);
+    psd.u8(0x80);
+    const auto result = ImportPsdToSvg(psd.data());
+    ASSERT_THAT(result,
+                HoldsValue(AllOf(IsFlatPicture(), HasWarnings(ElementsAre("unreadable_layers")))));
+    EXPECT_THAT(ExtractAndVerifyPngScanline(result->svg, 1, 1), ElementsAre(0, 32, 32, 32, 128));
+  }
+}
+
+/// Returns \p file with a flat picture of \p samples, which take the place of its last bytes.
+std::vector<uint8_t> WithFlatPicture(std::vector<uint8_t> file, std::span<const uint8_t> samples) {
+  std::ranges::copy(samples, file.end() - static_cast<std::ptrdiff_t>(samples.size()));
+  return file;
+}
+
+/// Returns \p count samples that compress badly.
+std::vector<uint8_t> MakeNoise(size_t count) {
+  std::vector<uint8_t> noise(count);
+  uint32_t state = 1;
+  for (uint8_t& sample : noise) {
+    state = state * 1664525u + 1013904223u;
+    sample = static_cast<uint8_t>(state >> 24);
+  }
+  return noise;
+}
+
+TEST(PsdImportTest, UsesTheLayersWhenTheFlatPictureExceedsTheImageBudget) {
+  // A PNG of one pixel takes about 70 bytes, so the limit has room for one.
+  PsdImportOptions options;
+  options.limits.maxTotalRasterEmbedBytes = 100;
+  const std::vector<uint8_t> noise = MakeNoise(16u * 16u);
+
+  const auto twoLayers = BuildPsdWithGlobalBlocks(
+      16, 8, {}, {MakeSmall8BitLayer("First"), MakeSmall8BitLayer("Second")});
+  EXPECT_THAT(ImportPsdToSvg(WithFlatPicture(twoLayers, noise), options),
+              HoldsValue(AllOf(HasLayers(ElementsAre("First")),
+                               HasWarnings(ElementsAre("raster_encode_skipped")))));
+
+  const auto cutLayer = BuildPsdWithGlobalBlocks(16, 8, {}, {MakeCut8BitLayer()});
+  ExpectErrorCode(ImportPsdToSvg(WithFlatPicture(cutLayer, noise), options),
+                  PsdImportErrorCode::DecompressionFailed);
+}
+
+/// A file of one gray pixel whose flat picture has a second channel with the value 128.
+std::vector<uint8_t> BuildPsdWithExtraChannel(uint16_t depth, std::span<const uint8_t> layerInfo,
+                                              std::span<const uint8_t> globalBlocks) {
+  PsdBuilder lmi;
+  lmi.section(layerInfo);
+  lmi.u32(0);
+  lmi.rawBytes(globalBlocks);
+  PsdBuilder psd;
+  psd.header(1, 2, 1, 1, depth, 1);
+  psd.u32(0);
+  psd.u32(0);
+  psd.section(lmi.data());
+  psd.u16(0);
+  const std::vector<uint8_t> padding(depth / 8u - 1u);
+  psd.u8(0x20);
+  psd.rawBytes(padding);
+  psd.u8(0x80);
+  psd.rawBytes(padding);
+  return psd.data();
+}
+
+/// A layer info structure with one layer. Its count of -1 marks the last channel of the flat
+/// picture as transparency.
+std::vector<uint8_t> MakeTransparentLayerInfoBody(const LayerSpec& layer) {
+  std::vector<uint8_t> body = MakeLayerInfoBody({layer});
+  body[0] = 0xFF;
+  body[1] = 0xFF;
+  body.resize((body.size() + 1) / 2 * 2);
+  return body;
+}
+
+TEST(PsdImportTest, FlatPictureKeepsItsTransparencyWhenTheLayerSectionIsTooLarge) {
+  const std::array<uint8_t, 2> deepSample = {0x20, 0x00};
+  const auto shallow = MakeTransparentLayerInfoBody(MakeSmall8BitLayer("Small"));
+  const auto deep =
+      MakeLr16Block(MakeTransparentLayerInfoBody(MakeGrayPixelLayer("Small", deepSample)));
+  PsdImportOptions options;
+  options.limits.maxLayerAndMaskBytes = 8;
+  for (const std::vector<uint8_t>& file :
+       {BuildPsdWithExtraChannel(8, shallow, {}), BuildPsdWithExtraChannel(16, {}, deep)}) {
+    SCOPED_TRACE(testing::Message() << int{file[23]} << " bits");
+    const auto result = ImportPsdToSvg(file, options);
+    ASSERT_THAT(result,
+                HoldsValue(AllOf(IsFlatPicture(), HasWarnings(ElementsAre("unreadable_layers")))));
+    EXPECT_THAT(ExtractAndVerifyPngScanline(result->svg, 1, 1), ElementsAre(0, 32, 32, 32, 128));
+  }
+}
+
+TEST(PsdImportTest, ReportsTheErrorOfTheLayersWhenTheTransparencyIsUnknown) {
+  // The length of the layer info follows the header, two empty sections and the section length.
+  constexpr size_t kLayerInfoLengthOffset = 26 + 4 + 4 + 4;
+  auto tooLong =
+      BuildPsdWithExtraChannel(8, MakeTransparentLayerInfoBody(MakeSmall8BitLayer("Small")), {});
+  tooLong[kLayerInfoLengthOffset + 2] = 0xFF;
+  for (const std::vector<uint8_t>& file :
+       {tooLong, BuildPsdWithExtraChannel(16, {}, MakeCutGlobalBlock())}) {
+    SCOPED_TRACE(testing::Message() << int{file[23]} << " bits");
+    ExpectErrorCode(ImportPsdToSvg(file), PsdImportErrorCode::MalformedLayerSection);
+  }
+}
+
+TEST(PsdImportTest, DoesNotGuessWhereTheFlatPictureStarts) {
+  const std::vector<uint8_t> file =
+      BuildPsdWithGlobalBlocks(1, 8, {}, {MakeSmall8BitLayer("Small")});
+  // The length of the layer section follows the header and two empty sections.
+  constexpr size_t kLengthOffset = 26 + 4 + 4;
+  std::vector<uint8_t> tooLong = file;
+  tooLong[kLengthOffset + 2] = 0xFF;
+  const std::span<const uint8_t> cut = std::span(file).first(kLengthOffset + 2);
+  for (const std::span<const uint8_t> bytes : {std::span<const uint8_t>(tooLong), cut}) {
+    SCOPED_TRACE(bytes.size());
+    const auto result = ImportPsdToSvg(bytes);
+    ExpectErrorCode(result, PsdImportErrorCode::MalformedLayerSection);
+    EXPECT_THAT(result.error().message, HasSubstr("the start of the flat picture is unknown"));
+  }
 }
 
 TEST(PsdImportTest, Normalizes16BitGrayscaleAndHandlesCubicCurves) {
@@ -1836,19 +2729,6 @@ TEST(PsdImportTest, RejectsTransformedLivePrimitiveAndUsesCanvasAlignedGradient)
   EXPECT_THAT(res->svg, HasSubstr("gradientUnits=\"userSpaceOnUse\""));
   EXPECT_THAT(res->svg, HasSubstr("x1=\"0\" y1=\"50\" x2=\"200\" y2=\"50\""));
   VerifySvgRoundTrips(res->svg);
-}
-
-std::vector<uint8_t> MakeUserMaskMeta(int32_t top, int32_t left, int32_t bottom, int32_t right,
-                                      uint8_t defaultColor, uint8_t flags = 0) {
-  PsdBuilder b;
-  b.i32(top);
-  b.i32(left);
-  b.i32(bottom);
-  b.i32(right);
-  b.u8(defaultColor);
-  b.u8(flags);
-  b.u16(0);
-  return b.data();
 }
 
 std::vector<uint8_t> MakeVscgSolidBlock(double r, double g, double bl) {
@@ -2920,11 +3800,11 @@ TEST(PsdImportTest, PreservesBooleanMaskAlphaAndOverlappingTranslucentStrokeColo
   const auto psd =
       BuildPsdWithLayers(100, 100, 3, 8, 3,
                          {LayerSpec{.name = "BoolBase", .additionalInfo = boolInfo.data()},
-                          LayerSpec{.name = "BoolHiddenClip", .flags = 0x02, .clipping = 1},
+                          LayerSpec{.name = "BoolHiddenClip", .clipping = 1, .flags = 0x02},
                           LayerSpec{.name = "HalfStrokeBase", .additionalInfo = halfInfo.data()},
-                          LayerSpec{.name = "HalfHiddenClip", .flags = 0x02, .clipping = 1},
+                          LayerSpec{.name = "HalfHiddenClip", .clipping = 1, .flags = 0x02},
                           LayerSpec{.name = "ZeroStrokeBase", .additionalInfo = zeroInfo.data()},
-                          LayerSpec{.name = "ZeroHiddenClip", .flags = 0x02, .clipping = 1}});
+                          LayerSpec{.name = "ZeroHiddenClip", .clipping = 1, .flags = 0x02}});
   auto res = ImportPsdToSvg(psd);
   ASSERT_TRUE(res.has_value()) << res.error();
   EXPECT_THAT(res->svg, HasSubstr("<g opacity=\"0\"><rect fill=\"#ff0000\" mask=\"url(#bool-"));
