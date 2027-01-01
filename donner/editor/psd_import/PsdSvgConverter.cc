@@ -5,6 +5,7 @@
 #include <cmath>
 #include <limits>
 #include <optional>
+#include <ranges>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -21,6 +22,17 @@ namespace donner::editor::psd_import {
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
+
+/// Returns whether \p layer is the folder entry of a group, which follows the layers of the group.
+bool IsFolderDivider(const PsdLayer& layer) {
+  return layer.hasSectionDivider && (layer.sectionDivider == PsdSectionDivider::OpenFolder ||
+                                     layer.sectionDivider == PsdSectionDivider::ClosedFolder);
+}
+
+/// Returns whether \p layer marks the start of a group.
+bool IsBoundingDivider(const PsdLayer& layer) {
+  return layer.hasSectionDivider && layer.sectionDivider == PsdSectionDivider::BoundingDivider;
+}
 
 bool IsAsciiAlpha(char ch) {
   return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
@@ -471,14 +483,9 @@ private:
     return true;
   }
 
-  static bool IsFolderDivider(const PsdLayer& layer) {
-    return layer.hasSectionDivider && (layer.sectionDivider == PsdSectionDivider::OpenFolder ||
-                                       layer.sectionDivider == PsdSectionDivider::ClosedFolder);
-  }
-
   Expected<void, PsdImportError> pushLayerOnStack(const PsdLayer& layer,
                                                   std::vector<std::vector<LayerNode>>* stack) {
-    if (layer.hasSectionDivider && layer.sectionDivider == PsdSectionDivider::BoundingDivider) {
+    if (IsBoundingDivider(layer)) {
       if (stack->size() - 1 >= options_.limits.maxGroupDepth) {
         return Unexpected(PsdImportError{PsdImportErrorCode::LimitExceeded, 0,
                                          "Layer group nesting depth exceeds limit"});
@@ -1989,12 +1996,53 @@ Expected<PsdImportResult, PsdImportError> ConvertPsdDocumentToSvg(const PsdDocum
 
 namespace {
 
-/// Returns the warning for a 16-bit file that needs its flat picture, because \p result failed.
-/// Empty if \p doc or \p result does not call for it.
+/// Returns whether the SVG lacks \p layer, or a part of it.
+bool IsMissing(const PsdLayer& layer) {
+  return layer.isMissingPixels || layer.hasAdjustmentLayer || layer.hasPatternFill;
+}
+
+/// Returns whether the SVG lacks a visible layer of \p doc, or a part of one. Layers in a hidden
+/// group are not visible.
+bool IsMissingVisibleLayer(const PsdDocument& doc) {
+  size_t depth = 0;
+  std::optional<size_t> hiddenDepth;
+  for (const PsdLayer& layer : std::views::reverse(doc.layers)) {
+    const bool visible = !layer.hidden && !hiddenDepth;
+    if (visible && IsMissing(layer)) {
+      return true;
+    }
+    if (IsFolderDivider(layer)) {
+      ++depth;
+      hiddenDepth = visible ? std::nullopt : std::optional(hiddenDepth.value_or(depth));
+    } else if (IsBoundingDivider(layer) && depth > 0) {
+      if (hiddenDepth == depth) {
+        hiddenDepth.reset();
+      }
+      --depth;
+    }
+  }
+  return false;
+}
+
+/// Returns whether \p result lacks images, because all of them together exceed the limit.
+bool IsMissingImages(const PsdImportResult& result) {
+  return std::any_of(
+      result.warnings.begin(), result.warnings.end(), [](const PsdImportWarning& warning) {
+        return warning.code == "raster_encode_skipped" || warning.code == "raster_budget_exceeded";
+      });
+}
+
+/// Returns the warning for a 16-bit file that needs its flat picture, because \p result failed or
+/// lacks a visible layer. Empty if the file does not need it.
 std::optional<PsdImportWarning> FlatPictureWarning(
     const PsdDocument& doc, const Expected<PsdImportResult, PsdImportError>& result) {
-  if (!doc.hasDeepLayers || result) {
+  if (!doc.hasDeepLayers || (result && !IsMissingVisibleLayer(doc) && !IsMissingImages(*result))) {
     return std::nullopt;
+  }
+  if (result) {
+    return PsdImportWarning{"omitted_16_bit_layers",
+                            "Imported one flat picture, because a 16-bit layer is too large or of "
+                            "a kind that the import does not support"};
   }
   if (result.error().code == PsdImportErrorCode::OutputTooLarge) {
     return PsdImportWarning{

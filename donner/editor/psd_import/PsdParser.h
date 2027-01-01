@@ -79,6 +79,8 @@ struct PsdLayer {
   std::optional<PsdLayerEffects> layerEffects;
   bool hasAdjustmentLayer = false;
   bool hasPatternFill = false;
+  /// Whether the pixels or the user mask of the layer were left out because they are too large.
+  bool isMissingPixels = false;
 };
 
 /// Named vector path from 8BIM Image Resources (`2000-2997`).

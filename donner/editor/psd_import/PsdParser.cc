@@ -890,6 +890,7 @@ void FinalizeStandaloneUserMask(const RawLayerRecord& raw, uint32_t maskW, uint3
 struct LayerEmbedPlan {
   bool canEmbedRaster = false;
   bool canEmbedMask = false;
+  bool isTooLarge = false;  ///< Whether the pixels or the mask exceed the pixel budget.
 };
 
 bool CheckEmbedBudget(bool wanted, uint64_t pixels, const RawLayerRecord& raw,
@@ -914,13 +915,14 @@ LayerEmbedPlan ComputeLayerEmbedPlan(const RawLayerRecord& raw, const PsdImportO
   const bool wantMask =
       options.embedRasterLayers && raw.maskMeta.present && (raw.maskMeta.flags & 0x02U) == 0;
   const uint64_t maskPixels = static_cast<uint64_t>(maskW) * static_cast<uint64_t>(maskH);
-  return LayerEmbedPlan{
-      .canEmbedRaster =
-          CheckEmbedBudget(wantRaster, layerPixels, raw, options, "raster_layer_too_large",
-                           "Omitted raster layer \"", warnings) &&
-          layerW > 0 && layerH > 0,
-      .canEmbedMask = CheckEmbedBudget(wantMask, maskPixels, raw, options, "user_mask_too_large",
-                                       "Omitted user mask on layer \"", warnings)};
+  const bool rasterFits =
+      CheckEmbedBudget(wantRaster, layerPixels, raw, options, "raster_layer_too_large",
+                       "Omitted raster layer \"", warnings);
+  const bool maskFits = CheckEmbedBudget(wantMask, maskPixels, raw, options, "user_mask_too_large",
+                                         "Omitted user mask on layer \"", warnings);
+  return LayerEmbedPlan{.canEmbedRaster = rasterFits && layerW > 0 && layerH > 0,
+                        .canEmbedMask = maskFits,
+                        .isTooLarge = wantRaster != rasterFits || wantMask != maskFits};
 }
 
 Expected<void, PsdImportError> DecodeLayerChannels(ByteReader* reader, const PsdDocument& doc,
@@ -938,6 +940,7 @@ Expected<void, PsdImportError> DecodeLayerChannels(ByteReader* reader, const Psd
   }
   const LayerEmbedPlan plan =
       ComputeLayerEmbedPlan(*raw, options, layerW, layerH, maskW, maskH, warnings);
+  raw->layer.isMissingPixels = plan.isTooLarge;
   DecodedLayerPlanes planes;
   planes.color.resize(RequiredColorChannels(doc.colorMode));
   for (const RawChannelRef& chRef : raw->channels) {
