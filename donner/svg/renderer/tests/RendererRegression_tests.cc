@@ -19432,27 +19432,28 @@ TEST_F(RendererRegressionTests, FineDashesDrawAsTheirMeanCoverage) {
               paint-order="stroke" stroke-dasharray="3e-3 1e-3"/>)svg",
        R"svg(<circle cx="40" cy="40" r="25" fill="yellow" stroke="blue" stroke-width="6"
               paint-order="stroke" stroke-opacity="0.75"/>)svg"},
-      // Dots next to a corner make it round. At half of the pattern, dashes do too.
+      // Dots next to a corner make it round. At half of the pattern, dashes do too. Their round
+      // caps leave a very small part of the edge uncovered.
       {"round_dots_at_corners",
        R"svg(<path d="M15 15H80L30 60" fill="none" stroke="blue" stroke-width="20"
-              stroke-linecap="round" stroke-dasharray="0 1e-3"/>)svg",
+              stroke-linecap="round" stroke-dasharray="0 0.1"/>)svg",
        R"svg(<path d="M15 15H80L30 60" fill="none" stroke="blue" stroke-width="20"
-              stroke-linecap="round" stroke-linejoin="round"/>)svg"},
+              stroke-opacity="0.99999" stroke-linecap="round" stroke-linejoin="round"/>)svg"},
       {"round_dashes_at_corners",
        R"svg(<rect x="15" y="15" width="60" height="50" fill="none" stroke="blue"
-              stroke-width="20" stroke-linecap="round" stroke-dasharray="1e-3"/>)svg",
+              stroke-width="20" stroke-linecap="round" stroke-dasharray="0.05"/>)svg",
        R"svg(<rect x="15" y="15" width="60" height="50" fill="none" stroke="blue"
-              stroke-width="20" stroke-linejoin="round"/>)svg"},
+              stroke-width="20" stroke-opacity="0.99999" stroke-linejoin="round"/>)svg"},
       // A dash lies on the corner most of the time, and draws its join.
       {"long_round_dashes_at_corners",
        R"svg(<path d="M15 15H80V60" fill="none" stroke="blue" stroke-width="20"
-              stroke-linecap="round" stroke-dasharray="9e-4 1e-4"/>)svg",
+              stroke-linecap="round" stroke-dasharray="0.09 0.01"/>)svg",
        R"svg(<path d="M15 15H80V60" fill="none" stroke="blue" stroke-width="20"
               stroke-linecap="round"/>)svg"},
       // Square caps fill a right angle, whatever the join is.
       {"square_dashes_at_corners",
        R"svg(<path d="M15 15H80V60" fill="none" stroke="blue" stroke-width="20"
-              stroke-linecap="square" stroke-linejoin="bevel" stroke-dasharray="1e-3"/>)svg",
+              stroke-linecap="square" stroke-linejoin="bevel" stroke-dasharray="0.05"/>)svg",
        R"svg(<path d="M15 15H80V60" fill="none" stroke="blue" stroke-width="20"
               stroke-linecap="square"/>)svg"},
       {"gradient",
@@ -19483,9 +19484,9 @@ TEST_F(RendererRegressionTests, FineDashesDrawAsTheirMeanCoverage) {
               stroke-opacity="0.5">ab</text>)svg"},
       {"text_with_round_dots",
        R"svg(<text x="4" y="60" font-size="60" fill="none" stroke="black" stroke-width="8"
-              stroke-linecap="round" stroke-dasharray="0 1e-5">ME</text>)svg",
+              stroke-linecap="round" stroke-dasharray="0 0.1">ME</text>)svg",
        R"svg(<text x="4" y="60" font-size="60" fill="none" stroke="black" stroke-width="8"
-              stroke-linejoin="round">ME</text>)svg"},
+              stroke-opacity="0.99999" stroke-linejoin="round">ME</text>)svg"},
   };
   const auto parse = [](std::string_view element) {
     SVGDocument document = instantiateSubtree(

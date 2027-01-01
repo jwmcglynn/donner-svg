@@ -9940,8 +9940,7 @@ TEST_F(RendererGeodeTest, CopiesOfAManyDashedStrokeShareOneOutline) {
   for (int i = 0; i < 20; ++i) {
     source += "h30v1h-30v1";
   }
-  source += R"svg("/></defs>)svg";
-  source += R"svg(<use href="#p"/><use href="#p" x="150"/></svg>)svg";
+  source += R"svg("/></defs><use href="#p"/><use href="#p" x="150"/></svg>)svg";
   std::optional<SVGDocument> document;
   ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, document));
   RendererGeode renderer = createRenderer();
