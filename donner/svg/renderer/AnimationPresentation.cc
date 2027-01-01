@@ -146,7 +146,8 @@ void RestoreAnimationPresentationForMutation(Registry& registry, Entity entity) 
   if (registry.any_of<AnimatedPolyComponent, AnimatedPathComponent>(entity)) {
     registry.remove<AnimatedPolyComponent, AnimatedPathComponent>(entity);
     registry.remove<ComputedPathComponent>(entity);
-    // The mutation can turn out to change nothing, and the shape still has to be built again.
+    // INVARIANT: Mark the shape here, because its computed path is gone. The mutation can turn out
+    // to change nothing, and then nothing else marks it.
     registry.get_or_emplace<DirtyFlagsComponent>(entity).mark(DirtyFlagsComponent::Shape |
                                                               DirtyFlagsComponent::RenderInstance);
   }
@@ -260,6 +261,8 @@ void ApplyAnimatedPath(Registry& registry, Entity entity, std::string_view value
   registry.remove<ComputedPathComponent>(entity);
 }
 
+/// Apply an animated value to a geometry property such as `width`. A CSS-wide keyword is ignored,
+/// because it needs the cascade, which these animated values do not go through.
 void ApplyAnimatedSize(Registry& registry, Entity entity, std::string_view name,
                        std::string_view value) {
   if (!registry.all_of<SizedElementComponent>(entity)) {
@@ -268,7 +271,7 @@ void ApplyAnimatedSize(Registry& registry, Entity entity, std::string_view name,
   auto params =
       parser::PropertyParseFnParams::CreateForAttribute(StringUtils::TrimWhitespace(value));
   if (params.explicitState != PropertyState::NotSet) {
-    return;  // A CSS-wide keyword needs the cascade, which these animated values do not go through.
+    return;
   }
   params.specificity = css::Specificity::Animation();
   auto& animated = registry.get_or_emplace<AnimatedSizedElementComponent>(entity);

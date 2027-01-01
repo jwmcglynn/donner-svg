@@ -67,6 +67,7 @@ TRACKED_CI_SCRIPTS = {
     # //tools:ci_macos_remote_shadow_tests, which bazel-diff selects when the script changes. It is
     # not workflow logic: a change to it must not send every gating lane to full coverage.
     "tools/ci/macos_remote_shadow.py": "//tools/ci:macos_remote_shadow",
+    "tools/ci/remote_priority.py": "//tools/ci:remote_priority_tests",
     "tools/ci/verify_unified_tests.py": "//tools/ci:verify_unified_tests_tests",
     "tools/ci_bazel_test.sh": "//tools:ci_bazel_test_tests",
     "tools/ci_coverage_contract.py": "//tools:ci_coverage_contract_tests",
@@ -1172,7 +1173,7 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
                     self.assertIn('"%s"' % tag, target)
                 self.assertNotIn('"exclusive-if-local"', target)
                 self.assertNotIn('"local-gpu-isolated"', target)
-                self.assertIn('data = [":editor_window_tests_geode"]', target)
+                self.assertIn('data = [":editor_window_tests"]', target)
         self.assertIn("export DONNER_GPU_BACKEND=vulkan", self.xvfb_runner)
         self.assertIn("xvfb-run -a", self.xvfb_runner)
         # The server must not reset when a case closes its last connection, or the next case's

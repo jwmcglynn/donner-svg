@@ -94,25 +94,22 @@ void EnsureRetainedSpanInvalidationWired(Registry& registry) {
   }
 
   registry.ctx().emplace<RetainedSpanListenerInstalled>();
-  // Materialize the entry pool while the registry is quiescent. The listener below reaches it on
-  // every resolved-path change, including for entities that never retained anything, and a pool
-  // created for the first time from inside a destruction signal is a situation not worth having
-  // to reason about.
+  // INVARIANT: Create the entry pool here, so that the listener can never be the first to use it.
+  // The listener also runs inside destruction signals, while EnTT iterates over the pools.
   static_cast<void>(registry.storage<RetainedSpansComponent>());
+  // INVARIANT: The connection outlives the renderer, so the listener must stay a free function
+  // without captured state. It is released with the registry. Other caches listen to the same two
+  // signals, so it must drop only its own component.
   registry.on_update<components::ComputedPathComponent>().connect<&OnComputedPathChanged>();
   registry.on_destroy<components::ComputedPathComponent>().connect<&OnComputedPathChanged>();
-  // The connection outlives the renderer on purpose: the listener is a free function with no
-  // captured state, and it dies with the registry it is attached to. It shares these two
-  // signals with the conversion caches' listener; entt calls both, and each drops only its own
-  // component.
 }
 
 RetainedSpanDocumentState& RetainedSpanStateFor(Registry& registry, std::size_t budgetBytes) {
-  // `emplace` on the context returns the existing value when there is one.
+  // INVARIANT: This does not reset an existing state. EnTT returns the value the context has.
   RetainedSpanDocumentState& state = registry.ctx().emplace<RetainedSpanDocumentState>();
   if (state.budgetBytes != budgetBytes) {
-    // A new budget is a new answer to "does the working set fit", so a document that gave up
-    // under the old one gets to try again.
+    // INVARIANT: Enable retention again when the budget changes, or a document whose working set
+    // did not fit the old budget never retains anything, even if it fits the new one.
     state.budgetBytes = budgetBytes;
     state.disabled = false;
   }
@@ -120,8 +117,8 @@ RetainedSpanDocumentState& RetainedSpanStateFor(Registry& registry, std::size_t 
 }
 
 void ClearRetainedSpans(Registry& registry) {
-  // The document state is created by the first retainable draw, so its absence means this
-  // document never retained anything and there is nothing to walk.
+  // INVARIANT: A draw creates the document state before its first entry, so a document without the
+  // state has no entries to clear.
   auto* state = registry.ctx().find<RetainedSpanDocumentState>();
   if (state == nullptr) {
     return;
@@ -137,8 +134,8 @@ void EvictRetainedSpansToBudget(Registry& registry, std::uint64_t currentFrame) 
     return;
   }
 
-  // Coldest first: an entry not drawn this frame costs nothing to lose right now, while an
-  // entry drawn this frame would be re-captured immediately.
+  /// An entry that this frame did not draw. An entry that it did draw is not a candidate, because
+  /// the next frame would capture it again.
   struct Candidate {
     Entity entity;
     std::uint64_t lastUsedFrame;
@@ -158,9 +155,9 @@ void EvictRetainedSpansToBudget(Registry& registry, std::uint64_t currentFrame) 
     candidates.push_back(Candidate{entity, entry.lastUsedFrame, entry.chargedBytes});
   }
 
-  // An entity can be destroyed without this cache hearing about it, which leaves the running
-  // total above what is actually held. Recount before acting, so a document is never evicted
-  // from or disabled over memory it already gave back.
+  // INVARIANT: Use the recount, not the running total. An entity can be destroyed without this
+  // cache being told, and the total then includes memory that is already free. Without the recount,
+  // entries are evicted or retention is disabled for no reason.
   state->liveBytes = held;
   if (state->liveBytes <= state->budgetBytes) {
     return;
@@ -185,9 +182,9 @@ void EvictRetainedSpansToBudget(Registry& registry, std::uint64_t currentFrame) 
     return;
   }
 
-  // Every remaining entry was drawn this frame, so the working set itself does not fit. Keeping
-  // any of it would evict and re-capture the same shapes every frame, which costs more than not
-  // retaining at all.
+  // INVARIANT: Disable retention here. This frame drew every remaining entry, so the working set
+  // does not fit. Keeping a part of it evicts and captures the same shapes every frame, which costs
+  // more than not retaining at all.
   ClearRetainedSpans(registry);
   state->disabled = true;
 }

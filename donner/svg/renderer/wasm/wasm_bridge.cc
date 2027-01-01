@@ -118,9 +118,8 @@ int donner_prepare_resources() {
 }
 #endif
 
-void donner_init() {
-  // No global initialization required; reserved for future use.
-}
+/// Reserved for future use. No global initialization is needed.
+void donner_init() {}
 
 uint8_t* donner_render_svg(const char* svgText, int width, int height) {
   gLastError.clear();
