@@ -616,6 +616,26 @@ TEST(LayerTreeModelTest, EyeStaysClosedWhenStylesheetDisplayOutranksLocalAttribu
   EXPECT_EQ(target->getAttribute("display"), "inline");
 }
 
+// Hide writes the `display` attribute, which cannot win over `style` or a rule. The eye must say
+// that the element is still drawn.
+TEST(LayerTreeModelTest, EyeStaysOpenWhileCssShowsTheElement) {
+  for (const std::string_view content :
+       {R"(<rect id="target" style="display: inline"/>)",
+        R"(<style>rect { display: inline }</style><rect id="target"/>)",
+        R"(<style>rect { display: inline !important }</style><rect id="target"/>)",
+        R"(<style>* { display: inline }</style><rect id="target"/>)"}) {
+    SCOPED_TRACE(content);
+    EditorApp app;
+    ASSERT_TRUE(app.loadFromString(R"(<svg xmlns="http://www.w3.org/2000/svg">)" +
+                                   std::string(content) + "</svg>"));
+    app.setElementVisible(FindElement(app, "target").value(), /*visible=*/false);
+    app.flushFrame();
+    LayerTreeModel model;
+    model.refresh(app);
+    EXPECT_EQ(EyeStateOf(model, "target"), "target: visible");
+  }
+}
+
 // `contents` hides a shape, but a group with it still shows its content. So a `display` attribute
 // with this value does not decide the eye by itself. The computed style does.
 TEST(LayerTreeModelTest, EyeStateOfDisplayContentsFollowsComputedDisplay) {

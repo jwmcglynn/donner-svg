@@ -3346,7 +3346,9 @@ TEST(EditorAppLayerToggleUndoTest, HideWritesNothingWhileCssShowsTheElement) {
        {R"(<rect id="r1" style="display: block"/>)",
         R"(<g id="r1" style="display: contents"><rect/></g>)",
         R"(<style>#r1 { display: flex }</style><rect id="r1"/>)",
-        R"(<style>rect { display: inline !important }</style><rect id="r1" display="block"/>)"}) {
+        R"(<style>rect { display: inline !important }</style><rect id="r1" display="block"/>)",
+        R"(<style>* { display: inline }</style><rect id="r1"/>)",
+        R"(<style>* { display: inline }</style><rect id="r1" display="inline"/>)"}) {
     SCOPED_TRACE(content);
     const std::string source =
         std::format(R"(<svg xmlns="http://www.w3.org/2000/svg">{}</svg>)", content);
@@ -3362,6 +3364,25 @@ TEST(EditorAppLayerToggleUndoTest, HideWritesNothingWhileCssShowsTheElement) {
     app.setElementVisible(app.document().document().querySelector("#r1").value(), true);
     app.flushFrame();
     EXPECT_EQ(app.document().sourceText(), source) << "after Show";
+  }
+}
+
+// Rules that do not decide `display`, or not for good, leave it to the attribute.
+TEST(EditorAppLayerToggleUndoTest, HideWorksWhereCssDoesNotSetDisplay) {
+  for (const std::string_view content :
+       {R"(<style>* { fill: red }</style><rect id="r1"/>)",
+        R"(<style>* { display: unknown }</style><rect id="r1" display="block"/>)",
+        R"(<style>g { display: inline }</style><rect id="r1" style="fill: red"/>)",
+        R"(<rect id="r1"><set attributeName="display" to="block" dur="1s"/></rect>)"}) {
+    SCOPED_TRACE(content);
+    EditorApp app;
+    ASSERT_TRUE(app.loadFromString(
+        std::format(R"(<svg xmlns="http://www.w3.org/2000/svg">{}</svg>)", content)));
+    app.setElementVisible(app.document().document().querySelector("#r1").value(), false);
+    ASSERT_TRUE(app.flushFrame());
+    EXPECT_THAT(AttributeOf(app, "r1", "display"),
+                ::testing::Optional(::testing::Eq(std::string("none"))));
+    EXPECT_TRUE(app.canUndo());
   }
 }
 
