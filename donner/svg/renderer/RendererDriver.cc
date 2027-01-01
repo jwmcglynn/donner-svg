@@ -80,6 +80,7 @@
 #include "donner/svg/core/SupportedColorSchemes.h"
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/properties/PaintServer.h"
+#include "donner/svg/renderer/AnimationReferences.h"
 #include "donner/svg/renderer/CssMaskImage.h"
 #include "donner/svg/renderer/ExternalUseStyleRetention.h"
 #include "donner/svg/renderer/ImageSampling.h"
