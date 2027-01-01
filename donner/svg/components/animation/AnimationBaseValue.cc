@@ -369,8 +369,10 @@ std::optional<std::string> SerializeValue(const T& value, const AnimationValueCo
     }
     const auto& paint = value.template get<PaintServer::ElementReference>();
     auto result = SerializeReference(paint.reference, budget);
-    if (result && paint.fallback) {
-      *result += " " + paint.fallback->resolve(context.currentColor, 1).toHexString();
+    if (result) {
+      *result += paint.fallbackText([&context](const css::Color& color) {
+        return color.resolve(context.currentColor, 1).toHexString();
+      });
     }
     return result;
   } else if constexpr (std::is_same_v<T, Reference>) {

@@ -2,6 +2,7 @@
 /// @file
 
 #include <optional>
+#include <string>
 #include <variant>
 
 #include "donner/css/Color.h"
@@ -66,6 +67,21 @@ struct PaintServer {
       ElementReference result(std::move(reference));
       result.hasNoneFallback = true;
       return result;
+    }
+
+    /**
+     * Text of the fallback as it follows the `url()` in CSS: a space and the fallback, or nothing
+     * if there is none.
+     *
+     * @param colorText Returns the text of the fallback color, so the caller decides how to write
+     * `currentColor`.
+     */
+    template <typename ColorText>
+    std::string fallbackText(const ColorText& colorText) const {
+      if (fallback) {
+        return " " + colorText(*fallback);
+      }
+      return hasNoneFallback ? " none" : "";
     }
 
     /// Equality operator.
