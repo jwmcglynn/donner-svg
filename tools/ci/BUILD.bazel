@@ -1264,6 +1264,13 @@ test_suite(
     tests = ["//donner/editor/wasm/tests:ci_darwin_mac_browser_archive_tests"],
 )
 
+# The quickest test of the WebAssembly package that the editor's browser tests open.
+test_suite(
+    name = "unified_editor_package",
+    tags = ["manual"],
+    tests = ["//donner/editor/wasm:catalog_package_integrity_test"],
+)
+
 test_suite(
     name = "unified_browser_diagnostic",
     tags = ["manual"],

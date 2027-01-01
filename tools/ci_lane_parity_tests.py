@@ -1255,7 +1255,7 @@ def _mixed_darwin_differences(workflow, job, manifest=None):
         "browser preflight": "suites+=(//tools/ci:unified_mac_browser_archive)",
         "native Metal": "suites+=(//tools/ci:unified_metal_{full_validation,preflight,offline_compiler,native})",
         "build non-test products": "--nobuild_tests_only",
-        "single pattern file": '--target_pattern_file="$patterns"',
+        "single pattern file": 'bazel_test test "$patterns"',
         "per-target receipts": 'verify_unified_tests.py --ordinary "$ordinary" --linux "$linux"',
     }
     differences = {("Build and test", "missing-mixed-coverage", capability)

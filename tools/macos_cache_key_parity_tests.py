@@ -1159,7 +1159,7 @@ class MacosCacheKeyParityTest(unittest.TestCase):
         self.assertEqual(6, sum(identity in line for line in lines))
         for path, text in _workflow_files().items():
             if path == ".github/workflows/main.yml":
-                command = 'env -u DONNER_CI_XCODE_IDENTITY tools/ci/bazel_watchdog.sh "$DIAG_DIR/test/console.log"'
+                command = 'env -u DONNER_CI_XCODE_IDENTITY tools/ci/bazel_watchdog.sh "$DIAG_DIR/$1/console.log"'
                 mixed = text.split("  linux-self-hosted:", 1)[1].split("\n  macos:", 1)[0]
                 mixed = mixed.split("      - name: Test Linux and macOS with native platform transitions", 1)[1]
                 self.assertIn(command, mixed.split("      - name:", 1)[0])
