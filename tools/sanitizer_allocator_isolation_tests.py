@@ -293,13 +293,15 @@ class SanitizerAllocatorIsolationTest(SanitizerWorkflowFixture):
 
     def test_a_test_in_no_part_or_in_two_parts_is_reported(self):
         tests = "//donner/svg/renderer/tests"
-        resvg = tests + ":resvg_test_suite_geode"
+        moved = {tests + ":resvg_test_suite_geode", tests + ":resvg_test_suite_geode_max_text"}
         no_leak = {tests + ":renderer_geode_golden_tests", tests + ":renderer_geode_tests"}
         no_leak_phase = "            no_leak_targets: //donner/svg/renderer/geode/..."
         # Each case changes the first place, which is in the ASan job unless it names UBSan.
         cases = {
-            "moved test in no part": ("ASan", f" {resvg} ", " ", {resvg: 0}),
-            "moved test in two parts": ("ASan", f" -{resvg} ", " ", {resvg: 2}),
+            "moved tests in no part": ("ASan", " //tools/ci:asan_geode_resvg_tests\n", "\n",
+                                       dict.fromkeys(moved, 0)),
+            "moved tests in two parts": ("ASan", "//tools/ci:asan_renderer_part_exclusions",
+                                         "//tools/ci:asan_exclusions", dict.fromkeys(moved, 2)),
             "package in no part": ("ASan", "//donner/... ", "//donner/... -//donner/css/... ",
                                    {"//donner/css:any_test": 0}),
             "package in two parts": ("ASan", f" -{tests}/... ", " ", {tests + ":any_test": 2}),

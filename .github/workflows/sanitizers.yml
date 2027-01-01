@@ -46,9 +46,11 @@ jobs:
       matrix:
         include:
           - part: renderer-tests
-            targets: //donner/svg/renderer/tests/... -//donner/svg/renderer/tests:resvg_test_suite_geode -//donner/svg/renderer/tests:resvg_test_suite_geode_max_text
+            targets: //donner/svg/renderer/tests/...
+            excluded_tests: //tools/ci:asan_renderer_part_exclusions
           - part: other
-            targets: //donner/... -//donner/svg/renderer/tests/... -//donner/svg/renderer/geode/... //donner/svg/renderer/tests:resvg_test_suite_geode //donner/svg/renderer/tests:resvg_test_suite_geode_max_text
+            targets: //donner/... -//donner/svg/renderer/tests/... -//donner/svg/renderer/geode/... //tools/ci:asan_geode_resvg_tests
+            excluded_tests: //tools/ci:asan_exclusions
             no_leak_targets: //donner/svg/renderer/geode/... //tools/ci:asan_no_leak_tests
     # The read-write BuildBuddy key is a secret of the buildbuddy-write environment. Only
     # runs allowed to write bind it, so other runs never receive that key.
@@ -98,6 +100,7 @@ jobs:
         id: asan
         env:
           TARGETS: ${{ matrix.targets }}
+          EXCLUDED_TESTS: ${{ matrix.excluded_tests }}
           NO_LEAK_TARGETS: ${{ matrix.no_leak_targets }}
         run: |
           read -ra targets <<< "${TARGETS}"
@@ -106,7 +109,7 @@ jobs:
           mkdir -p "${diag_root}/asan-main"
           # A red phase must not skip the next one: run both, then fail if either failed.
           failed=0
-          python3 tools/ci/test_with_exclusions.py --exclude-suite //tools/ci:asan_exclusions -- \
+          python3 tools/ci/test_with_exclusions.py --exclude-suite "${EXCLUDED_TESTS}" -- \
             bazelisk test --config=asan-lane \
             --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \
             --build_event_json_file="${diag_root}/asan-main/bep.json" \

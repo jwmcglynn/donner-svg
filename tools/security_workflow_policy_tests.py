@@ -4664,11 +4664,9 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
                   "            targets: //donner/... -//donner/svg/renderer/tests/...%s\n")
         jobs = _jobs(self.sanitizers)
         for job, parts in {
-            "asan": (" -//donner/svg/renderer/tests:resvg_test_suite_geode"
-                     " -//donner/svg/renderer/tests:resvg_test_suite_geode_max_text",
-                     " -//donner/svg/renderer/geode/..."
-                     " //donner/svg/renderer/tests:resvg_test_suite_geode"
-                     " //donner/svg/renderer/tests:resvg_test_suite_geode_max_text\n"
+            "asan": ("\n            excluded_tests: //tools/ci:asan_renderer_part_exclusions",
+                     " -//donner/svg/renderer/geode/... //tools/ci:asan_geode_resvg_tests\n"
+                     "            excluded_tests: //tools/ci:asan_exclusions\n"
                      "            no_leak_targets: //donner/svg/renderer/geode/..."
                      " //tools/ci:asan_no_leak_tests"),
             "ubsan": ("", ""),
@@ -4678,12 +4676,13 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
             self.assertEqual(jobs[job].count("matrix:"), 1, job)
         asan = _step_body(self.sanitizers, "Test //donner/... with ASan")
         for variable in ("TARGETS: ${{ matrix.targets }}",
+                         "EXCLUDED_TESTS: ${{ matrix.excluded_tests }}",
                          "NO_LEAK_TARGETS: ${{ matrix.no_leak_targets }}"):
             self.assertIn("          %s\n" % variable, asan)
         self.assertIn('          read -ra targets <<< "${TARGETS}"\n'
                       '          read -ra no_leak_targets <<< "${NO_LEAK_TARGETS}"\n', asan)
         self.assertIn(
-            "--exclude-suite //tools/ci:asan_exclusions -- \\\n"
+            '--exclude-suite "${EXCLUDED_TESTS}" -- \\\n'
             "            bazelisk test --config=asan-lane \\\n"
             "            --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \\\n"
             '            --build_event_json_file="${diag_root}/asan-main/bep.json" \\\n'
