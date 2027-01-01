@@ -1923,6 +1923,20 @@ TEST(TextEngineTest, IncompatibleAdjacentTspansDoNotLigateAcrossBoundary) {
     ASSERT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(IsEmpty())));
   }
 
+  {
+    SCOPED_TRACE("paint-order with the same order");
+    PropertyRegistry fillFirst;
+    fillFirst.parseStyle("paint-order: fill");
+    components::ComputedTextComponent compatible;
+    compatible.spans.push_back(MakeSpan("f"));
+    auto second = MakeSpan("i");
+    second.startsNewChunk = false;
+    second.paintOrder = fillFirst.paintOrder.get().value();
+    compatible.spans.push_back(std::move(second));
+    EXPECT_THAT(engine.layout(compatible, params),
+                ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(IsEmpty())));
+  }
+
   const auto makePair = []() {
     components::ComputedTextComponent text;
     text.spans.push_back(MakeSpan("f"));

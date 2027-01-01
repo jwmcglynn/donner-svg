@@ -942,6 +942,22 @@ TEST(PropertyRegistry, PaintUrlsSupportFallbacks) {
   }
 }
 
+/// The fallback `none` paints like a missing fallback, but it is a part of the computed value.
+TEST(PropertyRegistry, PaintKeepsTheFallbackNone) {
+  for (const std::string_view value : {"url(#a) none", "url(#a) NONE", "url('#a') none"}) {
+    for (const bool attribute : {false, true}) {
+      SCOPED_TRACE(testing::Message() << value << (attribute ? " as attribute" : " in style"));
+      PropertyRegistry registry;
+      if (attribute) {
+        EXPECT_THAT(registry.parsePresentationAttribute("fill", value), ParseResultIs(true));
+      } else {
+        registry.parseStyle("fill: " + std::string(value));
+      }
+      EXPECT_THAT(registry.fill.get(), Optional(ToStringIs("PaintServer(url(#a) none)")));
+    }
+  }
+}
+
 TEST(PropertyRegistry, PaintUrlsRejectMalformedArgumentsAndTrailingTokens) {
   for (std::string_view value :
        {R"(url("#paint" extra))", R"(url("#paint" "#other"))", R"(url("#paint",))",
@@ -3310,6 +3326,22 @@ TEST(PropertyRegistry, PaintOrderGrammar) {
                   ParseErrorIs("Invalid paint-order value"))
           << property;
     }
+  }
+}
+
+/// SVG 2 gives `paint-order` the computed value "as specified", so a list is not `normal`, also if
+/// it paints in the same order.
+TEST(PropertyRegistry, PaintOrderKeepsNormalApartFromAList) {
+  const auto parsed = [](std::string_view value) {
+    PropertyRegistry registry;
+    registry.parseStyle("paint-order: " + std::string(value));
+    return registry.paintOrder.get();
+  };
+  EXPECT_THAT(parsed("normal"), Eq(PropertyRegistry().paintOrder.get()));
+  for (const std::string_view value : {"fill", "fill stroke", "fill stroke markers"}) {
+    SCOPED_TRACE(value);
+    EXPECT_THAT(parsed(value), Ne(parsed("normal")));
+    EXPECT_THAT(parsed(value), Eq(parsed("fill")));
   }
 }
 
@@ -6554,6 +6586,31 @@ TEST(PropertyRegistry, ClipPathAcceptsGeometryBoxAloneAndRejectsDuplicateBoxes) 
                 Optional(testing::Field(&ClipPath::value,
                                         testing::VariantWith<GeometryBoxClipPath>(
                                             GeometryBoxClipPath{RadialClipPath::Box::Fill}))));
+  }
+}
+
+TEST(PropertyRegistry, TextDecorationLineOfErrors) {
+  for (const std::string_view line : {"spelling-error", "grammar-error"}) {
+    for (const std::string_view property : {"text-decoration-line", "text-decoration"}) {
+      const std::string name(property);
+      SCOPED_TRACE(name + ": " + std::string(line));
+      PropertyRegistry registry;
+      registry.parseStyle(name + ": " + std::string(line));
+      EXPECT_THAT(registry.textDecoration.get(), Optional(ToStringIs(line)));
+
+      // It cannot be combined with another line.
+      for (const std::string_view other :
+           {"none", "underline", "blink", "spelling-error", "grammar-error"}) {
+        for (const std::string& value : {std::string(line) + " " + std::string(other),
+                                         std::string(other) + " " + std::string(line)}) {
+          const css::Declaration declaration =
+              css::CSS::ParseStyleAttribute(name + ": " + value).at(0);
+          EXPECT_THAT(PropertyRegistry().parseProperty(declaration, Specificity()),
+                      ParseErrorIs("Invalid text-decoration value"))
+              << value;
+        }
+      }
+    }
   }
 }
 
