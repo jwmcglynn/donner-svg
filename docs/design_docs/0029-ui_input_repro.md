@@ -173,10 +173,12 @@ state from GLFW and before any widget has consumed it. It reads:
 - `io.MouseWheel / MouseWheelH` → wheel deltas (emitted as discrete
   `wheel` event when non-zero)
 - `ImGui::IsKeyPressed/Released` for a curated watchlist of keys →
-  `kdown`/`kup` events
+  `kdown`/`kup` events. A key that is held when the window loses the focus
+  gets its `kup` in that frame, because ImGui never reports its release.
 - `io.InputQueueCharacters` → `chr` events
 - `io.DisplaySize` vs previous-frame size → `resize` event
-- `io.AppFocusLost` vs previous-frame focus state → `focus` event
+- The focus of the GLFW window vs previous-frame focus state → `focus` event.
+  `io.AppFocusLost` does not work here: ImGui sets it for one frame only.
 
 All bookkeeping lives in the recorder's own private prev-frame state;
 no side effects on ImGui. The recorder is small, pure, and fast: a

@@ -6,10 +6,12 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <ostream>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "donner/base/tests/ScopedCommaDecimalGlobalLocale.h"
 #include "donner/base/tests/ScopedCommaDecimalNumericLocale.h"
@@ -134,6 +136,24 @@ void BeginImGuiFrame(ImVec2 displaySize, float deltaSeconds = 1.0f / 60.0f) {
   io.DisplaySize = displaySize;
   io.DeltaTime = deltaSeconds;
   ImGui::NewFrame();
+}
+
+/// Describes the recorded key and focus events in order, as `<frame>: <event>`.
+std::vector<std::string> KeyAndFocusEvents(const ReproFile& file) {
+  std::vector<std::string> result;
+  for (const ReproFrame& frame : file.frames) {
+    const std::string prefix = std::to_string(frame.index) + ": ";
+    for (const ReproEvent& event : frame.events) {
+      if (event.kind == ReproEvent::Kind::KeyDown) {
+        result.push_back(prefix + ImGui::GetKeyName(static_cast<ImGuiKey>(event.key)) + " down");
+      } else if (event.kind == ReproEvent::Kind::KeyUp) {
+        result.push_back(prefix + ImGui::GetKeyName(static_cast<ImGuiKey>(event.key)) + " up");
+      } else if (event.kind == ReproEvent::Kind::Focus) {
+        result.push_back(prefix + (event.focusOn ? "focus on" : "focus off"));
+      }
+    }
+  }
+  return result;
 }
 
 void WriteTextFile(const std::filesystem::path& path, std::string_view text) {
@@ -509,6 +529,148 @@ TEST(ReproFileTest, ReproRecorderSnapshotsInputEdgesAndFrameContext) {
 
   std::error_code ec;
   std::filesystem::remove(path, ec);
+}
+
+TEST(ReproFileTest, ReproRecorderRecordsKeypadKeysThatTheEditorUses) {
+  ImGuiContextGuard imgui;
+  const auto path = TempFile("recorder_keypad");
+  ReproRecorder recorder({.outputPath = path, .windowWidth = 640, .windowHeight = 480});
+
+  ImGuiIO& io = ImGui::GetIO();
+  const auto recordFrame = [&] {
+    BeginImGuiFrame(ImVec2(640.0f, 480.0f));
+    recorder.snapshotFrame();
+    ImGui::Render();
+  };
+
+  recordFrame();
+  for (const ImGuiKey key : {ImGuiKey_KeypadEnter, ImGuiKey_KeypadAdd, ImGuiKey_KeypadSubtract}) {
+    io.AddKeyEvent(key, true);
+    recordFrame();
+    io.AddKeyEvent(key, false);
+    recordFrame();
+  }
+
+  ASSERT_TRUE(recorder.flush());
+  const std::optional<ReproFile> loaded = ReadReproFile(path);
+  std::error_code ec;
+  std::filesystem::remove(path, ec);
+
+  ASSERT_TRUE(loaded.has_value());
+  EXPECT_THAT(KeyAndFocusEvents(*loaded),
+              ElementsAre("1: KeypadEnter down", "2: KeypadEnter up", "3: KeypadAdd down",
+                          "4: KeypadAdd up", "5: KeypadSubtract down", "6: KeypadSubtract up"));
+}
+
+TEST(ReproFileTest, ReproRecorderRecordsFocusUntilItReallyReturns) {
+  ImGuiContextGuard imgui;
+  const auto path = TempFile("recorder_focus");
+  ReproRecorder recorder({.outputPath = path, .windowWidth = 640, .windowHeight = 480});
+
+  ImGuiIO& io = ImGui::GetIO();
+  bool previous = true;
+  for (const bool focused : {true, true, false, false, false, true, true, false}) {
+    // The window tells ImGui about each change, but not about each frame.
+    if (focused != previous) {
+      io.AddFocusEvent(focused);
+      previous = focused;
+    }
+    BeginImGuiFrame(ImVec2(640.0f, 480.0f));
+    recorder.snapshotFrame({.windowFocused = focused});
+    ImGui::Render();
+  }
+
+  ASSERT_TRUE(recorder.flush());
+  const std::optional<ReproFile> loaded = ReadReproFile(path);
+  std::error_code ec;
+  std::filesystem::remove(path, ec);
+
+  ASSERT_TRUE(loaded.has_value());
+  EXPECT_THAT(KeyAndFocusEvents(*loaded),
+              ElementsAre("2: focus off", "5: focus on", "7: focus off"));
+}
+
+/// Records a key that is held while the window loses the focus, and pressed again when the focus is
+/// back. If \p releaseComesWithFocusLoss is true, the key is reported as released right after the
+/// focus is lost, as GLFW does. Otherwise nothing reports its release.
+std::optional<ReproFile> RecordKeyHeldDuringFocusLoss(ImGuiKey key,
+                                                      bool releaseComesWithFocusLoss) {
+  ImGuiContextGuard imgui;
+  const auto path = TempFile("recorder_held_key");
+  ReproRecorder recorder({.outputPath = path, .windowWidth = 640, .windowHeight = 480});
+
+  ImGuiIO& io = ImGui::GetIO();
+  bool focused = true;
+  const auto recordFrame = [&] {
+    BeginImGuiFrame(ImVec2(640.0f, 480.0f));
+    recorder.snapshotFrame({.windowFocused = focused});
+    ImGui::Render();
+  };
+  const auto setFocus = [&](bool value) {
+    focused = value;
+    io.AddFocusEvent(value);
+  };
+
+  recordFrame();
+  io.AddKeyEvent(key, true);
+  recordFrame();
+  recordFrame();
+  setFocus(false);
+  if (releaseComesWithFocusLoss) {
+    io.AddKeyEvent(key, false);
+  }
+  recordFrame();
+  recordFrame();
+  setFocus(true);
+  recordFrame();
+  io.AddKeyEvent(key, true);
+  recordFrame();
+  io.AddKeyEvent(key, false);
+  recordFrame();
+
+  EXPECT_TRUE(recorder.flush());
+  std::optional<ReproFile> loaded = ReadReproFile(path);
+  std::error_code ec;
+  std::filesystem::remove(path, ec);
+  return loaded;
+}
+
+/// The frames in which a replay of \p file presses \p key. Each frame gives ImGui the key-down
+/// events first and then the key-up events, like the input of `EditorWindow`.
+std::vector<std::uint64_t> FramesThatPressKeyInReplay(const ReproFile& file, ImGuiKey key) {
+  ImGuiContextGuard imgui;
+  ImGuiIO& io = ImGui::GetIO();
+  std::vector<std::uint64_t> result;
+  for (const ReproFrame& frame : file.frames) {
+    for (const ReproEvent::Kind kind : {ReproEvent::Kind::KeyDown, ReproEvent::Kind::KeyUp}) {
+      for (const ReproEvent& event : frame.events) {
+        if (event.kind == kind) {
+          io.AddKeyEvent(static_cast<ImGuiKey>(event.key), kind == ReproEvent::Kind::KeyDown);
+        }
+      }
+    }
+    BeginImGuiFrame(ImVec2(640.0f, 480.0f));
+    if (ImGui::IsKeyPressed(key, /*repeat=*/false)) {
+      result.push_back(frame.index);
+    }
+    ImGui::Render();
+  }
+  return result;
+}
+
+TEST(ReproFileTest, ReproRecorderReleasesHeldKeysWhenTheFocusIsLost) {
+  for (const bool releaseComesWithFocusLoss : {true, false}) {
+    SCOPED_TRACE(releaseComesWithFocusLoss ? "release reported with the focus loss"
+                                           : "release not reported");
+    const std::optional<ReproFile> file =
+        RecordKeyHeldDuringFocusLoss(ImGuiKey_LeftArrow, releaseComesWithFocusLoss);
+    ASSERT_TRUE(file.has_value());
+    EXPECT_THAT(KeyAndFocusEvents(*file),
+                ElementsAre("1: LeftArrow down", "3: LeftArrow up", "3: focus off", "5: focus on",
+                            "6: LeftArrow down", "7: LeftArrow up"));
+    EXPECT_THAT(FramesThatPressKeyInReplay(*file, ImGuiKey_LeftArrow), ElementsAre(1u, 6u))
+        << "a replay must do both presses";
+  }
 }
 
 TEST(ReproFileTest, RoundTripAndRecorderPreserveWallClockAndRepeatDeltas) {
