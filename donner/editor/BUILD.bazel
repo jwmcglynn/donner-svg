@@ -2223,6 +2223,7 @@ filegroup(
 exports_files(
     [
         "art/Info.plist",
+        "editor_product_config.bzl",
         "write_build_info.sh",
     ],
     visibility = [

@@ -2,6 +2,11 @@ load("//build_defs:rules.bzl", "donner_cc_library", "donner_cc_test", "donner_mu
 load("//build_defs:visibility.bzl", "donner_internal_visibility")
 load(":vulkan_driver_test.bzl", "vulkan_driver_test")
 
+exports_files(
+    ["vulkan_driver_test.bzl"],
+    visibility = ["//build_defs:__pkg__"],
+)
+
 donner_cc_library(
     name = "vulkan_wait_test_utils",
     testonly = 1,
