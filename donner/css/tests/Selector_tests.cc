@@ -7,6 +7,8 @@
 #include <limits>
 #include <map>
 #include <span>
+#include <sstream>
+#include <string>
 #include <string_view>
 #include <tuple>
 #include <type_traits>
@@ -22,13 +24,57 @@
 #include "donner/css/parser/SelectorParser.h"
 #include "donner/css/tests/SelectorTestUtils.h"
 
+using testing::AllOf;
 using testing::ElementsAre;
 using testing::ElementsAreArray;
+using testing::HasSubstr;
 
 namespace donner::css::parser {
 
 using xml::XMLQualifiedName;
 using xml::XMLQualifiedNameRef;
+
+namespace {
+
+class SelectorElementMatcher {
+public:
+  using is_gtest_matcher = void;
+
+  SelectorElementMatcher(std::string_view selector, bool expectMatch)
+      : selector_(selector), expectMatch_(expectMatch) {}
+
+  bool MatchAndExplain(const FakeElement& element,
+                       testing::MatchResultListener* /*listener*/) const {
+    const auto maybeSelector = SelectorParser::Parse(selector_);
+    const bool matched =
+        !maybeSelector.hasError() && maybeSelector.result().matches(element).matched;
+    return matched == expectMatch_;
+  }
+
+  void DescribeTo(std::ostream* os) const {
+    *os << (expectMatch_ ? "is matched by selector \"" : "is not matched by selector \"")
+        << selector_ << "\"";
+  }
+
+  void DescribeNegationTo(std::ostream* os) const {
+    *os << (expectMatch_ ? "is not matched by selector \"" : "is matched by selector \"")
+        << selector_ << "\"";
+  }
+
+private:
+  std::string selector_;
+  bool expectMatch_;
+};
+
+testing::Matcher<const FakeElement&> MatchedBy(std::string_view selector) {
+  return SelectorElementMatcher(selector, /*expectMatch=*/true);
+}
+
+testing::Matcher<const FakeElement&> NotMatchedBy(std::string_view selector) {
+  return SelectorElementMatcher(selector, /*expectMatch=*/false);
+}
+
+}  // namespace
 
 class SelectorTests : public testing::Test {
 protected:
@@ -1629,6 +1675,97 @@ TEST_F(SelectorTests, OfTypePseudoClassesRespectPrefixWithoutNamespaceUri) {
     EXPECT_TRUE(matches(":last-of-type", element));
     EXPECT_TRUE(matches(":only-of-type", element));
   }
+}
+
+TEST_F(SelectorTests, MatchedByFailureExplainsElementAncestorsAndSiblingPosition) {
+  FakeElement root("svg");
+  FakeElement group("g");
+  FakeElement first("circle");
+  FakeElement target("rect");
+  FakeElement last("path");
+  target.setId("hero");
+  target.setClassName("card active");
+  target.setAttribute("data-role", "item");
+  target.setAttribute(XMLQualifiedNameRef("xlink", "href"), "#a");
+  root.appendChild(group);
+  group.appendChild(first);
+  group.appendChild(target);
+  group.appendChild(last);
+
+  testing::StringMatchResultListener listener;
+  const bool matched = testing::ExplainMatchResult(MatchedBy("g > span"), target, &listener);
+  EXPECT_THAT(matched, testing::IsFalse()) << "selector: \"g > span\"";
+  EXPECT_THAT(listener.str(),
+              AllOf(HasSubstr("g > span"), HasSubstr("rect"), HasSubstr("#hero"),
+                    HasSubstr(".card active"), HasSubstr("[data-role=item]"),
+                    HasSubstr("[xlink:href=#a]"), HasSubstr("svg > g"), HasSubstr("2 of 3")))
+      << "selector: \"g > span\"";
+
+  testing::StringMatchResultListener rootListener;
+  const bool rootMatched = testing::ExplainMatchResult(MatchedBy("g"), root, &rootListener);
+  EXPECT_THAT(rootMatched, testing::IsFalse()) << "selector: \"g\"";
+  EXPECT_THAT(rootListener.str(),
+              AllOf(HasSubstr("g"), HasSubstr("svg"), HasSubstr("(root)"), HasSubstr("1 of 1")))
+      << "selector: \"g\"";
+}
+
+TEST_F(SelectorTests, NotMatchedByFailureExplainsElementAncestorsAndSiblingPosition) {
+  FakeElement root("svg");
+  FakeElement group("g");
+  FakeElement first("circle");
+  FakeElement target("rect");
+  FakeElement last("path");
+  target.setId("hero");
+  target.setClassName("card active");
+  target.setAttribute("data-role", "item");
+  target.setAttribute(XMLQualifiedNameRef("xlink", "href"), "#a");
+  root.appendChild(group);
+  group.appendChild(first);
+  group.appendChild(target);
+  group.appendChild(last);
+
+  const std::string selector = "svg > g > rect.active[data-role=item]";
+  testing::StringMatchResultListener listener;
+  const bool matched = testing::ExplainMatchResult(NotMatchedBy(selector), target, &listener);
+  EXPECT_THAT(matched, testing::IsFalse()) << "selector: \"" << selector << "\"";
+  EXPECT_THAT(listener.str(),
+              AllOf(HasSubstr(selector), HasSubstr("rect"), HasSubstr("#hero"),
+                    HasSubstr(".card active"), HasSubstr("[data-role=item]"),
+                    HasSubstr("[xlink:href=#a]"), HasSubstr("svg > g"), HasSubstr("2 of 3")))
+      << "selector: \"" << selector << "\"";
+}
+
+TEST_F(SelectorTests, MatchedByFailsWithParseErrorForInvalidSelector) {
+  FakeElement element("rect");
+  const std::string invalidSelector = "a >";
+  const auto parsed = SelectorParser::Parse(invalidSelector);
+  ASSERT_THAT(parsed.hasError(), testing::IsTrue()) << "selector: \"" << invalidSelector << "\"";
+  std::ostringstream expectedError;
+  expectedError << parsed.error();
+
+  testing::StringMatchResultListener listener;
+  const bool matched = testing::ExplainMatchResult(MatchedBy(invalidSelector), element, &listener);
+  EXPECT_THAT(matched, testing::IsFalse()) << "selector: \"" << invalidSelector << "\"";
+  EXPECT_THAT(listener.str(), AllOf(HasSubstr(invalidSelector), HasSubstr("failed to parse"),
+                                    HasSubstr(expectedError.str())))
+      << "selector: \"" << invalidSelector << "\"";
+}
+
+TEST_F(SelectorTests, NotMatchedByFailsWithParseErrorForInvalidSelector) {
+  FakeElement element("rect");
+  const std::string invalidSelector = "a >";
+  const auto parsed = SelectorParser::Parse(invalidSelector);
+  ASSERT_THAT(parsed.hasError(), testing::IsTrue()) << "selector: \"" << invalidSelector << "\"";
+  std::ostringstream expectedError;
+  expectedError << parsed.error();
+
+  testing::StringMatchResultListener listener;
+  const bool matched =
+      testing::ExplainMatchResult(NotMatchedBy(invalidSelector), element, &listener);
+  EXPECT_THAT(matched, testing::IsFalse()) << "selector: \"" << invalidSelector << "\"";
+  EXPECT_THAT(listener.str(), AllOf(HasSubstr(invalidSelector), HasSubstr("failed to parse"),
+                                    HasSubstr(expectedError.str())))
+      << "selector: \"" << invalidSelector << "\"";
 }
 
 }  // namespace donner::css::parser
