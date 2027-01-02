@@ -2916,6 +2916,17 @@ TEST(Path, WithoutSubpathsUpToMeasuresSmallCurvesRelativeToTheLength) {
   EXPECT_THAT(curve.withoutSubpathsUpTo(0.00061).empty(), testing::IsTrue());
 }
 
+// Loops that go back to their start and are very large against the length. To measure one of them
+// relative to this length would take a million steps.
+TEST(Path, WithoutSubpathsUpToKeepsLargeLoopsWithoutMeasuringThem) {
+  PathBuilder builder;
+  for (int i = 0; i < 100; ++i) {
+    builder.moveTo({32, 32}).curveTo({131, 32}, {32, 131}, {32, 32});
+  }
+  const Path loops = builder.build();
+  EXPECT_THAT(loops.withoutSubpathsUpTo(0.001), testing::Eq(loops));
+}
+
 TEST(Path, StrokeToFillLeavesOutSubpathsInTheGapAtTheStart) {
   const Path line = PathBuilder().moveTo({0, 0}).lineTo({7, 0}).build();
   const Path both = PathBuilder()

@@ -3908,19 +3908,42 @@ bool Path::isSubpathLongerThan(size_t begin, size_t end, double length) const {
       return true;
     }
   }
+  double polygonLength = 0.0;
+  bool hasCurve = false;
+  for (size_t i = begin + 1; i < end; ++i) {
+    const Vector2d from = startPointOfCommand(commands_, points_, i);
+    const Vector2d* const point = points_.data() + commands_[i].pointIndex;
+    if (commands_[i].verb == Verb::QuadTo) {
+      polygonLength += controlPolygonLength({from, point[0], point[1]});
+      hasCurve = true;
+    } else if (commands_[i].verb == Verb::CurveTo) {
+      polygonLength += controlPolygonLength({from, point[0], point[1], point[2]});
+      hasCurve = true;
+    } else {
+      polygonLength += from.distance(endPointOfCommand(commands_, points_, i));
+    }
+  }
+  if (!hasCurve) {
+    return !(polygonLength <= length);
+  }
+
+  // INVARIANT: A curve is at most as long as its control polygon, and a cubic has at least 0.27
+  // times that length. Only a subpath between these bounds is measured. Without the upper bound, a
+  // large loop beside a very small gap would take a million steps.
+  constexpr double kMaximumMeasuredRatio = 8.0;
+  if (polygonLength <= length) {
+    return false;
+  }
+  if (!(polygonLength <= kMaximumMeasuredRatio * length)) {
+    return true;
+  }
+  // INVARIANT: pathLength() has an absolute tolerance of 0.001. The subpath is scaled with `length`
+  // first, or a small curve can measure shorter than `length` although it is a little longer.
+  constexpr double kMeasuredLength = 10.0;
   Path subpath;
   appendSubpathTo(subpath, begin, end);
-  const bool hasCurve = std::ranges::any_of(subpath.commands_, [](const Command& command) {
-    return command.verb == Verb::QuadTo || command.verb == Verb::CurveTo;
-  });
-  // INVARIANT: pathLength() measures curves with an absolute tolerance. A small curve is scaled up
-  // with `length` first, or it can measure shorter than `length` although it is a little longer.
-  constexpr double kMeasuredLength = 1000.0;
-  if (hasCurve && length > 0.0 && length < kMeasuredLength) {
-    return !(subpath.transformed(Transform2d::Scale(kMeasuredLength / length)).pathLength() <=
-             kMeasuredLength);
-  }
-  return !(subpath.pathLength() <= length);
+  return !(subpath.transformed(Transform2d::Scale(kMeasuredLength / length)).pathLength() <=
+           kMeasuredLength);
 }
 
 void Path::appendSubpathTo(Path& target, size_t begin, size_t end) const {
