@@ -56,6 +56,10 @@ struct TransformReferenceBoxes {
   std::array<std::unordered_map<Entity, TransformReferenceBox>, 2> byElement;
   int openPasses = 0;          ///< Passes that are open, one inside the other.
   std::size_t passVisits = 0;  ///< Element visits performed during the open pass.
+  /// Per-box visit limit used for this document; tests may lower it.
+  std::size_t maximumVisits = kMaximumVisits;
+  /// Per-pass visit limit used for this document; tests may lower it.
+  std::size_t maximumPassVisits = kMaximumPassVisits;
   /// Times a box was not available because it was just being measured.
   std::uint64_t refusals = 0;
   /// Whether a box was omitted because of the visit limit since the last full layout.

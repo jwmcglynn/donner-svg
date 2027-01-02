@@ -5232,10 +5232,23 @@ namespace {
 
 /// Nesting depth used in visit-limit tests (never more than 16 levels).
 constexpr int kTransformBoxVisitTestLevels = 16;
-/// Empty group siblings inside the innermost group: 14 levels need 63,119 visits (below the
-/// 65,536 visit limit), 15 levels need 67,635 (above), and 16 levels need 72,152 (above).
-constexpr int kTransformBoxVisitTestFillers = 4500;
+/// Empty group siblings inside the innermost group: 14 levels need 88,504 descendant box visits
+/// (at or below 65,536 + 4 * 6,815 = 92,796), 15 levels need 95,319 (above 92,800), and 16 levels
+/// stop after level 15.
+constexpr int kTransformBoxVisitTestFillers = 6800;
 constexpr std::uint64_t kTransformBoxVisitLimit = 65536;
+constexpr std::uint64_t kTransformBoxRepeatedVisitMultiplier = 4;
+
+/// Lower the transform reference box visit limits on \p registry for small-fixture tests.
+void SetTransformBoxVisitLimits(Registry& registry, std::size_t maximumVisits,
+                                std::size_t maximumPassVisits) {
+  if (!registry.ctx().contains<TransformReferenceBoxes>()) {
+    registry.ctx().emplace<TransformReferenceBoxes>();
+  }
+  auto& boxes = registry.ctx().get<TransformReferenceBoxes>();
+  boxes.maximumVisits = maximumVisits;
+  boxes.maximumPassVisits = maximumPassVisits;
+}
 
 /// \p levels nested groups around \p content, each translating by 100% of its own fill-box width.
 std::string NestedMovingGroups(int levels, std::string_view content) {
@@ -5286,8 +5299,11 @@ double DrawnTransformBoxX(SVGDocument& document, const std::string& selector) {
 }  // namespace
 
 TEST_F(RenderingContextTest, TransformReferenceBoxVisitsAreLimitedInFrameAndQuery) {
+  constexpr std::uint64_t kTestElementCount =
+      1 + kTransformBoxVisitTestLevels + 1 + kTransformBoxVisitTestFillers;
   constexpr std::uint64_t kMaxVisitsPerPass =
-      kTransformBoxVisitLimit + static_cast<std::uint64_t>(kTransformBoxVisitTestLevels);
+      kTransformBoxVisitLimit + (kTransformBoxRepeatedVisitMultiplier + 1) * kTestElementCount +
+      static_cast<std::uint64_t>(kTransformBoxVisitTestLevels);
   SVGDocument document = ParseSVG(NestedMovingGroups(
       kTransformBoxVisitTestLevels, FillerGroupsWithRect(kTransformBoxVisitTestFillers)));
   RenderingContext context(document.registry());
@@ -5440,10 +5456,10 @@ TEST_F(RenderingContextTest, ExternalUsePatternAndMaskMeasureEachTransformRefere
             ? "<mask id=\"res\">" + nested + "</mask>"
             : "<pattern id=\"res\" width=\"20\" height=\"20\" patternUnits=\"userSpaceOnUse\">" +
                   nested + "</pattern>";
-    const std::string attr = useMask ? R"(mask="url(#res)") " : R"(fill = "url(#res)") ";
-        SVGDocument document =
-            ParseSVG(std::string(kSvgPrefix) + "<defs>" + resource +
-                     R"(</defs><rect id="target" width="20" height="20" )" + attr + "/></svg>");
+    const std::string attr = useMask ? R"svg(mask="url(#res)" )svg" : R"svg(fill="url(#res)" )svg";
+    SVGDocument document =
+        ParseSVG(std::string(kSvgPrefix) + "<defs>" + resource +
+                 R"(</defs><rect id="target" width="20" height="20" )" + attr + "/></svg>");
     Registry& registry = document.registry();
     const Entity target = GraphicsElement(document, "#target").unsafeEntityHandle().entity();
     const auto inherited = std::make_shared<const ComputedStyle>();
@@ -5460,6 +5476,76 @@ TEST_F(RenderingContextTest, ExternalUsePatternAndMaskMeasureEachTransformRefere
         << "external use pattern/mask should measure each nested transform reference box once per "
            "pass";
   }
+}
+
+TEST_F(RenderingContextTest, FlatGroupPastTransformReferenceBoxLimitKeepsItsBox) {
+  constexpr int kFillers = 150;
+  SVGDocument document = ParseSVG(NestedMovingGroups(1, FillerGroupsWithRect(kFillers)));
+  SetTransformBoxVisitLimits(document.registry(), /*maximumVisits=*/32, /*maximumPassVisits=*/128);
+  ParseWarningSink warnings;
+  RenderingContext(document.registry()).instantiateRenderTree(false, warnings);
+
+  EXPECT_THAT(warnings.warnings(), testing::IsEmpty());
+  EXPECT_THAT(DrawnTransformBoxX(document, "#g1"), testing::DoubleEq(10.0));
+  EXPECT_THAT(GraphicsElement(document, "#g1").getCTM(), Optional(TransformIs(1, 0, 0, 1, 10, 0)));
+}
+
+TEST_F(RenderingContextTest, ManySeparateShapesPastTransformReferenceBoxPassLimitKeepTheirBoxes) {
+  constexpr int kShapes = 100;
+  std::string source =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="100">)svg";
+  for (int i = 0; i < kShapes; ++i) {
+    source += R"svg(<rect id="r)svg" + std::to_string(i) +
+              R"svg(" width="10" height="10" style="transform-box: fill-box; )svg" +
+              R"svg(transform: translate(100%, 0)"/>)svg";
+  }
+  source += "</svg>";
+
+  SVGDocument document = ParseSVG(source);
+  SetTransformBoxVisitLimits(document.registry(), /*maximumVisits=*/32, /*maximumPassVisits=*/64);
+  ParseWarningSink warnings;
+  RenderingContext(document.registry()).instantiateRenderTree(false, warnings);
+
+  EXPECT_THAT(warnings.warnings(), testing::IsEmpty());
+  for (int i = 0; i < kShapes; ++i) {
+    const std::string selector = "#r" + std::to_string(i);
+    EXPECT_THAT(DrawnTransformBoxX(document, selector), testing::DoubleEq(10.0)) << selector;
+  }
+
+  const ScopedTransformReferenceBoxPass pass(document.registry());
+  for (int i = 0; i < kShapes; ++i) {
+    const std::string selector = "#r" + std::to_string(i);
+    EXPECT_THAT(GraphicsElement(document, selector).getCTM(),
+                Optional(TransformIs(1, 0, 0, 1, 10, 0)))
+        << selector;
+  }
+}
+
+TEST_F(RenderingContextTest, NestedGroupsStillStopAtLoweredTransformReferenceBoxLimit) {
+  constexpr int kLevels = 10;
+  constexpr int kFillers = 19;
+  constexpr std::size_t kBoxLimit = 32;
+  constexpr std::size_t kPassLimit = 128;
+  constexpr std::uint64_t kElements = 1 + kLevels + 1 + kFillers;
+  constexpr std::uint64_t kMaxVisitsPerPass =
+      kBoxLimit + (kTransformBoxRepeatedVisitMultiplier + 1) * kElements + kLevels;
+
+  SVGDocument document = ParseSVG(NestedMovingGroups(kLevels, FillerGroupsWithRect(kFillers)));
+  SetTransformBoxVisitLimits(document.registry(), kBoxLimit, kPassLimit);
+  RenderingContext context(document.registry());
+  ParseWarningSink warnings;
+
+  EXPECT_THAT(CountBoundsVisits(document, [&] { context.instantiateRenderTree(false, warnings); }),
+              testing::AllOf(Gt(0u), testing::Le(kPassesPerFrame * kMaxVisitsPerPass)));
+  EXPECT_THAT(warnings.warnings(),
+              ElementsAre(ParseErrorIs("Transform reference box visit limit exceeded")));
+  EXPECT_THAT(DrawnTransformBoxX(document, "#g1"), testing::DoubleEq(0.0));
+  EXPECT_THAT(DrawnTransformBoxX(document, "#g4"), testing::DoubleEq(0.0));
+  EXPECT_THAT(DrawnTransformBoxX(document, "#g10"), testing::Ge(10.0));
+  EXPECT_THAT(
+      CountBoundsVisits(document, [&] { (void)GraphicsElement(document, "#g1").getCTM(); }),
+      testing::AllOf(Gt(0u), testing::Le(kMaxVisitsPerPass)));
+  EXPECT_THAT(GraphicsElement(document, "#g1").getCTM(), Optional(TransformIs(1, 0, 0, 1, 0, 0)));
 }
 
 }  // namespace donner::svg::components

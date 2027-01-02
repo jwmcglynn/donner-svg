@@ -1093,8 +1093,8 @@ private:
   /// @return False if nothing more may be measured.
   bool admitRelativeVisit() {
     auto& boxes = referenceBoxPass_.boxes();
-    if (ownVisits_ + descendantBoxVisits_ >= TransformReferenceBoxes::kMaximumVisits ||
-        boxes.passVisits >= TransformReferenceBoxes::kMaximumPassVisits) {
+    if (ownVisits_ + descendantBoxVisits_ >= boxes.maximumVisits ||
+        boxes.passVisits >= boxes.maximumPassVisits) {
       limitExceeded_ = true;
       failed_ = true;
       return false;
@@ -1106,16 +1106,17 @@ private:
 
   /// Charge the visits already recorded for \p childEntity's transform reference box, if any,
   /// setting \p childUnderMeasuredBox so its descendants are not double-counted.
-  /// @return False if adding that box exceeds \ref TransformReferenceBoxes::kMaximumVisits.
+  /// @return False if adding that box exceeds \ref TransformReferenceBoxes::maximumVisits.
   bool admitChildBox(Entity childEntity, bool& childUnderMeasuredBox) {
     const std::optional<TransformReferenceBox> measured = referenceBoxPass_.boxOf(childEntity);
     if (!measured) {
       return true;
     }
     childUnderMeasuredBox = true;
+    const std::size_t maximumVisits = referenceBoxPass_.boxes().maximumVisits;
     const std::size_t used = ownVisits_ + descendantBoxVisits_;
-    if (measured->limitExceeded ||
-        measured->visits > TransformReferenceBoxes::kMaximumVisits - used) {
+    if (measured->limitExceeded || used > maximumVisits ||
+        measured->visits > maximumVisits - used) {
       limitExceeded_ = true;
       failed_ = true;
       return false;
@@ -1706,7 +1707,7 @@ TransformReferenceBox ShapeSystem::measureTransformReferenceBox(EntityHandle han
   if (accumulator.limitExceeded()) {
     return TransformReferenceBox{
         .box = std::nullopt,
-        .visits = TransformReferenceBoxes::kMaximumVisits + 1,
+        .visits = 0,
         .limitExceeded = true,
     };
   }
