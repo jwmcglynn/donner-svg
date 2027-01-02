@@ -9,9 +9,11 @@
 #include "donner/script/DomAnimatedValues.h"
 #include "donner/script/DomGeometry.h"
 #include "donner/script/DomLengths.h"
+#include "donner/script/DomLists.h"
 #include "donner/script/DomObjects.h"
 #include "donner/script/DomPathData.h"
 #include "donner/script/DomStyleSheets.h"
+#include "donner/script/DomText.h"
 #include "donner/svg/ElementType.h"
 
 namespace donner::script {
@@ -155,6 +157,22 @@ constexpr std::array kMarkerMembers = {
 
 constexpr std::array kTextMembers = {
     Property<&GetAnimatedLength<Attribute::TextLength>>("textLength"),
+    Method<&GetCharNumAtPosition, 0>("getCharNumAtPosition"),
+    Method<&GetComputedTextLength, 0>("getComputedTextLength"),
+    Method<&GetEndPositionOfChar, 1>("getEndPositionOfChar"),
+    Method<&GetExtentOfChar, 1>("getExtentOfChar"),
+    Method<&GetNumberOfChars, 0>("getNumberOfChars"),
+    Method<&GetRotationOfChar, 1>("getRotationOfChar"),
+    Method<&GetStartPositionOfChar, 1>("getStartPositionOfChar"),
+    Method<&GetSubStringLength, 2>("getSubStringLength"),
+};
+
+constexpr std::array kTextPositioningMembers = {
+    Property<&GetAnimatedList<ListAttribute::X>>("x"),
+    Property<&GetAnimatedList<ListAttribute::Y>>("y"),
+    Property<&GetAnimatedList<ListAttribute::Dx>>("dx"),
+    Property<&GetAnimatedList<ListAttribute::Dy>>("dy"),
+    Property<&GetAnimatedList<ListAttribute::Rotate>>("rotate"),
 };
 
 constexpr std::array kTextPathMembers = {
@@ -204,7 +222,8 @@ constexpr std::array kElementClasses = std::to_array<ElementClass>({
     {"SVGGraphicsElement", "SVGElement", ElementType::Unknown, kGraphicsMembers},
     {"SVGGeometryElement", "SVGGraphicsElement", ElementType::Unknown, kGeometryMembers},
     {"SVGTextContentElement", "SVGGraphicsElement", ElementType::Unknown, kTextMembers},
-    {"SVGTextPositioningElement", "SVGTextContentElement"},
+    {"SVGTextPositioningElement", "SVGTextContentElement", ElementType::Unknown,
+     kTextPositioningMembers},
     {"SVGGradientElement", "SVGElement", ElementType::Unknown, kReferenceMembers},
     {"SVGAnimationElement", "SVGElement"},
     {"SVGComponentTransferFunctionElement", "SVGElement"},
