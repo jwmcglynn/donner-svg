@@ -69,6 +69,20 @@ const std::vector<uint8_t>& NativeSmallCapsSeed() {
   return bytes;
 }
 
+#ifdef DONNER_TEXT_FULL
+/// A small font with CFF outlines, whose glyph 1 is the letter A, read once.
+const std::vector<uint8_t>& CffLetterFont() {
+  static const std::vector<uint8_t> bytes = [] {
+    const std::string path =
+        Runfiles::instance().Rlocation("donner/base/fonts/tests/sfnt_utils_corpus/cff-letter.otf");
+    std::ifstream file(path, std::ios::binary);
+    return std::vector<uint8_t>(std::istreambuf_iterator<char>(file),
+                                std::istreambuf_iterator<char>());
+  }();
+  return bytes;
+}
+#endif
+
 /// The small-caps seed with each three-byte group of \p mutations (a big-endian position, taken
 /// modulo the table size, and an XOR mask) applied inside its GSUB table only, so the trusted face
 /// keeps loading and every mutation reaches the GSUB reader.
@@ -501,6 +515,33 @@ void ExerciseVariableSeed(uint8_t selector, std::span<const uint8_t> bytes) {
   }
 }
 
+/// Exercises the variable face that \p input names. Returns false when it names none.
+bool ExerciseNamedVariableSeed(std::span<const uint8_t> input) {
+  const std::vector<uint8_t>* seed = input.empty() ? nullptr : FindVariableSeed(input.front());
+  if (!seed) {
+    return false;
+  }
+  if (fonts::SfntFont::Validate(input)) {
+    std::abort();  // A name hides a font file, which would then never be read.
+  }
+  ExerciseVariableSeed(input.front(), MutateVariableSeed(*seed, input.subspan(1)));
+  return true;
+}
+
+#ifdef DONNER_TEXT_FULL
+/// Aborts when \p input is the small font with CFF outlines and \p font has no outline of its
+/// letter.
+void CheckCffLetter(std::span<const uint8_t> input, FontManager& fontManager, Registry& registry,
+                    FontHandle font) {
+  if (input.empty() || !std::ranges::equal(input, CffLetterFont())) {
+    return;
+  }
+  if (!font || FuzzTextBackend(fontManager, registry).glyphOutline(font, 1, 1.0f).empty()) {
+    std::abort();
+  }
+}
+#endif
+
 void ExerciseAccounting(std::span<const uint8_t> fontBytes) {
   auto sfnt = fonts::SfntFont::Validate(fontBytes);
   if (!sfnt) {
@@ -545,9 +586,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   // unmutated seed must report its smcp feature.
   const bool isTrustedSmallCapsSeed = size >= 1 && data[0] == 'G';
   // A variable face takes the remaining bytes as mutations of its variation tables.
-  if (const std::vector<uint8_t>* seed = size >= 1 ? FindVariableSeed(data[0]) : nullptr) {
-    ExerciseVariableSeed(
-        data[0], MutateVariableSeed(*seed, std::span<const uint8_t>(data, size).subspan(1)));
+  if (ExerciseNamedVariableSeed(fontBytes)) {
     return 0;
   }
   const bool isTrustedSmallCapsOracle = isTrustedSmallCapsSeed && isStructuredSeed;
@@ -594,6 +633,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     std::abort();
   }
 #ifdef DONNER_TEXT_FULL
+  CheckCffLetter(fontBytes, fontManager, registry, font);
   if (isTrustedBitmapOracle) {
     if (!font || !fontManager.isTrustedFont(font)) {
       std::abort();
