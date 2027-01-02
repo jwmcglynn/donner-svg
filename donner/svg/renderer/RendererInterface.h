@@ -1539,6 +1539,18 @@ struct TextParams {
   bool drawAsShadowCoverage = false;
 };
 
+/// How a cached sprite is placed at a fractional device translation (see
+/// \ref RendererInterface::setSpriteSubpixelPlacement).
+enum class SpriteSubpixelPlacement : std::uint8_t {
+  /// Keep a rasterization per quarter-pixel bucket of the translation and draw it on the pixel
+  /// grid: edges stay as sharp as uncached, and land within a quarter pixel of where they would.
+  Exact,
+  /// Keep one rasterization per content and linear transform and draw it bilinearly at the exact
+  /// translation: a sprite moving by fractions of a pixel hits every frame, and its sharp edges
+  /// soften by up to half a device pixel.
+  Resample,
+};
+
 /**
  * Backend-agnostic rendering interface consumed by RendererDriver during document traversal.
  *
@@ -2062,6 +2074,16 @@ public:
    * implementation.
    */
   [[nodiscard]] virtual RendererBitmap takePremultipliedSnapshot() const { return takeSnapshot(); }
+
+  /**
+   * Sets how cached sprites are placed at fractional device translations. The default,
+   * \ref SpriteSubpixelPlacement::Exact, keeps edges sharp; \ref SpriteSubpixelPlacement::Resample
+   * resamples a single rasterization at the exact translation for smoothly moving sprites.
+   * Backends without a sprite cache ignore the call.
+   *
+   * @param placement Sub-pixel placement mode.
+   */
+  virtual void setSpriteSubpixelPlacement(SpriteSubpixelPlacement placement) { (void)placement; }
 
 protected:
   /// Sets the scheduler that document preparation borrows; see \ref preparationScheduler.

@@ -14041,6 +14041,19 @@ TEST_F(RendererGeodeTest, FramesInFlightCountsSubmittedFramesUntilTheyComplete) 
   EXPECT_THAT(renderer.deviceLost(), testing::IsFalse());
 }
 
+TEST_F(RendererGeodeTest, SpriteSubpixelPlacementDefaultsToExactAndUpdates) {
+  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  ASSERT_THAT(device, testing::NotNull());
+  RendererGeode renderer(device);
+  EXPECT_THAT(renderer.spriteSubpixelPlacement(), testing::Eq(SpriteSubpixelPlacement::Exact));
+
+  renderer.setSpriteSubpixelPlacement(SpriteSubpixelPlacement::Resample);
+  EXPECT_THAT(renderer.spriteSubpixelPlacement(), testing::Eq(SpriteSubpixelPlacement::Resample));
+
+  renderer.setSpriteSubpixelPlacement(SpriteSubpixelPlacement::Exact);
+  EXPECT_THAT(renderer.spriteSubpixelPlacement(), testing::Eq(SpriteSubpixelPlacement::Exact));
+}
+
 // A trim forgets the heavy frame's working set even when rendering resumes before the idle decay:
 // the textures that frame returned after it submitted must not raise the budget again at the next
 // frame. Which textures the pool keeps does not depend on their pixels, so a recording device is

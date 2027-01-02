@@ -3852,6 +3852,10 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// `RendererGeode::framesInFlight`.
   geode::GeodeFramesInFlight framesInFlight;
 
+  /// How cached sprites are placed at fractional translations; see
+  /// `RendererGeode::setSpriteSubpixelPlacement`.
+  SpriteSubpixelPlacement spriteSubpixelPlacement = SpriteSubpixelPlacement::Exact;
+
   /// Serial of this renderer's last submission in the open frame, mid-frame splits included; zero
   /// until the frame submits. A frame is counted on its own work, not on the device's last serial,
   /// which on a shared device can be another renderer's.
@@ -11675,6 +11679,14 @@ uint32_t RendererGeode::framesInFlight() {
     return 0;
   }
   return impl_->framesInFlight.count(impl_->device->runtimeDevice().completedSerial());
+}
+
+void RendererGeode::setSpriteSubpixelPlacement(SpriteSubpixelPlacement placement) {
+  impl_->spriteSubpixelPlacement = placement;
+}
+
+SpriteSubpixelPlacement RendererGeode::spriteSubpixelPlacement() const {
+  return impl_->spriteSubpixelPlacement;
 }
 
 void RendererGeode::setTexturePoolClockForTesting(

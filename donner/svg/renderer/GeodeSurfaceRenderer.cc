@@ -356,6 +356,10 @@ void GeodeSurfaceRenderer::trimTexturePool(RendererGeodeTexturePoolTrim level) {
   impl_->renderer->trimTexturePool(level);
 }
 
+void GeodeSurfaceRenderer::setSpriteSubpixelPlacement(SpriteSubpixelPlacement placement) {
+  impl_->renderer->setSpriteSubpixelPlacement(placement);
+}
+
 uint32_t GeodeSurfaceRenderer::maxFramesInFlight() const {
   return impl_->renderer->maxFramesInFlight();
 }

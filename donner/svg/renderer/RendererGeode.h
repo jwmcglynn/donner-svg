@@ -415,6 +415,13 @@ public:
                        const std::optional<Box2d>& filterRegion) override;
   void popFilterLayer() override;
 
+  /// Sets how cached sprites are placed at fractional translations; see
+  /// \ref RendererInterface::setSpriteSubpixelPlacement.
+  void setSpriteSubpixelPlacement(SpriteSubpixelPlacement placement) override;
+
+  /// Current sprite sub-pixel placement mode.
+  [[nodiscard]] SpriteSubpixelPlacement spriteSubpixelPlacement() const;
+
   void pushMask(const std::optional<Box2d>& maskBounds) override {
     pushMask(maskBounds, MaskType::Luminance);
   }

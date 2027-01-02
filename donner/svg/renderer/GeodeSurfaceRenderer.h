@@ -14,6 +14,7 @@
 namespace donner::svg {
 
 enum class RendererGeodeTexturePoolTrim : uint8_t;
+enum class SpriteSubpixelPlacement : uint8_t;
 
 class SVGDocument;
 
@@ -172,6 +173,11 @@ public:
    * @param level How much to free.
    */
   void trimTexturePool(RendererGeodeTexturePoolTrim level);
+
+  /// Sets how cached sprites are placed at fractional translations, as
+  /// \ref RendererGeode::setSpriteSubpixelPlacement does.
+  /// @param placement Sub-pixel placement mode.
+  void setSpriteSubpixelPlacement(SpriteSubpixelPlacement placement);
 
   /**
    * Most frames to keep in flight, as \ref RendererGeode::maxFramesInFlight says. Native surfaces
