@@ -1,4 +1,5 @@
-load("//build_defs:rules.bzl", "donner_cc_binary", "donner_cc_library")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//build_defs:rules.bzl", "donner_cc_binary", "donner_cc_fuzzer", "donner_cc_library", "donner_cc_test")
 
 donner_cc_library(
     name = "audio_core",
@@ -90,4 +91,74 @@ donner_cc_binary(
         ":audio_event_script",
         "//donner/base",
     ],
+)
+
+filegroup(
+    name = "audio_test_fixtures",
+    srcs = [
+        "tests/audio_decoder_corpus/clip_48000.ogg",
+        "tests/audio_decoder_corpus/frames_44100.mp3",
+        "tests/audio_decoder_corpus/tone_440hz.wav",
+    ],
+)
+
+donner_cc_test(
+    name = "audio_decoder_tests",
+    srcs = ["tests/AudioDecoder_tests.cc"],
+    data = [":audio_test_fixtures"],
+    deps = [
+        ":audio_core",
+        "//donner/base:base_test_utils",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "audio_mixer_tests",
+    srcs = ["tests/AudioMixer_tests.cc"],
+    deps = [
+        ":audio",
+        ":audio_core",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "audio_engine_tests",
+    srcs = ["tests/AudioEngine_tests.cc"],
+    data = [":audio_test_fixtures"],
+    deps = [
+        ":audio",
+        ":audio_core",
+        ":audio_event_script",
+        "//donner/base:base_test_utils",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "audio_no_alloc_tests",
+    srcs = ["tests/AudioNoAlloc_tests.cc"],
+    deps = [
+        ":audio_core",
+        ":audio_mixer",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_fuzzer(
+    name = "audio_decoder_fuzzer",
+    srcs = ["tests/AudioDecoder_fuzzer.cc"],
+    corpus = "tests/audio_decoder_corpus",
+    deps = [
+        ":audio_core",
+    ],
+)
+
+sh_test(
+    name = "audio_render_cli_test",
+    size = "small",
+    srcs = ["tests/audio_render_cli_test.sh"],
+    args = ["$(rootpath :audio_render)"],
+    data = [":audio_render"],
 )
