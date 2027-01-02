@@ -172,6 +172,41 @@ public:
     return true;
   }
 
+  /**
+   * Replace an optional cache entry's charged bytes only while at least half of both this
+   * document's cache limit and the document family's cache share stays free, so large optional
+   * caches (such as divided stroke tiles) cannot consume the room later outlines need.
+   *
+   * Unlike \ref replaceCacheBytes, a refusal does not latch cache rejection or \ref rejected, so
+   * refusing optional tiles never turns off caching for later outlines or fills.
+   *
+   * @param previous Bytes the caller previously charged, clamped to the aggregate charge.
+   * @param replacement Bytes the caller wants charged now.
+   * @return False when growth is requested after a latched rejection or would leave less than half
+   *   of the document or family cache share free.
+   */
+  [[nodiscard]] bool tryReplaceCacheBytesLeavingHalfFree(std::uint64_t previous,
+                                                         std::uint64_t replacement) {
+    previous = std::min(previous, cacheBytes_);
+    if (replacement <= previous) {
+      const std::uint64_t released = previous - replacement;
+      cacheBytes_ -= released;
+      releaseFamily(released);
+      return true;
+    }
+
+    const std::uint64_t additional = replacement - previous;
+    const std::uint64_t ceiling = limits_.cacheBytes / 2;
+    // INVARIANT: Keep at least half of both the document limit and the family cache share free for
+    // outlines and fills, and never latch cacheRejected_ on refusal.
+    if (cacheRejected_ || cacheBytes_ > ceiling || additional > ceiling - cacheBytes_ ||
+        !reserveFamilyLeavingHalfFree(additional)) {
+      return false;
+    }
+    cacheBytes_ += additional;
+    return true;
+  }
+
   /// Release up to the specified cache bytes from this document's aggregate charge.
   /// @param bytes Cache bytes to release.
   void releaseCacheBytes(std::uint64_t bytes) {
@@ -288,6 +323,14 @@ private:
     return !family_ || family_->tryReserveCache(static_cast<std::size_t>(bytes));
   }
 
+  /// Charge the family for \p bytes only while at least half of its cache share stays free.
+  [[nodiscard]] bool reserveFamilyLeavingHalfFree(std::uint64_t bytes) {
+    if (bytes > std::numeric_limits<std::size_t>::max()) {
+      return false;
+    }
+    return !family_ || family_->tryReserveCacheLeavingHalfFree(static_cast<std::size_t>(bytes));
+  }
+
   void releaseFamily(std::uint64_t bytes) {
     if (family_) {
       family_->releaseCache(static_cast<std::size_t>(bytes));
@@ -347,6 +390,31 @@ public:
       return true;
     }
     if (!budget || !budget->replaceCacheBytes(0, bytes)) {
+      return false;
+    }
+    reset();
+    budget_ = std::move(budget);
+    bytes_ = bytes;
+    return true;
+  }
+
+  /// Atomically replace the owned cache reservation with an optional cache charge that succeeds
+  /// only while at least half of the document and family cache limits stays free and never latches
+  /// cache rejection on refusal.
+  /// @param budget Document budget that will own the replacement charge.
+  /// @param bytes Cache bytes requested from that budget.
+  /// @return False if the replacement is refused; the old charge remains owned and cache rejection
+  ///   is not latched.
+  [[nodiscard]] bool tryReplaceLeavingHalfFree(std::shared_ptr<GeodeDocumentGeometryBudget> budget,
+                                               std::uint64_t bytes) {
+    if (budget_.get() == budget.get()) {
+      if (!budget || !budget->tryReplaceCacheBytesLeavingHalfFree(bytes_, bytes)) {
+        return false;
+      }
+      bytes_ = bytes;
+      return true;
+    }
+    if (!budget || !budget->tryReplaceCacheBytesLeavingHalfFree(0, bytes)) {
       return false;
     }
     reset();

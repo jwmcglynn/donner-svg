@@ -143,6 +143,41 @@ TEST(DocumentResourceFamilyBudgetTest, CachesGetOnlyWhatContentLeavesFree) {
   EXPECT_THAT(budget.securityStats().rejected, IsFalse());
 }
 
+TEST(DocumentResourceFamilyBudgetTest,
+     TryReserveCacheLeavingHalfFreeKeepsHalfAvailableWithoutLatching) {
+  using Kind = DocumentResourceFamilyBudget::Kind;
+  DocumentResourceFamilyBudget budget(MakeLimits(/*perKindBytes=*/100, /*totalBytes=*/120));
+  ASSERT_THAT(budget.reserve(Kind::Geometry, 20), IsTrue());
+
+  // Available geometry headroom is 80, so optional caches may take at most 40.
+  EXPECT_THAT(budget.tryReserveCacheLeavingHalfFree(41), IsFalse());
+  EXPECT_THAT(budget.securityStats().cacheBytes, testing::Eq(0u));
+  EXPECT_THAT(budget.securityStats().rejected, IsFalse());
+  EXPECT_THAT(budget.securityStats().rejectedReservations, testing::Eq(0u));
+
+  EXPECT_THAT(budget.tryReserveCacheLeavingHalfFree(40), IsTrue());
+  EXPECT_THAT(budget.securityStats().cacheBytes, testing::Eq(40u));
+  EXPECT_THAT(budget.tryReserveCacheLeavingHalfFree(1), IsFalse());
+  EXPECT_THAT(budget.securityStats().rejected, IsFalse());
+  // Ordinary caches can still claim the reserved half.
+  EXPECT_THAT(budget.tryReserveCache(40), IsTrue());
+  EXPECT_THAT(budget.securityStats().cacheBytes, testing::Eq(80u));
+  budget.releaseCache(80);
+
+  // Total limit narrows the family's cache share to 20 (120 - 20 - 80), so half is 10.
+  ASSERT_THAT(budget.reserve(Kind::DecodedImage, 80), IsTrue());
+  EXPECT_THAT(budget.tryReserveCacheLeavingHalfFree(11), IsFalse());
+  EXPECT_THAT(budget.tryReserveCacheLeavingHalfFree(10), IsTrue());
+  EXPECT_THAT(budget.securityStats().cacheBytes, testing::Eq(10u));
+
+  // Content growing into the cache share leaves zero headroom without underflow or latching.
+  ASSERT_THAT(budget.reserve(Kind::DecodedImage, 20), IsTrue());
+  EXPECT_THAT(budget.tryReserveCacheLeavingHalfFree(1), IsFalse());
+  EXPECT_THAT(budget.securityStats().rejected, IsFalse());
+  budget.releaseCache(10);
+  EXPECT_THAT(budget.securityStats().cacheBytes, testing::Eq(0u));
+}
+
 TEST(DocumentResourceFamilyBudgetTest, RefusedContentRefusesLaterCaches) {
   using Kind = DocumentResourceFamilyBudget::Kind;
   DocumentResourceFamilyBudget budget(MakeLimits(/*perKindBytes=*/60, /*totalBytes=*/100));

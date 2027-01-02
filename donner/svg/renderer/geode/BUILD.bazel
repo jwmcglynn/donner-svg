@@ -216,6 +216,7 @@ donner_cc_library(
     visibility = ["//donner/svg/renderer:__subpackages__"],
     deps = [
         ":geode_fill_variants",
+        ":geode_outline_tiles",
         ":geode_path_encoder",
         ":geode_resource_budget",
         "//donner/base",
