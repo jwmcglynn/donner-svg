@@ -1494,6 +1494,7 @@ std::optional<Transform2d> LayoutSystem::tryCascadeAbsoluteTransform(
 void LayoutSystem::cascadeAbsoluteTransforms(Registry& registry, SmallVector<Entity, 8>& parents,
                                              Transform2d worldFromParent, bool worldIsCanvas,
                                              bool valid) {
+  const ScopedTransformReferenceBoxPass referenceBoxPass(registry);
   while (!parents.empty()) {
     EntityHandle currentHandle(registry, parents[parents.size() - 1]);
     parents.pop_back();
@@ -1611,6 +1612,7 @@ std::optional<Transform2d> ComposeDocumentTreeTransform(LayoutSystem& layout, En
     return std::nullopt;
   }
   const Entity rootEntity = registry.ctx().get<SVGDocumentContext>().rootEntity;
+  const ScopedTransformReferenceBoxPass referenceBoxPass(registry);
   Transform2d ancestorFromEntity;
   for (Entity current = entity.entity(); current != rootEntity;
        current = registry.get<donner::components::TreeComponent>(current).parent()) {
@@ -1664,6 +1666,13 @@ void LayoutSystem::invalidateAbsoluteTransforms(EntityHandle entity) {
          child = registry.get<donner::components::TreeComponent>(child).nextSibling()) {
       stack.push_back(child);
     }
+  }
+}
+
+void LayoutSystem::cacheAbsoluteTransforms(Registry& registry, std::span<const Entity> entities) {
+  const ScopedTransformReferenceBoxPass referenceBoxPass(registry);
+  for (const Entity entity : entities) {
+    std::ignore = getAbsoluteTransformComponent(EntityHandle(registry, entity));
   }
 }
 
@@ -1849,8 +1858,9 @@ void LayoutSystem::instantiateAllComputedComponents(Registry& registry,
                                                     ParseWarningSink& warningSink) {
   OwnerMeasuredViewportScope measuredViewportScope(registry);
   registry.clear<ComputedAbsoluteTransformComponent>();
-  // Building the shadow trees looked up view boxes before the instances around them had a size, and
-  // a style edit limited to some elements can change a viewport without discarding it.
+  // INVARIANT: Drop the view boxes too. Building the shadow trees looked them up before the
+  // instances around them had a size, and a style edit limited to some elements can change a
+  // viewport without discarding it.
   registry.clear<ComputedViewBoxComponent>();
 
   const Entity rootEntity = registry.ctx().get<SVGDocumentContext>().rootEntity;
@@ -1878,18 +1888,8 @@ void LayoutSystem::instantiateAllComputedComponents(Registry& registry,
   }
 
   SizeShadowTrees(*this, registry, warningSink);
+  computeLocalTransforms(registry, warningSink);
 
-  for (auto view = registry.view<TransformComponent, ComputedStyleComponent>();
-       auto entity : view) {
-    auto [transform, style] = view.get(entity);
-    const EntityHandle handle(registry, entity);
-    const FontMetrics fontMetrics =
-        resolveFontMetrics(registry, entity, Box2d(), TransformUsesFontMetrics(transform, style));
-    createComputedLocalTransformComponentWithStyle(handle, style, fontMetrics, warningSink);
-  }
-
-  // Now traverse the tree from the root down and compute values that inherit from the parent.
-  // TODO(jwmcglynn): Also calculate the absolute transform
   SmallVector<Entity, 16> stack;
   stack.push_back(rootEntity);
 
@@ -1903,6 +1903,18 @@ void LayoutSystem::instantiateAllComputedComponents(Registry& registry,
          child = registry.get<donner::components::TreeComponent>(child).nextSibling()) {
       stack.push_back(child);
     }
+  }
+}
+
+void LayoutSystem::computeLocalTransforms(Registry& registry, ParseWarningSink& warningSink) {
+  const ScopedTransformReferenceBoxPass referenceBoxPass(registry);
+  for (auto view = registry.view<TransformComponent, ComputedStyleComponent>();
+       auto entity : view) {
+    auto [transform, style] = view.get(entity);
+    const EntityHandle handle(registry, entity);
+    const FontMetrics fontMetrics =
+        resolveFontMetrics(registry, entity, Box2d(), TransformUsesFontMetrics(transform, style));
+    createComputedLocalTransformComponentWithStyle(handle, style, fontMetrics, warningSink);
   }
 }
 
@@ -1937,6 +1949,7 @@ void LayoutSystem::recomputeBoxDependentTransforms(Registry& registry,
   }
 
   registry.clear<ComputedAbsoluteTransformComponent>();
+  const ScopedTransformReferenceBoxPass referenceBoxPass(registry);
   for (const Entity entity : boxDependentEntities) {
     const EntityHandle handle(registry, entity);
     const auto& style = registry.get<ComputedStyleComponent>(entity);
@@ -1947,20 +1960,34 @@ void LayoutSystem::recomputeBoxDependentTransforms(Registry& registry,
   }
 }
 
-void LayoutSystem::recomputeInvalidatedLayout(EntityHandle entity, ParseWarningSink& warningSink) {
-  const auto& style = entity.get<ComputedStyleComponent>();
-  const FontMetrics fontMetrics = resolveFontMetrics(*entity.registry(), entity.entity(), Box2d());
-  // An instance has its own computed size, and the size properties of the element it was made from.
-  const auto* shadow = entity.try_get<ShadowEntityComponent>();
-  const Entity sizeSource = shadow ? shadow->lightEntity : entity.entity();
-  if (entity.registry()->all_of<SizedElementComponent>(sizeSource)) {
-    createComputedSizedElementComponentWithStyle(entity, style, fontMetrics, warningSink);
+void LayoutSystem::recomputeInvalidatedLayout(Registry& registry, std::span<const Entity> entities,
+                                              ParseWarningSink& warningSink) {
+  for (const Entity entity : entities) {
+    // INVARIANT: An instance has its own computed size, and the size properties of the element it
+    // was made from.
+    const auto* shadow = registry.try_get<ShadowEntityComponent>(entity);
+    if (registry.all_of<SizedElementComponent>(shadow ? shadow->lightEntity : entity)) {
+      createComputedSizedElementComponentWithStyle(
+          EntityHandle(registry, entity), registry.get<ComputedStyleComponent>(entity),
+          resolveFontMetrics(registry, entity, Box2d()), warningSink);
+    }
   }
-  if (entity.all_of<TransformComponent>()) {
-    createComputedLocalTransformComponentWithStyle(entity, style, fontMetrics, warningSink);
+  {
+    // INVARIANT: Compute the transforms after all sizes. They can depend on the bounds of the
+    // content, and nothing in it may change during the pass.
+    const ScopedTransformReferenceBoxPass referenceBoxPass(registry);
+    for (const Entity entity : entities) {
+      if (registry.all_of<TransformComponent>(entity)) {
+        createComputedLocalTransformComponentWithStyle(
+            EntityHandle(registry, entity), registry.get<ComputedStyleComponent>(entity),
+            resolveFontMetrics(registry, entity, Box2d()), warningSink);
+      }
+    }
   }
-  invalidateAbsoluteTransforms(entity);
-  std::ignore = getViewBox(entity);
+  for (const Entity entity : entities) {
+    invalidateAbsoluteTransforms(EntityHandle(registry, entity));
+    std::ignore = getViewBox(EntityHandle(registry, entity));
+  }
 }
 
 SizedElementProperties LayoutSystem::resolveSizeProperties(
