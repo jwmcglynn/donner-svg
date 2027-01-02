@@ -2944,12 +2944,14 @@ TEST_F(RendererGeodeTest, AbandoningOneFramePreservesItsUnsubmittedSibling) {
       beginFrame(*parent);
     }
 
-    ASSERT_THAT(device->runtimeDevice().waitForSerial(siblingPending.serial, 2.0),
-                testing::IsTrue());
+    ASSERT_THAT(
+        device->runtimeDevice().waitForSerial(siblingPending.serial, gpu::kHangGuardSeconds),
+        testing::IsTrue());
     sibling.endFrame();
     const uint64_t siblingFrameSerial = device->runtimeDevice().lastSubmittedSerial();
     ASSERT_THAT(siblingFrameSerial, testing::Gt(siblingPending.serial));
-    ASSERT_THAT(device->runtimeDevice().waitForSerial(siblingFrameSerial, 2.0), testing::IsTrue());
+    ASSERT_THAT(device->runtimeDevice().waitForSerial(siblingFrameSerial, gpu::kHangGuardSeconds),
+                testing::IsTrue());
     const RendererBitmap pixels = sibling.takeSnapshot();
     ASSERT_THAT(pixels.dimensions, testing::Eq(Vector2i(kViewportSize, kViewportSize)));
     EXPECT_THAT(PixelAt(pixels, 32, 32), Rgba(0, 0, 255, 255));
@@ -15072,9 +15074,12 @@ TEST_F(RendererGeodeTest, MultiLayerMaskExcludeChargesFilterBudgetAndStopsAtTheP
   // Many elements with `exclude` layers use up the composite passes of the frame. An odd number of
   // layers shows an element, so the elements that get a pass for each layer are visible. The one
   // that runs out of passes and those after it must be hidden. Each element takes one filter
-  // execution less than passes, so the passes run out first.
+  // execution less than passes, so the passes run out first. A pass takes about 14 ms on a
+  // software GPU, so the frame starts with enough passes for four elements and part of a fifth.
   {
     constexpr int kLayers = 21;
+    constexpr std::uint64_t kPasses = 4 * kLayers + kLayers / 2;
+    static_assert(kPasses < RendererCssMaskWorkBudget::kMaxMaskCompositePassesPerFrame);
     static_assert(RendererCssMaskWorkBudget::kMaxMaskCompositePassesPerFrame <=
                   components::FilterExecutionBudget::kMaximumExecutions);
     // The filter engine of a device keeps its parameter buffers. As many as this frame needs would
@@ -15083,14 +15088,17 @@ TEST_F(RendererGeodeTest, MultiLayerMaskExcludeChargesFilterBudgetAndStopsAtTheP
     ASSERT_THAT(ownDevice, testing::NotNull());
     RendererGeode renderer(ownDevice);
     SVGDocument document = ParseDocumentOrFail(maskedColumns(kLayers, "exclude"));
+    renderer.beginFrameResourceScope();
+    renderer.cssMaskWorkBudget()->remainingMaskCompositePasses = kPasses;
     renderer.draw(document);
+    renderer.endFrameResourceScope();
     EXPECT_TRUE(renderer.cssMaskWorkBudget()->maskCompositeExhausted);
     EXPECT_THAT(renderer.cssMaskWorkBudget()->refusals, testing::Gt(0u));
-    EXPECT_LE(renderer.resourceStats().filterExecutions,
-              components::FilterExecutionBudget::kMaximumExecutions);
+    // A pass that took more than one execution would use up the filter budget before the passes.
+    EXPECT_THAT(renderer.resourceStats().filterExecutions,
+                testing::AllOf(testing::Gt(0u), testing::Le(kPasses)));
     editor::tests::CompareBitmapToBitmap(
-        renderer.takeSnapshot(),
-        visibleColumnsImage(RendererCssMaskWorkBudget::kMaxMaskCompositePassesPerFrame / kLayers),
+        renderer.takeSnapshot(), visibleColumnsImage(kPasses / kLayers),
         "mask_exclude_layers_past_the_pass_limit", editor::tests::PixelmatchIdentityParams());
   }
 }

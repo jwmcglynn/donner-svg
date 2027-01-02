@@ -224,8 +224,9 @@ void HoldSubDocumentWarnings(Registry& registry, const ParseWarningSink& warning
   const auto* reported = registry.ctx().find<ReportedSubDocumentWarnings>();
   auto* pending = registry.ctx().find<PendingSubDocumentWarnings>();
   const bool dropsNewWarning = HoldEachSubDocumentWarning(registry, reported, pending, warnings);
-  // A truncation the host already received is held again only when this batch found a warning it
-  // has not received, which the next collecting sink would otherwise look complete without.
+  // INVARIANT: Hold a truncation that the host already received only if this batch has a new
+  // warning that its delivery would drop. If the truncation is not held then, the next collecting
+  // sink looks complete but is not.
   const bool truncationDelivered = reported != nullptr && reported->truncationReported;
   if ((warnings.resourceLimitExceeded() && !truncationDelivered) || dropsNewWarning) {
     EnsureHeldWarnings(registry, pending).warnings.markResourceLimitExceeded();

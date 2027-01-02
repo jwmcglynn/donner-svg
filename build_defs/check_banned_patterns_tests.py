@@ -136,7 +136,7 @@ class CheckBannedPatternsTests(unittest.TestCase):
                 self.assertIn(description, self._descriptions_at_path(source, path))
                 for other in ("donner/svg/tool/Tool.cc", "donner/editor/tests/A_tests.cc"):
                     self.assertNotIn(description, self._descriptions_at_path(source, other))
-        for options in ("EditorParseOptions()", "PreviewCopyParseOptions()"):
+        for options in ("EditorParseOptions()", "PreviewCopyParseOptions(limits)"):
             allowed = f"void Load() {{ SVGParser::ParseSVG(Bytes(a),\n    sink, {options}); }}\n"
             self.assertNotIn(description, self._descriptions_at_path(allowed, path))
 
@@ -609,6 +609,28 @@ class CheckBannedPatternsTests(unittest.TestCase):
 
         self.assertEqual(1, len(descriptions))
         self.assertIn("smart quote", descriptions[0])
+
+    def test_checks_javascript_modules(self):
+        for suffix in (".mjs", ".cjs"):
+            with self.subTest(suffix=suffix):
+                source = self._write_source("// An em dash: \u2014\n", "helper" + suffix)
+                self.assertEqual(
+                    [source], check_banned_patterns._iter_source_files([source.parents[2]])
+                )
+                self.assertEqual(
+                    ["em dash (U+2014 EM DASH)"],
+                    [error[1] for error in check_banned_patterns.check_file(source)],
+                )
+
+    def test_lint_scans_javascript_modules(self):
+        for name in ("helper.mjs", "helper.cjs"):
+            with self.subTest(name=name):
+                completed = self._run_lint_in_git_repo(
+                    current_decision_points=10, provide_origin_main=True,
+                    extra_source=(f"donner/base/{name}", "// An em dash: \u2014\n"),
+                )
+                self.assertNotEqual(0, completed.returncode)
+                self.assertIn(f"donner/base/{name}:1: em dash", completed.stdout)
 
     def test_allows_other_intentional_unicode_literals(self):
         descriptions = self._descriptions_for(
@@ -1128,6 +1150,28 @@ const char* text = "it's quoted";
         self.assertEqual(1, len(errors))
         self.assertIn("complex method (12 decision points; limit 10)", errors[0][1])
 
+    def test_complexity_check_matches_the_braces_of_a_source_once(self):
+        # Matching them again for every method took minutes for a large test file.
+        methods = "".join(f"  int get{i}() {{ return {{{i}}}.value; }}\n" for i in range(20))
+        source = "namespace example {\n" + "".join(
+            f"class Example{i} {{\n{methods}}};\n" for i in range(20)
+        ) + "}\n"
+        per_source = (check_banned_patterns._brace_pairs, check_banned_patterns._scopes)
+        for function in per_source:
+            function.cache_clear()
+        complexities = check_banned_patterns._method_complexities(source)
+        self.assertEqual(400, len(complexities))
+        self.assertIn("example::Example19::get19()", complexities)
+        self.assertEqual([1, 1], [function.cache_info().misses for function in per_source])
+
+    def test_complexity_scopes_survive_unbalanced_braces(self):
+        # Preprocessor branches can leave either brace without a partner.
+        source = "}\nnamespace outer {\nclass First {\n  int a() { return 1; }\n};\nint b() { return 2; }\n"
+        self.assertEqual(
+            {"outer::First::a()": 0, "outer::b()": 0},
+            check_banned_patterns._method_complexities(source),
+        )
+
     def test_allows_methods_at_the_local_complexity_limit(self):
         branches = "\n".join(
             f"  if (value == {index}) {{ value += {index}; }}" for index in range(10)
@@ -1277,6 +1321,7 @@ const char* text = "it's quoted";
         baseline_comment: str = "",
         added_comment: str = "",
         changed_cpp: bool = False,
+        extra_source: tuple[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
         with tempfile.TemporaryDirectory() as temp_dir:
             repo = Path(temp_dir)
@@ -1299,6 +1344,14 @@ const char* text = "it's quoted";
             formatter = repo / "tools" / "fake-clang-format"
             formatter.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
             formatter.chmod(0o755)
+            # The tables of this check name files of the real repository.
+            (repo / "build_defs" / "check_fixed_waits.py").write_text(
+                "import subprocess, sys\n"
+                "base = subprocess.check_output(\n"
+                "    ['git', 'merge-base', 'origin/main', 'HEAD'], text=True).strip()\n"
+                "print('fixed waits against', 'the merge base' if sys.argv[1:] == "
+                "['--base-ref', base] else sys.argv[1:])\n", encoding="utf-8",
+            )
 
             def write_source(decision_points: int) -> None:
                 branches = "\n".join(
@@ -1332,6 +1385,8 @@ const char* text = "it's quoted";
             if missing_allowlisted_file:
                 (repo / missing_allowlisted_file).unlink()
             write_source(10)
+            if extra_source:
+                (repo / extra_source[0]).write_text(extra_source[1], encoding="utf-8")
             subprocess.run(["git", "add", "."], cwd=repo, check=True)
             subprocess.run(
                 ["git", "commit", "-m", "baseline"], cwd=repo, check=True, capture_output=True
@@ -1422,6 +1477,21 @@ const char* text = "it's quoted";
                 capture_output=True,
                 text=True,
             )
+
+    def test_lint_compares_fixed_waits_with_the_merge_base(self):
+        completed = self._run_lint_in_git_repo(
+            current_decision_points=9, provide_origin_main=True, diverged_target=True
+        )
+        self.assertEqual(0, completed.returncode, completed.stdout + completed.stderr)
+        self.assertIn("fixed waits against the merge base\n", completed.stdout)
+
+    def test_lint_on_explicit_paths_skips_fixed_waits(self):
+        completed = self._run_lint_in_git_repo(
+            current_decision_points=10, provide_origin_main=True,
+            lint_args=("donner/base/Example.cc",),
+        )
+        self.assertEqual(0, completed.returncode, completed.stdout + completed.stderr)
+        self.assertNotIn("fixed waits", completed.stdout)
 
     def test_lint_checks_detached_branch_diff_against_origin_main(self):
         completed = self._run_lint_in_git_repo(

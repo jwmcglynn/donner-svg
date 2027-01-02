@@ -451,16 +451,18 @@ class RecordValidationTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "job counts"):
             self.verify()
 
-    def test_sanitizer_evidence_needs_every_part_of_both_lanes(self):
-        parts = ["asan (renderer-tests)", "asan (other)", "ubsan (renderer-tests)", "ubsan (other)"]
+    def test_sanitizer_evidence_needs_every_part_of_each_lane(self):
+        parts = ["asan (renderer-tests)", "asan (other)", "ubsan (renderer-tests)", "ubsan (other)",
+                 "tsan"]
         rejected = {
-            "unsplit names": ["asan", "ubsan"],
+            "unsplit names": ["asan", "ubsan", "tsan"],
             **{f"unsplit name instead of {part}": [
-                part.split()[0] if name == part else name for name in parts] for part in parts},
+                part.split()[0] if name == part else name for name in parts]
+               for part in parts if " " in part},
             **{f"no {part}": [name for name in parts if name != part] for part in parts},
         }
         jobs = [{"name": name, "conclusion": "success"} for name in parts]
-        candidate._check_jobs(jobs, "sanitizers", 4, 0)
+        candidate._check_jobs(jobs, "sanitizers", len(parts), 0)
         for case, names in rejected.items():
             jobs = [{"name": name, "conclusion": "success"} for name in names]
             with self.subTest(case=case), \
@@ -471,17 +473,18 @@ class RecordValidationTest(unittest.TestCase):
                     for name in parts]
             with self.subTest(skipped=skipped), \
                     self.assertRaisesRegex(ValueError, "required execution lane"):
-                candidate._check_jobs(jobs, "sanitizers", 3, 1)
+                candidate._check_jobs(jobs, "sanitizers", len(parts) - 1, 1)
 
     def test_idle_sanitizer_run_cannot_qualify_candidate(self):
         run_id = self.record["evidence"]["sanitizers"]["run_id"]
-        self.jobs[run_id] = {"total_count": 3, "jobs": [
+        self.jobs[run_id] = {"total_count": 4, "jobs": [
             {"name": "gatekeeper", "conclusion": "success"},
             {"name": "asan (${{ matrix.part }})", "conclusion": "skipped"},
             {"name": "ubsan (${{ matrix.part }})", "conclusion": "skipped"},
+            {"name": "tsan", "conclusion": "skipped"},
         ]}
         self.record["evidence"]["sanitizers"]["passed_jobs"] = 1
-        self.record["evidence"]["sanitizers"]["skipped_jobs"] = 2
+        self.record["evidence"]["sanitizers"]["skipped_jobs"] = 3
         with self.assertRaisesRegex(ValueError, "required execution lane"):
             self.verify()
 

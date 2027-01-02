@@ -157,9 +157,11 @@ All decisions use deterministic scene geometry, effect flags, canvas size, and
 - **Working-set accounting and eviction:** `EffectiveCompositorWorkingSetBudget` caps retained
   compositor bytes at `min(EffectiveCompositorMemoryBudget() / 2, 128 MiB)` on native builds and
   `min(EffectiveCompositorHeapBitmapBudget(), 64 MiB)` on Emscripten. When `totalBitmapMemory()`
-  exceeds the cap, `evictForWorkingSetBudget` releases payloads and marks slots
-  `budgetImmediate = true` in three passes: complexity-bucket-only layers, filter-free non-active
-  layers, and largest immediate-safe static segments.
+  exceeds the cap while no element is promoted for an interaction, or reaches a hard limit
+  (`retainedMemoryBudgetBytes()`, `heapBitmapBudgetBytes()`) during one, `evictForWorkingSetBudget`
+  releases payloads and marks slots `budgetImmediate = true` in three passes:
+  complexity-bucket-only layers, filter-free non-active layers, and largest immediate-safe static
+  segments.
 - **Presentation safety:** `canSkipMainCompose` refuses to skip main-target composition whenever
   `hasPayloadlessImmediateSlot()` is true, and `composedFrameStandsInForTiles()` accepts
   direct-mode frames and payloadless immediate-span frames under `DirectFirst` so `RenderWorker`
@@ -198,11 +200,11 @@ All decisions use deterministic scene geometry, effect flags, canvas size, and
 - `//donner/editor/tests:editor_widget_unit_tests`, `//donner/editor/tests:menu_bar_presenter_tests`,
   and `//donner/editor/tests:render_worker_tests` cover `Auto` default selection, all four menu
   entries, and mode switching.
-- Geode editor integration targets: `//donner/editor/tests:editor_window_tests_geode`,
+- Geode editor integration targets: `//donner/editor/tests:editor_window_tests`,
   `//donner/editor/tests:layer_thumbnail_golden_tests_geode`,
   `//donner/editor/tests:render_worker_tests_geode`,
   `//donner/editor/tests:rnr_replay_tests_geode`, and
-  `//donner/editor/tests:gl_rnr_replay_tests_geode`.
+  `//donner/editor/tests:gl_rnr_replay_tests`.
 - `tools/ci/lint_lane.sh`, `tools/format/clang_format.sh -i`, and
   `python3 tools/cmake/gen_cmakelists.py --check`.
 - `//donner/svg/compositor/benchmarks:compositor_mode_bench` (manual benchmark binary).

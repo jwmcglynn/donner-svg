@@ -1373,9 +1373,10 @@ TEST(AttributeParserTest, AnimateValueListEdgeCases) {
     </svg>
   )");
 
-  // Empty items are dropped and surrounding whitespace is trimmed.
+  // Surrounding whitespace is trimmed, and only an empty last item is removed:
+  // https://w3c.github.io/svgwg/specs/animations/#ValuesAttribute
   const auto& a1 = QueryComponent<components::AnimateValueComponent>(document, "#a1");
-  EXPECT_THAT(a1.values, testing::ElementsAre("red", "blue"));
+  EXPECT_THAT(a1.values, testing::ElementsAre("red", "", "blue"));
   EXPECT_EQ(a1.calcMode, components::CalcMode::Linear);
 
   // A semicolon group may contain multiple whitespace-separated numbers.

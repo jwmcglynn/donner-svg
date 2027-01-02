@@ -57,11 +57,6 @@ GeodeCheckerboardPipeline::GeodeCheckerboardPipeline(gpu::Device& device,
   }
   shaderModule_ = std::move(shaderModule).result();
 
-  // `result = dst + src * (1 - dst.alpha)` on both color and alpha. The shader
-  // emits an opaque checker color, so fully-transparent destination pixels take
-  // the checker outright, fully-opaque ones are untouched, and partially
-  // transparent premultiplied content blends over it exactly as `destination-
-  // over` does in Canvas2D / Skia.
   const gpu::BlendComponent destinationOver{gpu::BlendFactor::OneMinusDstAlpha,
                                             gpu::BlendFactor::One, gpu::BlendOperation::Add};
 

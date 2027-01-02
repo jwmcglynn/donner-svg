@@ -1,13 +1,12 @@
 # Native animation extension
 
 The animation extension is registered directly as
-`//donner/editor/tests:svg_suite_animation_tests`, with a Geode variant at
-`//donner/editor/tests:svg_suite_animation_tests_geode`. It uses the production document clock,
-event APIs, renderer and shared pixelmatch comparator. No patch application or browser is needed.
+`//donner/editor/tests:svg_suite_animation_tests`. It renders with Geode and uses the production
+document clock, event APIs, renderer and shared pixelmatch comparator. No patch application or
+browser is needed.
 
 ```sh
 bazel test //donner/editor/tests:svg_suite_animation_tests
-bazel test //donner/editor/tests:svg_suite_animation_tests_geode
 ```
 
 The canonical [fixtures and oracle documentation](../../../donner/editor/tests/svg_suite_animation/README.md)

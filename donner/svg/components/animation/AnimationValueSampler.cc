@@ -131,7 +131,7 @@ std::optional<std::string> interpolateAnimateValue(double progress,
   return discrete ? std::optional((*values)[discrete->from]) : std::nullopt;
 }
 
-/// Get the expected number of values per entry for a given transform type.
+/// Get the largest number of values per entry for a given transform type.
 int expectedNumberCount(TransformAnimationType type) {
   switch (type) {
     case TransformAnimationType::Translate: return 2;
@@ -143,18 +143,21 @@ int expectedNumberCount(TransformAnimationType type) {
   return 1;
 }
 
-/// Pad a number list to the expected size with defaults.
+/// Whether \p count numbers match the grammar of \p type. The center of a rotation is optional, but
+/// needs both coordinates.
+bool IsValidNumberCount(std::size_t count, TransformAnimationType type) {
+  return count > 0 && count <= static_cast<std::size_t>(expectedNumberCount(type)) &&
+         !(type == TransformAnimationType::Rotate && count == 2);
+}
+
+/// Add the default values for the optional numbers of \p type that are missing.
 void padToExpected(std::vector<double>& nums, TransformAnimationType type) {
-  int expected = expectedNumberCount(type);
   if (type == TransformAnimationType::Translate && nums.size() == 1) {
     nums.push_back(0.0);
   } else if (type == TransformAnimationType::Scale && nums.size() == 1) {
     nums.push_back(nums[0]);
   } else if (type == TransformAnimationType::Rotate && nums.size() == 1) {
     nums.push_back(0.0);
-    nums.push_back(0.0);
-  }
-  while (static_cast<int>(nums.size()) < expected) {
     nums.push_back(0.0);
   }
 }
@@ -210,9 +213,10 @@ std::vector<double> zeroTransformValues(TransformAnimationType type) {
   return {0.0};
 }
 
+/// Parse one entry of an `<animateTransform>` with \p type. Returns an empty list if it is invalid.
 std::vector<double> ParseTransformTuple(std::string_view value, TransformAnimationType type) {
   std::vector<double> numbers = parseNumbers(value);
-  if (numbers.empty() || numbers.size() > static_cast<std::size_t>(expectedNumberCount(type)) ||
+  if (!IsValidNumberCount(numbers.size(), type) ||
       !std::all_of(numbers.begin(), numbers.end(),
                    [](double number) { return std::isfinite(number); })) {
     return {};

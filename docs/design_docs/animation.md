@@ -100,8 +100,10 @@ including nonzero defaults and implicit previous-primitive inputs. Explicit empt
 and filter result names are distinct from invalid or missing animation values and restore after
 the interval ends.
 References and coordinate-unit selectors are sampled before dependent coordinates; motion is last.
-Within each attribute, animations are ordered by begin time, with document order breaking ties. Additive values combine
-with the underlying result; accumulation adds completed iterations' final values.
+Within each attribute, animations are ordered by begin time. Of two animations that begin at the same
+time, one that begins because of the other comes later, and document order breaks the remaining ties.
+Additive values combine with the underlying result; accumulation adds completed iterations' final
+values.
 
 Motion runs after ordinary transform/value sampling. It adds a supplemental transform while
 preserving the element's ordinary transform. A local `<mpath>` reference takes precedence over the

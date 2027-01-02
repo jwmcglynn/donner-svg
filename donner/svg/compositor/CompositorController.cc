@@ -1356,7 +1356,7 @@ bool CompositorController::assignInteractionLayer(Registry& registry, Entity ent
 CompositorController::PromoteResult CompositorController::promoteEntity(
     Entity entity, InteractionHint interactionKind) {
   Registry& registry = document().registry();
-  // A preparation below would do this after the entity was checked.
+  // INVARIANT: Collect before the entity is checked. A preparation below would collect after that.
   components::NodeLifetimeCollector::CollectPutOff(registry);
   noteActiveDragPromote(entity, interactionKind);
   endOwningTilesDragUnlessContinuedBy(entity, interactionKind);
@@ -1375,7 +1375,6 @@ CompositorController::PromoteResult CompositorController::promoteEntity(
     failedExclusiveCanvasSize_ = Vector2i::Zero();
   }
 
-  // Filter-only mode needs resolved ancestor styles even on a cold editor selection.
   prepareColdFilterOnlyPromotion(registry);
   bool suspendBucketAncestors = false;
   if (const auto refusal = classifyPromotionContext(registry, entity, &suspendBucketAncestors)) {
@@ -1384,8 +1383,9 @@ CompositorController::PromoteResult CompositorController::promoteEntity(
   }
   endOwningTilesDragOf(entity);
 
-  // A selection hint can upgrade to ActiveDrag without dropping its retained tile.
-  pendingDemotions_.erase(entity);
+  // INVARIANT: Retry the evicted spans when this cancels a queued demotion. The working-set cap
+  // applied again since then, and the layer that is reused below never asks for those spans.
+  retryEvictedSpansForInteraction_ |= pendingDemotions_.erase(entity) > 0;
   if (refreshExistingInteraction(entity, interactionKind)) {
     return PromoteResult{PromoteResult::PromotedLayer};
   }
@@ -1408,7 +1408,6 @@ CompositorController::PromoteResult CompositorController::promoteEntity(
     return refusePromotion(entity, PromoteRefusalReason::DescendantPromoted);
   }
 
-  // The preserving segment resync on the next frame retains every unaffected paint-order tile.
   lastPromoteRefusalReason_ = PromoteRefusalReason::None;
   lastPromoteRefusalEntity_ = entt::null;
   return PromoteResult{PromoteResult::PromotedLayer};
@@ -3118,9 +3117,19 @@ void CompositorController::evictStaticSegment(size_t index) {
   ++evictionTotal_;
 }
 
+bool CompositorController::hasLiveInteraction() const {
+  return std::ranges::any_of(
+      activeHints_, [this](const auto& entry) { return !pendingDemotions_.contains(entry.first); });
+}
+
 void CompositorController::evictForWorkingSetBudget(Registry& registry) {
   const size_t budget = workingSetMemoryBudgetBytes();
   if (totalBitmapMemory() <= budget) {
+    return;
+  }
+  // INVARIANT: Keep every tile during an interaction. A slot without a tile makes each pointer move
+  // compose the document. Only the hard limits on retained pixels still evict.
+  if (hasLiveInteraction() && !retainedMemoryAtBudget()) {
     return;
   }
   evictBucketOnlyLayers(registry, budget);

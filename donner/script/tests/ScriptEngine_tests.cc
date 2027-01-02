@@ -13,6 +13,7 @@
 #include <thread>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 #include "donner/script/QuickJsSymbols.h"
 #include "quickjs.h"
@@ -31,6 +32,7 @@ using testing::Eq;
 using testing::Field;
 using testing::Gt;
 using testing::HasSubstr;
+using testing::IsEmpty;
 
 using testing::NotNull;
 using testing::Optional;
@@ -335,16 +337,20 @@ INSTANTIATE_TEST_SUITE_P(Scripts, ScriptParserTimeTest,
 
 class ScriptParserStepTest : public testing::TestWithParam<std::string_view> {};
 
-/// Runs loops and then \p script with a limit of \p timeChecks checks. A round of the first loop
-/// takes 5 steps of the engine, and one of the second loop takes 12.
+/// Loops that end normally. A round of the first loop takes 5 steps of the engine, and one of the
+/// second loop takes 12.
+std::string Loops(int firstRounds, int secondRounds) {
+  return "{ let k = " + std::to_string(firstRounds) + "; while (k--); } for (let i = 0; i < " +
+         std::to_string(secondRounds) + "; ++i); ";
+}
+
+/// Runs \ref Loops and then \p script with a limit of \p timeChecks checks.
 std::optional<ScriptError> RunAfterLoops(int firstRounds, int secondRounds, std::string_view script,
                                          std::uint64_t timeChecks) {
   const auto engine = ScriptEngine::Create(
       {.limits = {.runTime = std::chrono::hours(1), .timeChecks = timeChecks}});
   EXPECT_THAT(engine, NotNull());
-  return engine->run({.code = "{ let k = " + std::to_string(firstRounds) +
-                              "; while (k--); } for (let i = 0; i < " +
-                              std::to_string(secondRounds) + "; ++i); " + std::string(script)});
+  return engine->run({.code = Loops(firstRounds, secondRounds) + std::string(script)});
 }
 
 /// A script checks the time only at each 1000th step, so a script that repeats itself can miss a
@@ -373,6 +379,119 @@ INSTANTIATE_TEST_SUITE_P(
                     "(() => { let x = 1; eval('() => x;'); })();",
                     "(() => { let x = 1; eval('() => { x = 2; return typeof x; };'); })();",
                     "class A { #p = 1; f() { eval('() => this.#p;'); } } new A().f();"));
+
+/// Code with many brackets. The parser looks ahead at each of them.
+constexpr std::string_view kCodeWithBrackets =
+    "(a, [b, {c}]) => { for (const [d, e] of [[1, 2]]) f(d, e)[0]; ({g: [h]} = i); };"
+    "function j({k}, l = (m)) {} var {n, o: [p]} = q; (`r${[s]}`)(t); async (u) => (v, [u]);";
+
+/// Compiles \p code, and runs it without \c JS_EVAL_FLAG_COMPILE_ONLY in \p flags. Returns whether
+/// that succeeded. If not, the error is pending.
+bool EvaluateCode(JSContext* context, std::string_view code, int flags = 0) {
+  std::vector<char> source(code.begin(), code.end());
+  source.push_back('\0');  // The engine needs it after the code.
+  const JSValue result =
+      JS_Eval(context, source.data(), code.size(), "script", JS_EVAL_TYPE_GLOBAL | flags);
+  const bool succeeded = !JS_IsException(result);
+  JS_FreeValue(context, result);
+  return succeeded;
+}
+
+/// Whether the pending error is one that no script can catch. It stays pending.
+bool HasErrorOfALimit(JSContext* context) {
+  const JSValue error = JS_GetException(context);
+  const bool isErrorOfALimit = JS_IsUncatchableError(error);
+  JS_Throw(context, error);
+  return isErrorOfALimit;
+}
+
+class ScriptParserLookAheadTest : public testing::TestWithParam<std::string_view> {};
+
+/// @test The parser can reach the time limit while it looks ahead at a bracket. It then has to keep
+/// that error, in place of a syntax error for correct code. The loops move the first check over
+/// each step of the code.
+TEST_P(ScriptParserLookAheadTest, TheErrorOfTheTimeLimitStays) {
+  int endedCount = 0;
+  int replacedCount = 0;
+  for (int loops = 0; loops < 1000; ++loops) {
+    const auto engine =
+        ScriptEngine::Create({.limits = {.runTime = std::chrono::hours(1), .timeChecks = 0}});
+    ASSERT_THAT(engine, NotNull());
+    const std::optional<ScriptError> error = engine->call([&](JSContext* context) {
+      if (!EvaluateCode(context, Loops(loops / 5, loops % 5))) {
+        return false;
+      }
+      if (EvaluateCode(context, GetParam(), JS_EVAL_FLAG_COMPILE_ONLY)) {
+        return true;
+      }
+      ++endedCount;
+      replacedCount += HasErrorOfALimit(context) ? 0 : 1;
+      return false;
+    });
+    ASSERT_THAT(error, IsError(ScriptErrorType::TimeLimit));
+  }
+  EXPECT_THAT(endedCount, Gt(5));
+  EXPECT_THAT(replacedCount, Eq(0)) << "of " << endedCount;
+}
+
+INSTANTIATE_TEST_SUITE_P(Scripts, ScriptParserLookAheadTest,
+                         testing::Values(kCodeWithBrackets, "(y)/=2", "(y)/z/2"));
+
+/// Stops the engine at one of its checks, and at each check after that.
+struct StopAtCheck {
+  int checksBefore;      ///< Number of checks that do not stop the engine.
+  bool stopped = false;  ///< Whether the engine was stopped.
+
+  static int Check(JSContext* context, void* opaque) {
+    auto* const self = static_cast<StopAtCheck*>(opaque);
+    if (self->checksBefore == 0) {
+      self->stopped = true;
+      return 1;
+    }
+    --self->checksBefore;
+    // Else the engine makes its next check after 1000 steps.
+    JS_RequestInterrupt(JS_GetRuntime(context));
+    return 0;
+  }
+};
+
+class ScriptParserStopTest : public testing::TestWithParam<std::string_view> {};
+
+/// @test The parser keeps the error of the time limit at each token where it can be stopped.
+TEST_P(ScriptParserStopTest, TheErrorStaysAtEachToken) {
+  const auto engine = ScriptEngine::Create({.limits = {.runTime = std::chrono::hours(1)}});
+  ASSERT_THAT(engine, NotNull());
+  int check = 0;
+  std::vector<int> checksWithAnotherError;
+  EXPECT_THAT(engine->call([&](JSContext* context) {
+    JSRuntime* const runtime = JS_GetRuntime(context);
+    for (;; ++check) {
+      StopAtCheck stop{.checksBefore = check};
+      JS_SetInterruptHandler(runtime, &StopAtCheck::Check, &stop);
+      JS_RequestInterrupt(runtime);
+      const bool succeeded = EvaluateCode(context, GetParam(), JS_EVAL_FLAG_COMPILE_ONLY);
+      JS_SetInterruptHandler(runtime, nullptr, nullptr);
+      if (!stop.stopped) {
+        return succeeded;
+      }
+      if (succeeded || !HasErrorOfALimit(context)) {
+        checksWithAnotherError.push_back(check);
+      }
+      JS_FreeValue(context, JS_GetException(context));
+    }
+  }),
+              Eq(std::nullopt));
+  EXPECT_THAT(check, Gt(5));
+  EXPECT_THAT(checksWithAnotherError, IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(Scripts, ScriptParserStopTest,
+                         testing::Values(kCodeWithBrackets, "(y)/=2", "(y)/z/2", "({a: b} = c);",
+                                         "for ([a] of b);", "for (let {a} of [b]);",
+                                         "for (var i = (0); i < (1); ++i);", "(`a${(b)}c`)/d/e;",
+                                         "class A { static { (a); } [b] = (c) => c; }",
+                                         "async (a, [b] = c) => a;", "function f() { 'a'; (b); }",
+                                         "var {a, ...b} = c, [d = (e)] = f;"));
 
 TEST_F(ScriptEngineTest, StackTraceCutsLongFunctionNames) {
   EXPECT_THAT(engine->run({.code = "const f = () => null.x;"
@@ -473,6 +592,48 @@ TEST(ScriptEngine, ManySetsWithTheSameWeakKeyAreFreed) {
   EXPECT_THAT(engine->run({.code = "sets = Array.from({length: 20000}, () => new WeakSet([map]));"
                                    "sets = null;"}),
               Eq(std::nullopt));
+}
+
+/// @test The parser looks ahead at brackets. If it reaches the stack limit there, a script gets the
+/// error of the stack, and not a syntax error for code that is correct.
+TEST(ScriptStackTest, NestedCodeNeverGetsASyntaxErrorAtTheLimit) {
+  const auto engine = ScriptEngine::Create(
+      {.limits = {.memoryBytes = 256 * 1024 * 1024, .runTime = std::chrono::hours(1)}});
+  ASSERT_THAT(engine, NotNull());
+  // The number of variables moves the start of the parser in small steps.
+  ASSERT_THAT(engine->run({.code = R"js(
+    const nested = [
+      '(' + '{a:'.repeat(9999) + '1' + '}'.repeat(9999) + ')',
+      'function f(){'.repeat(9999) + '}'.repeat(9999),
+      '['.repeat(9999) + ']'.repeat(9999),
+      '('.repeat(9999) + '7' + ')'.repeat(9999),
+      '(a = '.repeat(9999) + '7' + ') => a'.repeat(9999)];
+    const small = ['[]\n7', '(0)\n7', '({a: 7}).a', '((p) => p)(7)', 'async (p) => p, 7',
+      '(([p], {q}) => p + q)([3], {q: 4})', 'for (const [p] of [[7]]) p',
+      'for (let i = 0; i < 1; i++) 7', '(function(p = 7) { return p; })()',
+      'var x; [x] = [7]; x', 'var {m: [q]} = {m: [7]}; q',
+      'var n = 7, g = () => { n = 8; }; (0)\ng;\nn'];
+    const results = new Set();
+    const add = (code) => {
+      let result;
+      try { result = String((0, eval)(code)); } catch (error) { result = String(error); }
+      results.add(result);
+    };
+    let left = 0;
+    const checkSmall = () => { if (left-- > 0) small.forEach(add); };
+    for (let count = 0; count < 160; count += 4) {
+      const variables = 'let v' + Array.from({length: count}, (_, i) => ', v' + i).join('') + ';';
+      const start = new Function('add', 'code', variables + 'add(code);');
+      nested.forEach((code) => start(add, code));
+      left = 12;
+      const down = new Function('check', variables + 'const down = () => {' + variables +
+                                'try { down(); } catch {} check(); }; return down;')(checkSmall);
+      try { down(); } catch {}
+    }
+  )js"}),
+              Eq(std::nullopt));
+  EXPECT_THAT(Evaluate(*engine, "[...results].sort().join('; ')"),
+              Eq("7; RangeError: Maximum call stack size exceeded"));
 }
 
 /// Each script makes a long chain of objects, and then the engine follows it. With a level of
@@ -757,15 +918,17 @@ class ScriptNestedCallTest : public ScriptEngineTest {
 protected:
   void SetUp() override {
     ScriptEngineTest::SetUp();
-    ASSERT_THAT(engine->call([this](JSContext* context) {
-      JS_SetContextOpaque(context, this);
-      const JSValue global = JS_GetGlobalObject(context);
-      const int result = JS_SetPropertyStr(context, global, "host",
-                                           JS_NewCFunction(context, &CallHost, "host", 0));
-      JS_FreeValue(context, global);
-      return result >= 0;
-    }),
+    ASSERT_THAT(engine->call([this](JSContext* context) { return addHost(context); }),
                 Eq(std::nullopt));
+  }
+
+  bool addHost(JSContext* context) {
+    JS_SetContextOpaque(context, this);
+    const JSValue global = JS_GetGlobalObject(context);
+    const int result =
+        JS_SetPropertyStr(context, global, "host", JS_NewCFunction(context, &CallHost, "host", 0));
+    JS_FreeValue(context, global);
+    return result >= 0;
   }
 
   static JSValue CallHost(JSContext* context, JSValueConst, int, JSValueConst*) {
@@ -817,6 +980,28 @@ TEST_F(ScriptNestedCallTest, InnerCallsShareTheTimeOfTheOutermostCall) {
   EXPECT_THAT(engine->run({.code = "for (let i = 0; i < 100; ++i) host()"}), Eq(std::nullopt));
   EXPECT_THAT(engine->run({.code = "for (let i = 0; i < 1100; ++i) host()"}),
               IsError(ScriptErrorType::TimeLimit));
+}
+
+/// @test The time limit can end the parser at each token. The host then always gets the error of
+/// the limit, and a script cannot call a function any more. The code is correct, so nothing else
+/// can lead to the catch block.
+TEST_F(ScriptNestedCallTest, NothingRunsAfterTheTimeLimitInTheParser) {
+  int hostCalls = 0;
+  host = [&] { ++hostCalls; };
+  for (const std::string_view body : {kCodeWithBrackets, std::string_view("(y)/z/2")}) {
+    const std::string code = "try { eval('() => {" + std::string(body) + "}'); } catch { host(); }";
+    for (int loops = 0; loops < 1000; ++loops) {
+      const auto limited =
+          ScriptEngine::Create({.limits = {.runTime = std::chrono::hours(1), .timeChecks = 0}});
+      ASSERT_THAT(limited, NotNull());
+      const std::optional<ScriptError> error = limited->call([&](JSContext* context) {
+        return addHost(context) && EvaluateCode(context, Loops(loops / 5, loops % 5)) &&
+               EvaluateCode(context, code);
+      });
+      ASSERT_THAT(error, IsError(ScriptErrorType::TimeLimit));
+    }
+  }
+  EXPECT_THAT(hostCalls, Eq(0));
 }
 
 TEST_F(ScriptNestedCallTest, WorkOfAFunctionCountsIfItChecksTheLimits) {

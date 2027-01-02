@@ -2329,6 +2329,24 @@ std::unique_ptr<CascadeAncestorFilter> MakeAncestorFilter(const Registry& regist
   const auto* provider = registry.ctx().find<CascadeAncestorFilters>();
   return provider && provider->create ? provider->create(registry, counters) : nullptr;
 }
+
+/// Record \ref RenderTreeState::lacksStylesheetRules for the style sheets of the cascade.
+void RecordLostStylesheetRules(Registry& registry, const DocumentLayerOrder* layers) {
+  auto* renderState = registry.ctx().find<RenderTreeState>();
+  if (renderState == nullptr) {
+    return;
+  }
+  bool lacksRules = layers != nullptr && layers->isRefused();
+  VisitCascadeStylesheets(
+      registry, layers, [&](const StylesheetComponent& stylesheet, Entity entity) {
+        lacksRules = lacksRules ||
+                     (stylesheet.lacksRules() && !stylesheet.isUserAgentStylesheet &&
+                      stylesheet.isActive() &&
+                      (stylesheet.isDocumentLinkedStylesheet || HasSvgNamespace(registry, entity)));
+        return !lacksRules;
+      });
+  renderState->lacksStylesheetRules = lacksRules;
+}
 }  // namespace
 
 /// Owns the serial-only operations for one synchronous cascade, including missing parents.
@@ -2348,6 +2366,7 @@ public:
     if (pass_.layers) {
       pass_.layers->reportRefusal(warnings);
     }
+    RecordLostStylesheetRules(registry, pass_.layers);
     pass_.ancestorFilter = ancestorFilter_.get();
     if (enableTestFilter) {
       testFilter_ = MakeAncestorFilter(registry, pass_.counters);

@@ -52,10 +52,6 @@ namespace {
 
 using Clock = std::chrono::high_resolution_clock;
 
-// ---------------------------------------------------------------------------
-// Inline SVG workloads (always available, no file I/O required).
-// ---------------------------------------------------------------------------
-
 /// Tiny workload: three basic shapes.
 constexpr std::string_view kSimpleShapesSvg = R"SVG(
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
@@ -110,29 +106,21 @@ constexpr std::string_view kComplexSvg = R"SVG(
 </svg>
 )SVG";
 
-// ---------------------------------------------------------------------------
-// Workload descriptor.
-// ---------------------------------------------------------------------------
-
 struct Workload {
   std::string name;
   std::string source;
 };
-
-// ---------------------------------------------------------------------------
-// Timing helpers.
-// ---------------------------------------------------------------------------
 
 /// Per-iteration timing sample.
 struct Sample {
   double parseMs = 0.0;
   double drawMs = 0.0;
   double snapshotMs = 0.0;
-  double settledMs = 0.0;
-  double retainedDrawMs = 0.0;
+  double settledMs = 0.0;       //!< From the start of the draw to the end of the snapshot readback.
+  double retainedDrawMs = 0.0;  //!< Second draw of the same, unchanged document.
   double retainedSnapshotMs = 0.0;
   double retainedSettledMs = 0.0;
-  double mutatedDrawMs = 0.0;
+  double mutatedDrawMs = 0.0;  //!< Median draw after a \ref DocumentMutator change.
   double mutatedSettledMs = 0.0;
   double gpuRenderPassMs = 0.0;
   double gpuTotalMs = 0.0;
@@ -157,10 +145,6 @@ Stats computeStats(std::vector<double>& values) {
   const double med = (n % 2 == 1) ? values[n / 2] : (values[n / 2 - 1] + values[n / 2]) / 2.0;
   return {med, values.front(), values.back()};
 }
-
-// ---------------------------------------------------------------------------
-// Configuration.
-// ---------------------------------------------------------------------------
 
 /// A font file to register as an `@font-face` rule on every parsed document, so text workloads can
 /// be measured against real document fonts instead of the built-in fallback.
@@ -228,7 +212,8 @@ void registerFontFaces(donner::svg::SVGDocument& document,
     face.familyName = donner::RcString(spec.family);
     donner::css::FontFaceSource source;
     source.kind = donner::css::FontFaceSource::Kind::Data;
-    // Application-supplied bytes named on the command line, not document-provided.
+    // INVARIANT: Trust only bytes that the user names on the command line. Font bytes from a
+    // document are untrusted input.
     source.trusted = true;
     source.payload = spec.data;
     face.sources.push_back(std::move(source));
@@ -252,10 +237,6 @@ std::string readFile(const std::filesystem::path& path) {
   file.read(data.data(), len);
   return data;
 }
-
-// ---------------------------------------------------------------------------
-// Mutate-every-frame workload.
-// ---------------------------------------------------------------------------
 
 /// Frames drawn per iteration in the mutate-every-frame phase. Enough that the phase reports a
 /// steady state rather than the first mutation's one-off costs.
@@ -294,10 +275,6 @@ private:
   bool movesText_ = true;
 };
 
-// ---------------------------------------------------------------------------
-// Benchmark driver.
-// ---------------------------------------------------------------------------
-
 struct PhaseStats {
   Stats parse;
   Stats draw;
@@ -308,7 +285,7 @@ struct PhaseStats {
   Stats retainedSettled;
   Stats mutatedDraw;
   Stats mutatedSettled;
-  Stats gpuRenderPass;
+  Stats gpuRenderPass;  //!< Zero until the renderer reports GPU timestamps, like \ref gpuTotal.
   Stats gpuTotal;
   /// What the mutate-every-frame phase changed, for labelling its rows.
   const char* mutation = "";
@@ -324,7 +301,6 @@ PhaseStats benchmarkWorkload(const Workload& workload, donner::svg::RendererGeod
   for (int i = 0; i < total; ++i) {
     Sample s;
 
-    // -- Parse --
     auto t0 = Clock::now();
     donner::ParseWarningSink warningSink = donner::ParseWarningSink::Disabled();
     auto result = donner::svg::parser::SVGParser::ParseSVG(workload.source, warningSink);
@@ -339,27 +315,23 @@ PhaseStats benchmarkWorkload(const Workload& workload, donner::svg::RendererGeod
     donner::svg::SVGDocument doc = std::move(result.result());
     registerFontFaces(doc, cfg.fontFaces);
 
-    // -- Draw through snapshot readback (settled wall-clock) --
     const auto settledStart = Clock::now();
     t0 = settledStart;
     renderer.draw(doc);
     t1 = Clock::now();
     s.drawMs = toMs(t1 - t0);
 
-    // -- GPU timings --
     auto gpu = renderer.lastFrameTimings();
     s.gpuRenderPassMs = static_cast<double>(gpu.renderPassNs) / 1e6;
     s.gpuTotalMs = static_cast<double>(gpu.totalGpuNs) / 1e6;
 
-    // -- Snapshot (GPU readback) --
     t0 = Clock::now();
     auto bitmap = renderer.takeSnapshot();
     t1 = Clock::now();
     s.snapshotMs = toMs(t1 - t0);
     s.settledMs = toMs(t1 - settledStart);
-    (void)bitmap;  // Discard - we only care about timing.
+    (void)bitmap;
 
-    // -- Retained second draw on the same document (unchanged eligible scene) --
     const auto retainedStart = Clock::now();
     t0 = retainedStart;
     renderer.draw(doc);
@@ -372,7 +344,6 @@ PhaseStats benchmarkWorkload(const Workload& workload, donner::svg::RendererGeod
     s.retainedSettledMs = toMs(t1 - retainedStart);
     (void)bitmap;
 
-    // -- Mutate every frame (the editor's drag/typing loop) --
     DocumentMutator mutator(doc);
     mutationDescription = mutator.description();
     std::vector<double> mutatedDraws;
@@ -396,7 +367,6 @@ PhaseStats benchmarkWorkload(const Workload& workload, donner::svg::RendererGeod
     samples.push_back(s);
   }
 
-  // Discard warmup samples.
   std::vector<double> parseVals, drawVals, snapVals, settledVals, retainedDrawVals,
       retainedSnapVals, retainedSettledVals, mutatedDrawVals, mutatedSettledVals, gpuRpVals,
       gpuTotVals;
@@ -447,20 +417,18 @@ void printPhase(const char* label, const Stats& stats) {
               stats.max);
 }
 
+/// Load the inline scenes, the default files and \p extraFiles. `gradient_grid.svg` interleaves 96
+/// shapes, two thirds painted by a linear or radial gradient of their own and the rest solid. It
+/// covers a long run of mixed paints, which the other scenes do not have.
 std::vector<Workload> BuildWorkloads(const std::vector<std::string>& extraFiles) {
-  // -- Build workload list --
   std::vector<Workload> workloads;
   workloads.push_back({"simple_shapes (inline)", std::string(kSimpleShapesSvg)});
   workloads.push_back({"moderate_paths (inline)", std::string(kModerateSvg)});
   workloads.push_back({"complex_scene (inline)", std::string(kComplexSvg)});
 
-  // Default file workloads (available via the `data` BUILD attribute).
   const std::vector<std::string> defaultFiles = {
       "donner/svg/renderer/testdata/Ghostscript_Tiger.svg",
       "donner/svg/renderer/testdata/lion.svg",
-      // Gradient-heavy grid: 96 shapes, two thirds painted by their own linear
-      // or radial gradient and the rest solid, interleaved. Covers the
-      // paint-heterogeneous run that the solid-and-stroke scenes above do not.
       "donner/svg/renderer/benchmarks/testdata/gradient_grid.svg",
   };
 
@@ -500,7 +468,6 @@ int main(int argc, char* argv[]) {
 
   const auto workloads = BuildWorkloads(extraFiles);
 
-  // -- Create device and renderer --
   auto device = donner::geode::GeodeDevice::CreateHeadless();
   if (!device) {
     std::fprintf(stderr, "error: failed to create GeodeDevice (no GPU?)\n");
@@ -511,19 +478,18 @@ int main(int argc, char* argv[]) {
   donner::svg::RendererGeode renderer(sharedDevice, /*verbose=*/false);
   renderer.enableTimestamps(true);
 
-  // -- Header --
   std::printf("=== Geode Renderer Benchmark ===\n");
   std::printf("backend=RendererGeode (WebGPU/Slug)\n");
   std::printf("iterations=%d  warmup=%d\n\n", cfg.iterations, cfg.warmup);
 
-  // -- Run workloads --
   std::vector<double> drawMedians;
   drawMedians.reserve(workloads.size());
 
   for (const auto& workload : workloads) {
     std::printf("SVG: %s (%zu bytes)\n", workload.name.c_str(), workload.source.size());
 
-    // Reset readback stats so each workload reports its own snapshot wait.
+    // INVARIANT: Discard the stats collected so far, or they count as snapshot waits of this
+    // workload.
     (void)renderer.consumeReadbackStats();
 
     PhaseStats ps = benchmarkWorkload(workload, renderer, cfg);
@@ -537,7 +503,6 @@ int main(int argc, char* argv[]) {
     std::printf("  Mutating:  %s\n", ps.mutation);
     printPhase("Mut-Draw:", ps.mutatedDraw);
     printPhase("Mut-Settled:", ps.mutatedSettled);
-    // Zero until the renderer reports GPU timestamps.
     if (ps.gpuRenderPass.max > 0.0 || ps.gpuTotal.max > 0.0) {
       printPhase("GPU-RP:", ps.gpuRenderPass);
       printPhase("GPU-Tot:", ps.gpuTotal);
@@ -567,7 +532,6 @@ int main(int argc, char* argv[]) {
     }
   }
 
-  // -- Summary --
   if (!drawMedians.empty()) {
     double logSum = 0.0;
     for (double m : drawMedians) {
