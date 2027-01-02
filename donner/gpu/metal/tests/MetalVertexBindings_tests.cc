@@ -331,7 +331,7 @@ TEST_P(MetalVertexBindingTransitions, PipelineSwitchesUnusedSlotsAndComputeKeepR
   ASSERT_THAT(commands, HasResult());
   auto serial = device_->submit(std::move(commands).result());
   ASSERT_THAT(serial, HasResult());
-  ASSERT_THAT(device_->waitForSerial(serial.result(), 5.0), testing::IsTrue());
+  ASSERT_THAT(device_->waitForSerial(serial.result(), kHangGuardSeconds), testing::IsTrue());
   compare(firstReadback, 16, 4, 0);
   compare(computeReadback, 2, 1, 1);
   compare(finalReadback, 16, 4, 2);
@@ -403,7 +403,7 @@ TEST_F(MetalVertexBindingsTest, ActiveVertexOffsetAndIdentityChangesAloneUpdateT
   ASSERT_THAT(commands, HasResult());
   auto serial = device_->submit(std::move(commands).result());
   ASSERT_THAT(serial, HasResult());
-  ASSERT_THAT(device_->waitForSerial(serial.result(), 5.0), testing::IsTrue());
+  ASSERT_THAT(device_->waitForSerial(serial.result(), kHangGuardSeconds), testing::IsTrue());
   const auto data = device_->readBackBuffer(pixels);
   ASSERT_THAT(data, HasResult());
   svg::RendererBitmap actual;
@@ -517,7 +517,7 @@ TEST_F(MetalVertexBindingsTest, EverySupportedVertexSlotContributesToThePixels) 
   ASSERT_THAT(commands, HasResult());
   auto serial = device_->submit(std::move(commands).result());
   ASSERT_THAT(serial, HasResult());
-  ASSERT_THAT(device_->waitForSerial(serial.result(), 5.0), testing::IsTrue());
+  ASSERT_THAT(device_->waitForSerial(serial.result(), kHangGuardSeconds), testing::IsTrue());
   const auto data = device_->readBackBuffer(pixels);
   ASSERT_THAT(data, HasResult());
   svg::RendererBitmap actual;

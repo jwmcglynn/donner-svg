@@ -932,6 +932,10 @@ public:
     const FileOffset orderOffset =
         child.sourceStartOffset().value_or(FileOffset::Offset(nextStylesheetOrder_++));
     components::AttachExternalStylesheet(child.entityHandle(), *spec, orderOffset);
+    if (spec->isRefused) {
+      context_.addWarning(ParseDiagnostic::Warning(
+          "Too many pseudo-attributes in <?xml-stylesheet?>; it is ignored", orderOffset));
+    }
     return true;
   }
 

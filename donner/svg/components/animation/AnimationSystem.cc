@@ -8,6 +8,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <tuple>
 #include <unordered_set>
 #include <vector>
 
@@ -128,6 +129,7 @@ struct AnimationSamplePosition {
   double iteration = 0;
   double sampleTime = 0;
   double beginTime = 0;
+  std::size_t activationRank = 0;
   bool repeatingContentEnded = false;
   AnimationPhase phase = AnimationPhase::Before;
 };
@@ -178,8 +180,18 @@ std::optional<AnimationSamplePosition> SamplePositionAtTime(const AnimationState
       .iteration = iteration,
       .sampleTime = cappedTime,
       .beginTime = selected->begin,
+      .activationRank = selected->activationRank,
       .repeatingContentEnded = sampleTime >= selected->begin + selected->repeatDuration,
       .phase = phase};
+}
+
+/// Whether \p first has a lower priority than \p second, which are both an
+/// \ref AnimationSamplePosition or an \ref AnimationStateComponent. See
+/// https://www.w3.org/TR/2001/REC-smil-animation-20010904/#AnimationSandwichModel
+template <typename Activation>
+bool ActivatesBefore(const Activation& first, const Activation& second) {
+  return std::tie(first.beginTime, first.activationRank) <
+         std::tie(second.beginTime, second.activationRank);
 }
 
 bool IsPartialFrozenToOnly(const AnimationSamplePosition& sample,
@@ -283,12 +295,6 @@ Entity ResolveAuthoredAnimationTarget(Registry& registry, Entity entity,
   }
   return resolveTargetByHrefOrParent(registry, entity, std::string(std::string_view(*href)),
                                      budget);
-}
-
-/// Whether an empty string is a value of \p attribute, rather than the absence of a value.
-bool AcceptsEmptyValue(std::string_view attribute) {
-  return attribute == "href" || attribute == "xlink:href" || attribute == "result" ||
-         attribute == "d" || attribute == "gradientTransform" || attribute == "patternTransform";
 }
 
 bool IsValidAnimateMotionTarget(const Registry& registry, Entity target) {
@@ -449,15 +455,8 @@ std::optional<std::vector<FrozenLowerLayer>> CollectFrozenLowerLayers(
     Registry& registry, std::span<const Entity> documentAnimations, Entity upperAnimation,
     const AnimationSamplePosition& upperSample, Entity target, std::string_view attribute,
     bool contextualOnly, AnimationResourceBudget& budget) {
-  const auto upperOrder =
-      std::find(documentAnimations.begin(), documentAnimations.end(), upperAnimation);
-  if (upperOrder == documentAnimations.end()) {
-    return std::vector<FrozenLowerLayer>{};
-  }
-
   std::vector<FrozenLowerLayer> result;
-  for (auto it = documentAnimations.begin(); it != documentAnimations.end(); ++it) {
-    const Entity entity = *it;
+  for (const Entity entity : documentAnimations) {
     if (entity == upperAnimation || !budget.reserveReferenceWork(attribute.size() + 1)) {
       if (budget.rejected()) {
         return std::nullopt;
@@ -481,15 +480,14 @@ std::optional<std::vector<FrozenLowerLayer>> CollectFrozenLowerLayers(
     }
     const auto sample = SamplePositionAtTime(state, registry.get<AnimationTimingComponent>(entity),
                                              upperSample.sampleTime);
-    if (!sample || sample->beginTime > upperSample.beginTime ||
-        (sample->beginTime == upperSample.beginTime && it >= upperOrder)) {
+    if (!sample || !ActivatesBefore(*sample, upperSample)) {
       continue;
     }
     result.push_back(FrozenLowerLayer{
         .entity = entity, .sample = *sample, .set = set, .value = value, .transform = transform});
   }
-  std::stable_sort(result.begin(), result.end(), [](const auto& first, const auto& second) {
-    return first.sample.beginTime < second.sample.beginTime;
+  std::sort(result.begin(), result.end(), [](const auto& first, const auto& second) {
+    return ActivatesBefore(first.sample, second.sample);
   });
   return result;
 }
@@ -584,7 +582,7 @@ std::optional<UnderlyingValue> RebuildFrozenUnderlyingValue(
     if (!sampled) {
       continue;
     }
-    if (sampled->second.empty() && !AcceptsEmptyValue(sampled->first)) {
+    if (sampled->second.empty() && !AcceptsEmptyAnimationValue(sampled->first)) {
       continue;
     }
     if (!budget.reserveOutput(sampled->second.size())) {
@@ -667,7 +665,7 @@ std::optional<std::pair<std::string, std::string>> SampleOrdinaryOverride(
                                 transformComp, underlying, context, &budget);
   }
   auto motionSample = SampleAnimationMotion(registry, entity, *motionComp, sample.progress,
-                                            sample.iteration, budget);
+                                            sample.iteration, context, budget);
   std::string& motion = motionSample.transform;
   const auto [base, inserted] = motionBases.tryEmplace(target, underlying);
   const std::string& prefix = motionSample.additive ? underlying : base->second;
@@ -686,7 +684,7 @@ bool StoreAnimationOverride(Registry& registry, Entity target,
   if (!sampled) {
     return true;
   }
-  if (sampled->second.empty() && !AcceptsEmptyValue(sampled->first)) {
+  if (sampled->second.empty() && !AcceptsEmptyAnimationValue(sampled->first)) {
     return true;
   }
   if (!budget.reserveOutput(sampled->second.size())) {
@@ -765,6 +763,20 @@ bool ProcessAnimation(Registry& registry, Entity entity, double documentTime,
       registry, state.targetEntity, std::move(sampled),
       IsCombinedAnimationValue(valueComp, sample->iteration, underlyingValue->combined),
       resourceBudget);
+}
+
+/// \ref ProcessAnimation, which also records whether a limit refused a value of \p entity.
+bool ProcessAnimationAndRecordLoss(Registry& registry, Entity entity, double documentTime,
+                                   AnimationResourceBudget& resourceBudget,
+                                   VectorMap<Entity, std::string>& motionBases,
+                                   ContextualRecipes& recipes,
+                                   std::span<const Entity> documentAnimations) {
+  const std::size_t refusedBefore = resourceBudget.refusedValues();
+  const bool isWithinLimits = ProcessAnimation(registry, entity, documentTime, resourceBudget,
+                                               motionBases, recipes, documentAnimations);
+  registry.get<AnimationStateComponent>(entity).lacksValue =
+      resourceBudget.refusedValues() != refusedBefore;
+  return isWithinLimits;
 }
 
 void ClearSampledAnimationValues(Registry& registry, VectorSet<Entity>* invalidatedText = nullptr) {
@@ -978,17 +990,18 @@ bool HasSvgName(Registry& registry, Entity entity, const donner::components::Tre
 /// \ref IsAnimationInSvgNamespace that, unless \p results is null, ends at an element in it and
 /// adds the elements before that one.
 bool FindInSvgNamespace(Registry& registry, Entity entity, SvgNamespaceResults* results) {
+  constexpr std::size_t kMaximumDepth = 4096;
   std::vector<Entity> asked;
-  const auto finish = [&](bool result) {
-    for (const Entity element : asked) {
-      results->emplace(element, result);
+  const auto finish = [&](bool result, std::size_t depthOfKnown = 0) {
+    for (std::size_t i = 0; i < asked.size(); ++i) {
+      results->emplace(asked[i], result ? depthOfKnown + asked.size() - i : 0);
     }
-    return result;
+    return result && depthOfKnown + asked.size() <= kMaximumDepth;
   };
-  for (std::size_t depth = 0; depth < 4096; ++depth) {
+  for (std::size_t depth = 0; depth < kMaximumDepth; ++depth) {
     if (results != nullptr) {
       if (const auto it = results->find(entity); it != results->end()) {
-        return finish(it->second);
+        return finish(it->second != 0, it->second);
       }
       asked.push_back(entity);
     }
@@ -1245,9 +1258,9 @@ void AnimationSystem::advance(Registry& registry, double documentTime,
     return;
   }
   const std::vector<Entity> documentAnimations = animations;
-  std::stable_sort(animations.begin(), animations.end(), [&](Entity first, Entity second) {
-    return registry.get<AnimationStateComponent>(first).beginTime <
-           registry.get<AnimationStateComponent>(second).beginTime;
+  std::sort(animations.begin(), animations.end(), [&](Entity first, Entity second) {
+    return ActivatesBefore(registry.get<AnimationStateComponent>(first),
+                           registry.get<AnimationStateComponent>(second));
   });
   std::stable_partition(animations.begin(), animations.end(), [&](Entity entity) {
     return !registry.all_of<AnimateMotionComponent>(entity);
@@ -1271,8 +1284,8 @@ void AnimationSystem::advance(Registry& registry, double documentTime,
       recipes.clear();
       publishedRecipes = true;
     }
-    if (!ProcessAnimation(registry, animations[index], documentTime, resourceBudget, motionBases,
-                          recipes, documentAnimations)) {
+    if (!ProcessAnimationAndRecordLoss(registry, animations[index], documentTime, resourceBudget,
+                                       motionBases, recipes, documentAnimations)) {
       ClearSampledAnimationValues(registry, &invalidatedText);
       recipes.clear();
       publishedRecipes = true;

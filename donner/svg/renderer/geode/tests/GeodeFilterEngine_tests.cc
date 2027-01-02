@@ -292,7 +292,8 @@ protected:
     }
     const uint64_t serial = device_->runtimeDevice().lastSubmittedSerial();
     if (serial != 0 && !device_->isDeviceLost()) {
-      EXPECT_THAT(device_->runtimeDevice().waitForSerial(serial, 5.0), testing::IsTrue());
+      EXPECT_THAT(device_->runtimeDevice().waitForSerial(serial, gpu::kHangGuardSeconds),
+                  testing::IsTrue());
     }
   }
 

@@ -85,6 +85,8 @@ public:
     SelectionChromeSnapshot chrome;
     bool pathBoundsCoverFrame = false;
     std::vector<Box2d> paintBoundsDoc;
+    /// Selection box with strokes included. The box without them is in \ref chrome.
+    std::vector<Box2d> selectionPaintBoundsDoc;
   };
   /// Additional annotation geometry anchored to a captured object or its independent ancestor.
   struct Adornment {

@@ -201,7 +201,7 @@ Legend: `☐` Not started, `🧩` Stub only, `🟡` Implemented/tested (Rust com
 | `Mask::image` | `Mask::image` | 🟢 | Line-by-line audited: Rust `[u8;2] image` maps directly to C++ `std::array<uint8_t,2> image` |
 | `Mask::bounds` | `Mask::bounds` | 🟢 | Line-by-line audited: Rust `ScreenIntRect bounds` maps directly to C++ `ScreenIntRect bounds` |
 | `Mask::row_bytes` | `Mask::rowBytes` | 🟢 | Line-by-line audited: Rust `u32 row_bytes` maps to C++ `uint32_t rowBytes` (name-only casing change) |
-| `Blitter::blit_h` | `Blitter::blitH` | 🟢 | Line-by-line audited: default implementation is unreachable/abort in both Rust and C++; call-sequence diagnostics upgraded in `BlitterTest.OverridableMethodsReceiveCalls` |
+| `Blitter::blit_h` | `Blitter::blitH` | 🟢 | Line-by-line audited: default implementation is unreachable/abort in both Rust and C++ |
 | `Blitter::blit_anti_h` | `Blitter::blitAntiH` | 🟢 | Line-by-line audited: default implementation is unreachable/abort in both Rust and C++ |
 | `Blitter::blit_v` | `Blitter::blitV` | 🟢 | Line-by-line audited: default implementation is unreachable/abort in both Rust and C++ |
 | `Blitter::blit_anti_h2` | `Blitter::blitAntiH2` | 🟢 | Line-by-line audited: default implementation is unreachable/abort in both Rust and C++ |

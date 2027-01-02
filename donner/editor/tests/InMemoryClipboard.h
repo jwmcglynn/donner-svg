@@ -1,16 +1,8 @@
 #pragma once
 /// @file
 ///
-/// Header-only in-memory implementation of ClipboardInterface. Stores
+/// Header-only in-memory implementation of ClipboardInterface for tests. Stores
 /// a single std::string in the object - no OS / ImGui interaction.
-///
-/// Useful in two places:
-///   * Headless unit tests for TextEditorCore (the usual consumer).
-///   * Non-ImGui hosts that want the same copy/cut/paste semantics
-///     without pulling in an ImGui dependency.
-///
-/// Lives in the main donner/editor/ directory (not tests/) so that
-/// production headless contexts can link against it.
 
 #include <string>
 #include <string_view>

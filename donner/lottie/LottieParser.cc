@@ -1276,16 +1276,7 @@ std::optional<LottieError> ParseAssets(const JsonValue* assetsJson, std::vector<
 }
 
 LottieError::Code MapJsonErrorCode(JsonError::Code code) {
-  switch (code) {
-    case JsonError::Code::InputTooLarge:
-    case JsonError::Code::NestingTooDeep:
-    case JsonError::Code::TooManyNodes:
-    case JsonError::Code::StringTooLong:
-    case JsonError::Code::TotalStringsTooLarge:
-    case JsonError::Code::TooManyObjectMembers:
-    case JsonError::Code::TooManyArrayElements: return LottieError::Code::LimitExceeded;
-    default: return LottieError::Code::InvalidJson;
-  }
+  return IsLimit(code) ? LottieError::Code::LimitExceeded : LottieError::Code::InvalidJson;
 }
 
 std::optional<LottieError> ValidateCompositionTiming(const JsonValue& root,
