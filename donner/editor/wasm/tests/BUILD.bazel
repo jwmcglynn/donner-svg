@@ -1057,6 +1057,7 @@ js_test(
         "BUILD.bazel",
         "editor_browser_test.bzl",
         ":node_modules/@playwright/test",
+        ":node_modules/pngjs",
         "//:.github/workflows/editor_wasm.yml",
         "//:.github/workflows/perf.yml",
         "//:MODULE.bazel",
