@@ -1206,13 +1206,16 @@ test(
         eventDeferrals: 0,
       },
     };
+    // A browser sends a copy of the result, so the copy has the prototypes of the test.
     const evaluateIn = (scope, nowMs) => ({
       evaluate: (fn) =>
         Promise.resolve(
-          vm.runInNewContext(`(${fn.toString()})()`, {
-            window: scope,
-            performance: { timeOrigin: kPageOrigin, now: () => nowMs },
-          }),
+          structuredClone(
+            vm.runInNewContext(`(${fn.toString()})()`, {
+              window: scope,
+              performance: { timeOrigin: kPageOrigin, now: () => nowMs },
+            }),
+          ),
         ),
     });
 
@@ -1269,7 +1272,10 @@ test("lastDeferralReason names the cause of the latest deferral from read-only s
     "held-drag-submission-limit",
   );
   assert.equal(
-    lastDeferralReason(base, dragProgressForTest({ admission: 1, submissionLimit: 3 })),
+    lastDeferralReason(
+      base,
+      dragProgressForTest({ admission: 1, submissionLimit: 3, heldDragDeferrals: 0 }),
+    ),
     "submission-limit",
   );
   assert.equal(
