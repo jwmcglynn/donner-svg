@@ -2269,7 +2269,8 @@ void ExpectCaretAndClickAtStop(EditorApp& app, TextTool& tool, std::string_view 
                                const ExpectedCaretStop& stop) {
   MoveCaretToIndex(app, tool, stop.caretIndex);
   const std::optional<TextTool::EditingChrome> chrome = tool.editingChrome(app);
-  ASSERT_TRUE(chrome.has_value()) << "input=" << inputLabel << " caretIndex=" << stop.caretIndex;
+  ASSERT_THAT(chrome, testing::Optional(testing::_))
+      << "input=" << inputLabel << " caretIndex=" << stop.caretIndex;
   const double drawnX = chrome->caretTopDoc.x;
   EXPECT_THAT(drawnX, testing::DoubleNear(stop.expectedX, 1e-6))
       << "input=" << inputLabel << " caretIndex=" << stop.caretIndex
@@ -2288,7 +2289,7 @@ void ExpectCaretAndClickAtStop(EditorApp& app, TextTool& tool, std::string_view 
         << ") expectedCaretIndex=" << stop.caretIndex << " actualCaretIndex=" << tool.caretIndex();
   }
   const std::optional<TextTool::EditingChrome> afterClick = tool.editingChrome(app);
-  ASSERT_TRUE(afterClick.has_value()) << "input=" << inputLabel;
+  ASSERT_THAT(afterClick, testing::Optional(testing::_)) << "input=" << inputLabel;
   EXPECT_THAT(afterClick->caretTopDoc.x, testing::DoubleNear(stop.expectedX, 1e-6))
       << "input=" << inputLabel << " clickAt=(" << clickPoint.x << ", " << clickPoint.y
       << ") expectedX=" << stop.expectedX << " actualX=" << afterClick->caretTopDoc.x;
@@ -2300,7 +2301,8 @@ void ExpectSingleCharSelectionX(EditorApp& app, TextTool& tool, std::string_view
   MoveCaretToIndex(app, tool, logicalIndex);
   tool.moveCaret(app, TextTool::CaretMove::Right, /*extendSelection=*/true);
   const std::optional<TextTool::EditingChrome> chrome = tool.editingChrome(app);
-  ASSERT_TRUE(chrome.has_value()) << "input=" << inputLabel << " logicalIndex=" << logicalIndex;
+  ASSERT_THAT(chrome, testing::Optional(testing::_))
+      << "input=" << inputLabel << " logicalIndex=" << logicalIndex;
   ASSERT_THAT(chrome->selectionQuadsDoc, testing::SizeIs(1))
       << "input=" << inputLabel << " logicalIndex=" << logicalIndex;
   EXPECT_THAT(chrome->selectionQuadsDoc[0][0].x, testing::DoubleNear(expectedMinX, 1e-6))
@@ -2348,7 +2350,8 @@ void VerifyRtlTwoLineCaretSelectionAndClick(EditorApp& app, TextTool& tool,
   MoveCaretToIndex(app, tool, 5u);
   tool.insertNewline(app);
   const std::optional<TextTool::EditingChrome> emptyLineChrome = tool.editingChrome(app);
-  ASSERT_TRUE(emptyLineChrome.has_value()) << "input=" << inputLabel << " empty third line";
+  ASSERT_THAT(emptyLineChrome, testing::Optional(testing::_))
+      << "input=" << inputLabel << " empty third line";
   EXPECT_THAT(emptyLineChrome->caretTopDoc.x, testing::DoubleNear(originX, 1e-6))
       << "input=" << inputLabel << " caretIndex=6 (empty line) expectedX=" << originX
       << " actualX=" << emptyLineChrome->caretTopDoc.x;
