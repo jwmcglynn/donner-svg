@@ -1,0 +1,247 @@
+load("//build_defs:rules.bzl", "donner_cc_library", "donner_cc_test")
+load("//donner/editor:editor_product_config.bzl", "editor_cc_binary", "editor_cc_test")
+
+package(default_visibility = ["//visibility:public"])
+
+donner_cc_library(
+    name = "editor_model",
+    srcs = [
+        "EditorCommand.cc",
+        "EditorModel.cc",
+        "EditorProject.cc",
+        "EditorSceneSerializer.cc",
+    ],
+    hdrs = [
+        "EditorCommand.h",
+        "EditorModel.h",
+        "EditorProject.h",
+        "EditorSceneSerializer.h",
+        "EditorTypes.h",
+    ],
+    deps = [
+        "//donner/base",
+        "//donner/base/json",
+        "//donner/engine/core",
+    ],
+)
+
+donner_cc_library(
+    name = "editor_panels",
+    srcs = [
+        "EditorPanels.cc",
+        "EngineDockLayout.cc",
+    ],
+    hdrs = [
+        "EditorPanels.h",
+        "EngineDockLayout.h",
+    ],
+    deps = [
+        ":editor_model",
+        "//donner/editor:editor_theme",
+        "//donner/editor:imgui_headers",
+        "@imgui",
+    ],
+)
+
+donner_cc_library(
+    name = "scene_viewport",
+    srcs = [
+        "SceneViewport.cc",
+    ],
+    hdrs = [
+        "SceneViewport.h",
+    ],
+    deps = [
+        ":editor_model",
+        ":editor_panels",
+        "//donner/base",
+        "//donner/editor:editor_theme",
+        "//donner/editor:imgui_headers",
+        "//donner/engine/core",
+        "@imgui",
+    ],
+)
+
+donner_cc_library(
+    name = "tile_painter",
+    srcs = [
+        "TilePainter.cc",
+    ],
+    hdrs = [
+        "TilePainter.h",
+    ],
+    deps = [
+        ":editor_model",
+        ":editor_panels",
+        ":scene_viewport",
+        "//donner/editor:editor_theme",
+        "//donner/editor:imgui_headers",
+        "@imgui",
+    ],
+)
+
+donner_cc_library(
+    name = "embedded_svg_editor",
+    srcs = [
+        "EmbeddedSvgEditor.cc",
+    ],
+    hdrs = [
+        "EmbeddedSvgEditor.h",
+    ],
+    variant_neutral = False,
+    deps = [
+        ":editor_model",
+        ":scene_viewport",
+        "//donner/base",
+        "//donner/editor:document_sync_controller",
+        "//donner/editor:editor_app",
+        "//donner/editor:editor_theme",
+        "//donner/editor:imgui_headers",
+        "//donner/editor:layers_panel",
+        "//donner/editor:select_tool",
+        "//donner/editor:text_editor",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "//donner/svg/renderer",
+        "@imgui",
+    ],
+)
+
+donner_cc_library(
+    name = "play_mode",
+    srcs = [
+        "EditorPlayController.cc",
+    ],
+    hdrs = [
+        "EditorPlayController.h",
+        "GameModule.h",
+    ],
+    deps = [
+        ":editor_model",
+        ":editor_panels",
+        ":scene_viewport",
+        "//donner/engine/core",
+    ],
+)
+
+donner_cc_library(
+    name = "engine_editor_app",
+    srcs = [
+        "DemoProject.cc",
+        "EngineEditorApp.cc",
+        "ImGuiSoftwareRasterizer.cc",
+    ],
+    hdrs = [
+        "DemoProject.h",
+        "EngineEditorApp.h",
+        "ImGuiSoftwareRasterizer.h",
+    ],
+    variant_neutral = False,
+    deps = [
+        ":editor_model",
+        ":editor_panels",
+        ":embedded_svg_editor",
+        ":play_mode",
+        ":scene_viewport",
+        ":tile_painter",
+        "//donner/editor:editor_theme",
+        "//donner/editor:imgui_headers",
+        "@imgui",
+    ],
+)
+
+editor_cc_binary(
+    name = "engine_editor",
+    srcs = [
+        "engine_editor_main.cc",
+    ],
+    renderer_backend = "tiny_skia",
+    deps = [
+        ":engine_editor_app",
+    ],
+)
+
+donner_cc_test(
+    name = "editor_model_tests",
+    srcs = [
+        "tests/EditorModel_tests.cc",
+    ],
+    deps = [
+        ":editor_model",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "editor_panels_tests",
+    srcs = [
+        "tests/EditorPanels_tests.cc",
+    ],
+    deps = [
+        ":editor_panels",
+        "//donner/editor:editor_theme",
+        "//donner/editor:imgui_headers",
+        "@com_google_gtest//:gtest_main",
+        "@imgui",
+    ],
+)
+
+donner_cc_test(
+    name = "scene_viewport_tests",
+    srcs = [
+        "tests/SceneViewport_tests.cc",
+    ],
+    deps = [
+        ":scene_viewport",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "tile_painter_tests",
+    srcs = [
+        "tests/TilePainter_tests.cc",
+    ],
+    deps = [
+        ":tile_painter",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+editor_cc_test(
+    name = "embedded_svg_editor_tests",
+    srcs = [
+        "tests/EmbeddedSvgEditor_tests.cc",
+    ],
+    renderer_backend = "tiny_skia",
+    deps = [
+        ":embedded_svg_editor",
+        "//donner/editor:editor_theme",
+        "//donner/editor:imgui_headers",
+        "@com_google_gtest//:gtest_main",
+        "@imgui",
+    ],
+)
+
+donner_cc_test(
+    name = "play_mode_tests",
+    srcs = [
+        "tests/PlayMode_tests.cc",
+    ],
+    deps = [
+        ":play_mode",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+editor_cc_test(
+    name = "engine_editor_app_tests",
+    srcs = [
+        "tests/EngineEditorApp_tests.cc",
+    ],
+    renderer_backend = "tiny_skia",
+    deps = [
+        ":engine_editor_app",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
