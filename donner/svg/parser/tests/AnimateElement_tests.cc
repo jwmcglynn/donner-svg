@@ -4,14 +4,18 @@
 #include <algorithm>
 #include <limits>
 #include <optional>
+#include <ostream>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/tests/ScopedCommaDecimalGlobalLocale.h"
+#include "donner/css/Color.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGPathElement.h"
 #include "donner/svg/SVGRectElement.h"
@@ -1608,6 +1612,15 @@ TEST(SVGAnimateElement, PacedValuesUseDistanceAndIgnoreKeyTimes) {
               testing::Optional(testing::StrEq("50")));
 }
 
+TEST(SVGAnimateElement, PacedColorsUseDistance) {
+  auto document = parseSVGWithExperimental(R"(
+    <svg xmlns="http://www.w3.org/2000/svg"><rect id="r">
+      <animate attributeName="fill" values="#000000;#330000;#ff0000" calcMode="paced" dur="2s"/>
+    </rect></svg>)");
+  EXPECT_THAT(getAnimatedValue(document, "#r", "fill", 1.0),
+              testing::Optional(testing::StrEq("#800000")));
+}
+
 TEST(SVGAnimateElement, SplineUsesBezierTimeInversion) {
   auto document = parseSVGWithExperimental(R"(
     <svg xmlns="http://www.w3.org/2000/svg"><rect id="r">
@@ -2541,6 +2554,19 @@ TEST(AnimationValueMath, LongLengthListsWithAndWithoutEscapes) {
   }
 }
 
+TEST(AnimationValueMath, ColorAttributesAreThePropertiesWithColors) {
+  const PropertyRegistry registry;
+  PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>(
+      [properties = registry.allProperties()](auto i) {
+        const auto& property = std::get<i>(properties);
+        using Value = typename std::decay_t<decltype(property.get())>::value_type;
+        EXPECT_EQ(components::IsColorAttribute(property.name),
+                  (std::is_same_v<Value, css::Color> || std::is_same_v<Value, PaintServer>))
+            << property.name;
+      });
+  EXPECT_FALSE(components::IsColorAttribute("class"));
+}
+
 TEST(AnimationValueMath, NumberAttributesRefuseNumbersOutOfRange) {
   components::AnimationValueContext numbers;
   numbers.maximumNumbers = 2;
@@ -2588,6 +2614,103 @@ TEST(SVGAnimateElement, SyncbaseAlreadyBegunIntervalIsNotMovedWhenSourceCutShort
   EXPECT_THAT(getAnimatedValue(unbegun, "#r", "width", 2.6), testing::Eq(std::nullopt));
   EXPECT_THAT(getAnimatedValue(unbegun, "#r", "width", 4.6), testing::Optional(std::string("50")));
 }
+
+namespace {
+
+/// Computed style of \p element with the animations at \p time.
+const PropertyRegistry& AnimatedStyle(SVGDocument& document, const SVGElement& element,
+                                      double time) {
+  document.setTime(time);
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  RendererUtils::prepareDocumentForRendering(document, false, warnings);
+  return element.getComputedStyle();
+}
+
+/// One animation of `font-family` with family names that are also names of colors.
+struct FontFamilyAnimationCase {
+  std::string_view name;
+  std::string_view attributes;       ///< Attributes of the `<animate>`, which lasts two seconds.
+  std::string_view first = "Red";    ///< Family in the first half.
+  std::string_view second = "Blue";  ///< Family in the second half.
+  double iterationStart = 0;         ///< Start of the iteration to look at.
+};
+
+std::ostream& operator<<(std::ostream& os, const FontFamilyAnimationCase& value) {
+  return os << value.name;
+}
+
+class AnimatedFontFamily : public testing::TestWithParam<FontFamilyAnimationCase> {};
+
+class AnimatedColorProperty : public testing::TestWithParam<std::string_view> {};
+
+}  // namespace
+
+TEST_P(AnimatedFontFamily, SwitchesBetweenNamesThatAreAlsoColors) {
+  const FontFamilyAnimationCase& param = GetParam();
+  auto document = parseSVGWithExperimental(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><text id="t" font-family="Lime">A
+         <animate attributeName="font-family" dur="2s" )" +
+      std::string(param.attributes) + "/></text></svg>");
+  const auto element = document.querySelector("#t");
+  ASSERT_THAT(element, testing::Optional(testing::Property("id", &SVGElement::id, "t")));
+  for (const double offset : {0.5, 1.5}) {
+    SCOPED_TRACE(offset);
+    EXPECT_THAT(AnimatedStyle(document, *element, param.iterationStart + offset).fontFamily.get(),
+                testing::Optional(testing::ElementsAre(offset < 1 ? param.first : param.second)));
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    AnimatedNames, AnimatedFontFamily,
+    testing::Values(FontFamilyAnimationCase{"FromTo", "from='Red' to='Blue'"},
+                    FontFamilyAnimationCase{"SystemColorNames", "from='Menu' to='Window'", "Menu",
+                                            "Window"},
+                    FontFamilyAnimationCase{"Values", "values='Red;Blue'"},
+                    FontFamilyAnimationCase{"Paced", "values='Red;Maroon;Blue' calcMode='paced'"},
+                    FontFamilyAnimationCase{"To", "to='Blue'", "Lime", "Blue"},
+                    FontFamilyAnimationCase{"By", "by='Blue'", "Lime", "Lime"},
+                    FontFamilyAnimationCase{"FromBy", "from='Red' by='Blue'", "Lime", "Lime"},
+                    FontFamilyAnimationCase{"Additive", "from='Red' to='Blue' additive='sum'"},
+                    FontFamilyAnimationCase{"Accumulated",
+                                            "from='Red' to='Blue' accumulate='sum' repeatCount='2'",
+                                            "Red", "Blue", 2}),
+    [](const auto& info) { return std::string(info.param.name); });
+
+TEST_P(AnimatedColorProperty, BlendsNamesOfColors) {
+  const std::string name(GetParam());
+  auto document = parseSVGWithExperimental(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r"><animate attributeName=")" + name +
+      R"(" from="red" to="blue" dur="2s"/></rect></svg>)");
+  const auto element = document.querySelector("#r");
+  ASSERT_THAT(element, testing::Optional(testing::Property("id", &SVGElement::id, "r")));
+  const PropertyRegistry& style = AnimatedStyle(document, *element, 0.5);
+  std::optional<css::Color> color;
+  PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>(
+      [&, properties = style.allProperties()](auto i) {
+        const auto& property = std::get<i>(properties);
+        if (property.name != name) {
+          return;
+        }
+        const auto value = property.get();
+        if constexpr (std::is_same_v<decltype(value), const std::optional<css::Color>>) {
+          color = value;
+        } else if constexpr (std::is_same_v<decltype(value), const std::optional<PaintServer>>) {
+          if (value && value->template is<PaintServer::Solid>()) {
+            color = value->template get<PaintServer::Solid>().color;
+          }
+        }
+      });
+  EXPECT_THAT(color, testing::Optional(css::Color(css::RGBA(191, 0, 64, 255))));
+}
+
+INSTANTIATE_TEST_SUITE_P(AnimatedNames, AnimatedColorProperty,
+                         testing::Values("color", "fill", "stroke", "stop-color", "flood-color",
+                                         "lighting-color", "text-emphasis-color"),
+                         [](const auto& info) {
+                           std::string name(info.param);
+                           std::replace(name.begin(), name.end(), '-', '_');
+                           return name;
+                         });
 
 TEST(SVGAnimateElement, TextUnderlineOffsetToOnlyUsesStyleBase) {
   auto document = parseSVGWithExperimental(R"svg(

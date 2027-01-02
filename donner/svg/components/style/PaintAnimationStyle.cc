@@ -349,6 +349,7 @@ void ApplyPaintAnimationStyles(const Registry& registry, AnimationResourceBudget
       SelectParentProperty(parentProps, &PropertyRegistry::color, defaults.color);
   SeedResourceColors(registry, source, properties);
   AnimationValueContext context;
+  context.colorValue = true;
   context.colorScheme = colorScheme;
   context.linearRgb = BaseValue(properties.colorInterpolation, inheritedColorInterp) ==
                       ColorInterpolation::LinearRGB;
