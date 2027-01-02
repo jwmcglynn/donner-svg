@@ -149,7 +149,10 @@ bool IsStructuralMoveContainer(const svg::SVGElement& element) {
   return std::find(kContainerTags.begin(), kContainerTags.end(), tagName) != kContainerTags.end();
 }
 
-bool GeometryIntersectsRect(const svg::SVGGeometryElement& geometry, const Box2d& documentRect) {
+/// Whether the painted shape of \p geometry intersects \p documentRect. \p budget is the work that
+/// is left for the query.
+bool GeometryIntersectsRect(const svg::SVGGeometryElement& geometry, const Box2d& documentRect,
+                            PathWorkBudget& budget) {
   std::optional<Box2d> bounds = geometry.worldBounds();
   if (!bounds.has_value()) {
     return false;
@@ -173,7 +176,7 @@ bool GeometryIntersectsRect(const svg::SVGGeometryElement& geometry, const Box2d
   const Transform2d documentFromGeometry = geometry.elementFromWorld();
   if (!style.fill.get().value().is<svg::PaintServer::None>() &&
       FilledPathIntersectsRect(*spline, style.fillRule.get().value(), documentFromGeometry,
-                               documentRect)) {
+                               documentRect, &budget)) {
     return true;
   }
 
@@ -187,7 +190,7 @@ bool GeometryIntersectsRect(const svg::SVGGeometryElement& geometry, const Box2d
     // elements at different zoom levels. The outline is only intersected, never drawn.
     const Path strokePath = spline->strokeToFill(strokeStyle, Path::kLocalFlattenTolerance);
     return FilledPathIntersectsRect(strokePath, FillRule::NonZero, documentFromGeometry,
-                                    documentRect);
+                                    documentRect, &budget);
   }
 
   return false;
@@ -234,7 +237,10 @@ bool TextIntersectsRect(const svg::SVGTextElement& text, const Box2d& documentRe
   return BoxesIntersect(inkDoc, documentRect);
 }
 
-bool ImageIntersectsRect(const svg::SVGImageElement& image, const Box2d& documentRect) {
+/// Whether the frame of \p image intersects \p documentRect. \p budget is the work that is left for
+/// the query.
+bool ImageIntersectsRect(const svg::SVGImageElement& image, const Box2d& documentRect,
+                         PathWorkBudget& budget) {
   const std::optional<Box2d> localBounds = ImageLocalFrameBounds(image);
   if (!localBounds.has_value() || localBounds->isEmpty()) {
     return false;
@@ -244,7 +250,7 @@ bool ImageIntersectsRect(const svg::SVGImageElement& image, const Box2d& documen
     return false;
   }
   return FilledPathIntersectsRect(PathBuilder().addRect(*localBounds).build(), FillRule::NonZero,
-                                  documentFromImage, documentRect);
+                                  documentFromImage, documentRect, &budget);
 }
 
 bool IsNonRenderedContainer(svg::ElementType type) {
@@ -3549,9 +3555,10 @@ std::vector<svg::SVGGraphicsElement> EditorApp::hitTestRect(const Box2d& documen
   // so the DOM reads need access, and `worldBounds()` computes shapes under write access.
   doc.withWriteAccess([&](svg::DocumentWriteAccess&) {
     const svg::SVGElement root = editingScope_.value_or(doc.svgElement());
+    PathWorkBudget budget;
     auto visit = [&](const svg::SVGGraphicsElement& element) {
       if (element.isa<svg::SVGGeometryElement>()) {
-        if (GeometryIntersectsRect(element.cast<svg::SVGGeometryElement>(), documentRect)) {
+        if (GeometryIntersectsRect(element.cast<svg::SVGGeometryElement>(), documentRect, budget)) {
           hits.push_back(element);
         }
       } else if (element.isa<svg::SVGTextElement>()) {
@@ -3559,7 +3566,7 @@ std::vector<svg::SVGGraphicsElement> EditorApp::hitTestRect(const Box2d& documen
           hits.push_back(element);
         }
       } else if (element.isa<svg::SVGImageElement>()) {
-        if (ImageIntersectsRect(element.cast<svg::SVGImageElement>(), documentRect)) {
+        if (ImageIntersectsRect(element.cast<svg::SVGImageElement>(), documentRect, budget)) {
           hits.push_back(element);
         }
       } else if (const auto use = element.tryCast<svg::SVGUseElement>();

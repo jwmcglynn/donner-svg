@@ -180,6 +180,19 @@ donner_cc_library(
     ],
 )
 
+# Divides a stroke outline that one encode cannot hold into tiles of the target. Pure path math
+# like the encoder.
+donner_cc_library(
+    name = "geode_outline_tiles",
+    srcs = ["GeodeOutlineTiles.cc"],
+    hdrs = ["GeodeOutlineTiles.h"],
+    visibility = ["//donner/svg/renderer:__subpackages__"],
+    deps = [
+        ":geode_path_encoder",
+        "//donner/base",
+    ],
+)
+
 donner_cc_library(
     name = "geode_resource_budget",
     hdrs = ["GeodeResourceBudget.h"],
@@ -462,6 +475,17 @@ donner_cc_test(
     name = "geode_path_encoder_tests",
     srcs = ["tests/GeodePathEncoder_tests.cc"],
     deps = [
+        ":geode_path_encoder",
+        "//donner/base",
+        "//donner/base:gtest_timeout_main",
+    ],
+)
+
+donner_cc_test(
+    name = "geode_outline_tiles_tests",
+    srcs = ["tests/GeodeOutlineTiles_tests.cc"],
+    deps = [
+        ":geode_outline_tiles",
         ":geode_path_encoder",
         "//donner/base",
         "//donner/base:gtest_timeout_main",

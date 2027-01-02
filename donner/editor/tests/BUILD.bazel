@@ -566,7 +566,7 @@ donner_cc_test(
     ),
     opens_gpu_device = True,
     # INVARIANT: Shard software-GPU cases so a single process stays within the target timeout.
-    shard_count = 4,
+    shard_count = 6,
     deps = [
         ":bitmap_golden_compare",
         ":compositor_debug_panel_test_access",
