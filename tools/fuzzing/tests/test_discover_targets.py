@@ -1,5 +1,7 @@
 """Discovery preserves full-text editor fuzzers and excludes non-public entrypoints."""
 
+import contextlib
+import io
 from pathlib import Path
 import re
 import subprocess
@@ -161,6 +163,22 @@ class DiscoverTargetsTest(unittest.TestCase):
             by_name["open_type_svg_glyph_fuzzer"].corpus_files,
             [self.repo_root / "donner/svg/text/tests/opentype_svg_glyph_corpus/svg-unmodified"],
         )
+
+    def test_warns_when_the_query_for_the_declared_corpus_fails(self):
+        def bazel_query(command, **kwargs):
+            if "--output=xml" in command:
+                return subprocess.CompletedProcess(command, 7, stdout="", stderr="no such package")
+            return subprocess.CompletedProcess(
+                command, 0, stdout="//donner/svg/text:font_decoder_fuzzer_bin\n", stderr="")
+
+        stderr = io.StringIO()
+        with mock.patch("run_continuous_fuzz.subprocess.run", side_effect=bazel_query):
+            with contextlib.redirect_stderr(stderr):
+                targets = discover_targets(self.repo_root)
+
+        self.assertEqual([(t.name, t.corpus_files) for t in targets], [("font_decoder_fuzzer", [])])
+        self.assertIn("WARNING", stderr.getvalue())
+        self.assertIn("no such package", stderr.getvalue())
 
 
 if __name__ == "__main__":

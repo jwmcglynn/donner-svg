@@ -230,8 +230,16 @@ def discover_declared_corpora(repo_root: Path) -> dict[str, list[Path]]:
         text=True,
     )
     if result.returncode != 0:
+        print(
+            "WARNING: The query for the declared corpus files failed. Fuzzers use only the corpus "
+            f"directory with their name:\n{result.stderr}",
+            file=sys.stderr,
+        )
         return {}
-    return parse_declared_corpora_xml(repo_root, result.stdout)
+    corpora = parse_declared_corpora_xml(repo_root, result.stdout)
+    if not corpora:
+        print("WARNING: No fuzzer declares corpus files.", file=sys.stderr)
+    return corpora
 
 
 def discover_targets(repo_root: Path, name_filter: Optional[str] = None) -> list[FuzzerTarget]:
