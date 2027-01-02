@@ -26372,7 +26372,10 @@ TEST_P(MaskWithImportsNearALimitTest, MaskIsLostWithAnImportOverALimit) {
       {.label = "rules",
        .fits = import("rules-black.css"),
        .lost = import("rules.css") + import("rules-black.css")},
-      {.label = "url", .fits = import("black.css"), .lost = import(std::string(4097, 'x'))},
+      // A URL over the limit also ends the loading of other files. Only those loaded before stay.
+      {.label = "url",
+       .fits = import("black.css"),
+       .lost = import("black.css") + import(std::string(4097, 'x'))},
       {.label = "rules_of_one_sheet",
        .fits = import("black.css"),
        .lost = import("too-many-rules.css")},
@@ -28090,7 +28093,8 @@ TEST_F(RendererRegressionTests, MaskWithAnAnimatedLengthPastTheWorkLimitHidesIts
 }
 
 /// Past the limit on the number of animations it is not known which of them have started, so each
-/// one counts.
+/// one counts. The one outside is in a group of its own, because the mask could inherit its value
+/// from an element around both.
 TEST_F(RendererRegressionTests, MaskWithAnAnimationInADocumentWithTooManyHidesItsElement) {
   std::string animations = "<g>";
   for (std::size_t i = 0; i < components::AnimationResourceBudget::kMaximumAnimations; ++i) {
@@ -28104,7 +28108,7 @@ TEST_F(RendererRegressionTests, MaskWithAnAnimationInADocumentWithTooManyHidesIt
         SourceWithMask(
             R"svg(<rect width="64" height="64" fill="white"/><path d="M40 0H64V64H40Z">)svg" +
             std::string(isInMask ? animation : "") + "</path>"),
-        animations + std::string(isInMask ? "" : animation)));
+        animations + (isInMask ? "" : "<g>" + std::string(animation) + "</g>")));
     for (const RendererBitmap& frame : DrawThreeFrames(document)) {
       editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(isInMask ? 0 : 40),
                                            "too_many_animations",
