@@ -510,6 +510,58 @@ TEST(RenderCoordinatorTest,
       << "Zoom cancellation should keep presenting the previously displayed full-frame content.";
 }
 
+TEST(RenderCoordinatorTest, ContinuousUnselectedZoomPresentsOneNewRasterAfterItEnds) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <rect id="target" x="40" y="40" width="20" height="20" fill="red"/>
+    </svg>
+  )svg"));
+  ViewportState viewport;
+  viewport.paneSize = Vector2d(200.0, 120.0);
+  viewport.documentViewBox = Box2d::FromXYWH(0.0, 0.0, 100.0, 100.0);
+  viewport.devicePixelRatio = 2.0;
+  viewport.resetTo100Percent();
+
+  SelectTool selectTool;
+  GlTextureCache textures;
+  RenderCoordinator coordinator;
+  if (!coordinator.renderer().requiresTextureSnapshotPresentation()) {
+    GTEST_SKIP() << "Requires retained texture presentation";
+  }
+  RenderCoordinatorTestAccess::useFakeSchedulingClock(coordinator);
+  const auto renderFrame = [&] {
+    coordinator.maybeRequestRender(app, selectTool, viewport, &textures);
+    return DrainCoordinator(coordinator, app, viewport, textures);
+  };
+  ASSERT_TRUE(renderFrame());
+  ASSERT_TRUE(coordinator.compositedPresentation().hasCachedTextures());
+  ASSERT_TRUE(textures.presentationResources());
+  const auto presentedCaptureId = [&] {
+    return textures.presentationResources()->capture()->identity().captureId;
+  };
+  const auto openedCaptureId = presentedCaptureId();
+  const std::uint64_t postedBefore = coordinator.lastFrameCostBreakdown().renderRequestsPosted;
+
+  for (int step = 0; step < 12; ++step) {
+    RenderCoordinatorTestAccess::advanceFakeSchedulingClock(std::chrono::milliseconds(16));
+    viewport.zoomAround(viewport.zoom * 1.1, viewport.paneCenter());
+    ASSERT_TRUE(renderFrame());
+  }
+  ASSERT_FALSE(viewport.rasterViewport().viewportBounded);
+  EXPECT_EQ(coordinator.lastFrameCostBreakdown().renderRequestsPosted - postedBefore, 0u);
+  EXPECT_EQ(presentedCaptureId(), openedCaptureId);
+
+  RenderCoordinatorTestAccess::advanceFakeSchedulingClock(
+      RenderCoordinatorTestAccess::kCanvasSizeCommitDelay);
+  ASSERT_TRUE(renderFrame());
+  EXPECT_EQ(coordinator.lastFrameCostBreakdown().renderRequestsPosted - postedBefore, 1u);
+  EXPECT_NE(presentedCaptureId(), openedCaptureId);
+  EXPECT_THAT(textures.coverageDiagnostics().activeOutputSizePx,
+              testing::Eq(viewport.rasterViewport().outputSizePx));
+  EXPECT_FALSE(coordinator.hasPendingViewportSettle());
+}
+
 TEST(RenderCoordinatorTest, ViewportBoundedSelectionRequestsOverviewBeforeActivePrewarm) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(R"svg(

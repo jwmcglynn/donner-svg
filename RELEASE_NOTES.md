@@ -1,5 +1,62 @@
 # Donner
 
+## v0.9
+
+_Date: <unreleased>_
+
+### Breaking API changes
+
+- `SVGDocument::Settings::svgParseCallback` and the type `SVGDocument::SvgParseCallback` are removed.
+  Donner's own parser now reads every SVG that a document refers to with `<image>`, `<use>`,
+  `feImage`, `fill` or `stroke`.
+  - To limit these files, set `SVGParser::Options`. Its limits apply to them too.
+  - To refuse or replace a file, return an error or other content from
+    `SVGDocument::Settings::resourceLoader`.
+  - There is no replacement for an embedded SVG that is animated or loads files itself, or for
+    refusing an SVG in a `data:` URL. Several documents cannot share one parsed file for now. Images
+    of one document still do.
+  - A document from the `SVGDocument` constructor can no longer show SVG files, because only this
+    setting could give it a parser. Parse a small document with `SVGParser::ParseSVG()` instead,
+    such as `<svg xmlns="http://www.w3.org/2000/svg"/>`, and add the elements to it.
+
+### Usage
+
+This parses an SVG, finds an element by its `data-*` attribute, restyles it and renders it to a PNG:
+
+<!-- example: examples/svg_quickstart.cc [quickstart] -->
+
+```cpp
+constexpr std::string_view kSvg = R"(
+  <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+    <rect data-role="status" width="64" height="64" fill="gray" />
+  </svg>)";
+
+donner::ParseWarningSink warnings;
+donner::ParseResult<donner::svg::SVGDocument> maybeDocument =
+    donner::svg::parser::SVGParser::ParseSVG(kSvg, warnings);
+if (maybeDocument.hasError()) {
+  std::cerr << "Parse Error: " << maybeDocument.error() << "\n";
+  return 1;
+}
+
+donner::svg::SVGDocument document = std::move(maybeDocument.result());
+
+// Custom data-* attributes are kept by default, so attribute selectors match them.
+std::optional<donner::svg::SVGElement> status = document.querySelector("[data-role=status]");
+if (!status) {
+  std::cerr << "No element has data-role=status\n";
+  return 1;
+}
+status->setStyle("fill: green");
+
+donner::svg::Renderer renderer;
+renderer.draw(document);
+if (!renderer.save("output.png")) {
+  std::cerr << "Could not save output.png\n";
+  return 1;
+}
+```
+
 ## v0.8.1
 
 _Date: 2026-12-26_

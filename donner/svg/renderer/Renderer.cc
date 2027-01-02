@@ -1293,7 +1293,7 @@ RendererImage RenderElementSubtreeToImage(RendererInterface& offscreenRenderer, 
   }
   ScopedRenderInvalidationRestore restoreInvalidation(registry);
 
-  ParseWarningSink warnings;
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
   RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings,
                                              offscreenRenderer.preparationScheduler());
   const components::StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry);
@@ -1392,16 +1392,16 @@ void AcquireAtlasWriteLocksWithPrefetch(
     if (anyCallerLocked) {
       break;
     }
-    auto pending = CollectPendingAtlasResources(lockOrder);
+    const auto pending = CollectPendingAtlasResources(lockOrder);
     if (!pending) {
       // INVARIANT: Return with every lock held. A release before the render lets another thread add
       // a resource that this loop did not fetch.
       break;
     }
-    // INVARIANT: Release every document before loading. The resource loader and the SVG parser are
-    // client code and can wait for one of these locks.
+    // INVARIANT: Release every document before loading. The resource loader is client code and can
+    // wait for one of these locks.
     accessGuards.reset();
-    RendererDriver::loadPendingExternalResources(std::move(*pending));
+    RendererDriver::loadPendingExternalResources(*pending);
   }
 }
 
@@ -1491,7 +1491,7 @@ std::vector<RendererImage> Renderer::renderElements(std::span<const SVGElement> 
   // INVARIANT: Prepare the document once here. Each image restores the state that it found and
   // would otherwise prepare the document again.
   const ScopedRenderInvalidationRestore restoreInvalidation(document.registry());
-  ParseWarningSink warnings;
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
   RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings,
                                              impl_->preparationScheduler());
 

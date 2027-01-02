@@ -42,14 +42,14 @@ std::optional<ExternalStylesheetSpec> ValidateXmlStylesheetAttrs(
 }  // namespace
 
 std::optional<ExternalStylesheetSpec> ParseXmlStylesheetPseudoAttributes(std::string_view data) {
-  const std::optional<std::vector<xml::XMLParser::XMLPseudoAttribute>> parsed =
-      xml::XMLParser::ParsePseudoAttributes(data, kMaxXmlStylesheetPseudoAttrs);
-  if (!parsed) {
-    return std::nullopt;
+  const auto parsed = xml::XMLParser::ParsePseudoAttributes(data, kMaxXmlStylesheetPseudoAttrs);
+  if (parsed.hasError()) {
+    return IsLimit(parsed.error().kind) ? std::optional(ExternalStylesheetSpec{.isRefused = true})
+                                        : std::nullopt;
   }
 
   RawXmlStylesheetAttrs attrs;
-  for (const xml::XMLParser::XMLPseudoAttribute& entry : *parsed) {
+  for (const xml::XMLParser::XMLPseudoAttribute& entry : parsed.result()) {
     if (entry.name == "href") {
       attrs.href = entry.value;
     } else if (entry.name == "type") {
@@ -65,13 +65,17 @@ std::optional<ExternalStylesheetSpec> ParseXmlStylesheetPseudoAttributes(std::st
 
 void AttachExternalStylesheet(EntityHandle handle, const ExternalStylesheetSpec& spec,
                               FileOffset sourceOffset) {
-  css::ImportRule importRule;
-  importRule.url = spec.href;
-  importRule.sourceOffset = sourceOffset;
   std::vector<css::ImportRule> imports;
-  imports.push_back(std::move(importRule));
   css::Stylesheet::SecurityStats stats;
-  stats.hasImportRule = true;
+  if (spec.isRefused) {
+    stats.rejected = true;
+  } else {
+    css::ImportRule importRule;
+    importRule.url = spec.href;
+    importRule.sourceOffset = sourceOffset;
+    imports.push_back(std::move(importRule));
+    stats.hasImportRule = true;
+  }
 
   auto& component = handle.emplace_or_replace<StylesheetComponent>();
   component.isDocumentLinkedStylesheet = true;

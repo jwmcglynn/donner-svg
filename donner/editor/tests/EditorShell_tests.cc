@@ -3066,11 +3066,7 @@ TEST(EditorShellTest, DISABLED_ComparePreviewScreenshots) {
   RunShellFrame(window, shell);
   EditorShellTestAccess::SetAnimationPreview(shell, true);
   // INVARIANT: Pause before waiting so animation does not replace the target frame during polling.
-  EditorShellTestAccess::SeekPausedPreview(shell, 0.0);
-  ASSERT_TRUE(tests::WaitUntil([&] {
-    RunShellFrame(window, shell);
-    return EditorShellTestAccess::PreviewInputReady(shell);
-  }));
+  ASSERT_NO_FATAL_FAILURE(SeekPausedPreviewAndWait(window, shell, 0.0));
   auto view = shell.viewportForReadback();
   ASSERT_GT(view.documentViewBox.width(), 0);
   view.zoom = width / view.documentViewBox.width();
@@ -3085,12 +3081,7 @@ TEST(EditorShellTest, DISABLED_ComparePreviewScreenshots) {
   double seconds;
   while (samples >> seconds) {
     SCOPED_TRACE(seconds);
-    EditorShellTestAccess::SeekPausedPreview(shell, seconds);
-    ASSERT_TRUE(tests::WaitUntil([&] {
-      RunShellFrame(window, shell);
-      return EditorShellTestAccess::PreviewInputReady(shell) &&
-             EditorShellTestAccess::App(shell).document().document().currentTime() == seconds;
-    }));
+    ASSERT_NO_FATAL_FAILURE(SeekPausedPreviewAndWait(window, shell, seconds));
     const auto frame = CaptureShellFrame(window, shell, true);
     ASSERT_FALSE(frame.empty());
     const auto rect = shell.viewportForReadback().imageScreenRect();
@@ -3114,6 +3105,56 @@ TEST(EditorShellTest, DISABLED_ComparePreviewScreenshots) {
   }
   EXPECT_GT(index, 0);
 }
+
+// A zoom at an unchanged preview time keeps the document version, so the picture is first scaled
+// and drawn again later. A new time is drawn at the new zoom at once.
+TEST(EditorShellTest, PausedPreviewIsSharpAfterAZoomAtTheSameTime) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow({
+      .width = 1200,
+      .height = 720,
+      .contentScale = kTestContentScale,
+      .forceOffscreenRenderTarget = true,
+      .enableFramebufferReadback = true,
+  });
+  if (!window.valid()) {
+    GTEST_SKIP() << "Framebuffer readback is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(R"(<svg xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 120 80"><circle cx="40.3" cy="40.3" r="20.3"><animate attributeName="cx"
+      values="40.3;80.3" dur="2s" repeatCount="indefinite"/></circle></svg>)"));
+  ASSERT_TRUE(shell.valid());
+  RunShellFrame(window, shell);
+  EditorShellTestAccess::SetAnimationPreview(shell, true);
+  ASSERT_NO_FATAL_FAILURE(SeekPausedPreviewAndWait(window, shell, 0.0));
+  ASSERT_NO_FATAL_FAILURE(RunIdleFramesToQuiescence(window, shell, 5));
+
+  constexpr double kZoom = 3.0;
+  ViewportState view = shell.viewportForReadback();
+  ASSERT_GT(std::abs(view.zoom - kZoom), 0.1) << "the test needs a change of the zoom";
+  view.zoom = kZoom;
+  view.panDocPoint = view.documentViewBox.topLeft;
+  view.panScreenPoint =
+      Vector2d(std::ceil(view.paneOrigin.x) + 1.0, std::ceil(view.paneOrigin.y) + 1.0);
+  ASSERT_TRUE(Box2d(view.paneOrigin, view.paneOrigin + view.paneSize)
+                  .contains(view.imageScreenRect().bottomRight));
+  shell.overrideViewportForReplay(view);
+
+  const auto captureAt = [&](double seconds) {
+    SeekPausedPreviewAndWait(window, shell, seconds);
+    return CropDocumentRect(CaptureShellFrame(window, shell, true), shell.viewportForReadback(),
+                            window.displayScale(), view.documentViewBox);
+  };
+  const svg::RendererBitmap zoomed = captureAt(0.0);
+  ASSERT_FALSE(HasFatalFailure());
+  ASSERT_FALSE(zoomed.empty());
+  std::ignore = captureAt(1.0);
+  ASSERT_FALSE(HasFatalFailure());
+  const svg::RendererBitmap drawnAtZoom = captureAt(0.0);
+  ASSERT_FALSE(HasFatalFailure());
+  tests::CompareBitmapToBitmap(zoomed, drawnAtZoom, "zoomed_preview",
+                               tests::PixelmatchIdentityParams());
+}
+
 TEST(EditorShellTest, PreviewTransportSeeksForwardAndBackwardWhilePaused) {
   gui::EditorWindow window(TestWindowOptions({.title = "Preview transport",
                                               .initialWidth = 1200,

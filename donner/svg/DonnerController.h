@@ -482,12 +482,16 @@ public:
   std::vector<std::vector<OccurrenceGeometry>> occurrenceGeometries(
       const SVGGraphicsElement& use, std::span<const SVGElement> elements);
 
-  /// Document-space bounds of authored elements as instantiated inside one rendered `<use>`.
+  /// Document-space bounds of authored elements as instantiated inside one rendered `<use>`, with
+  /// or without their stroke.
   std::vector<std::optional<Box2d>> occurrenceWorldBounds(const SVGGraphicsElement& use,
-                                                          std::span<const SVGElement> elements);
-  /// Requested content bounds in document coordinates, in active-then-shared occurrence order.
+                                                          std::span<const SVGElement> elements,
+                                                          bool includeStroke = true);
+  /// Requested content bounds in document coordinates, in active-then-shared occurrence order, with
+  /// or without the stroke.
   std::vector<std::optional<Box2d>> sharedOccurrenceWorldBounds(
-      const SVGGraphicsElement& use, std::span<const SVGElement> elements);
+      const SVGGraphicsElement& use, std::span<const SVGElement> elements,
+      bool includeStroke = true);
 
 private:
   /// Resolve a rendered hit to the document-tree graphics element that receives its events. Hits
