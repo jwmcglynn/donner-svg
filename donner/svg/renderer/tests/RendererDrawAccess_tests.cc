@@ -30,9 +30,13 @@
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/tests/Runfiles.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
+#include "donner/svg/SVG.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
+#include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/StylesheetComponent.h"
+#include "donner/svg/components/animation/AnimationResourceBudget.h"
+#include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/components/resources/SubDocumentCache.h"
 #include "donner/svg/parser/SVGParser.h"
@@ -908,6 +912,12 @@ constexpr SvgFilesCase kSvgFilesCases[] = {
         <rect width="20" height="20" filter="url(#f)"/>)svg"},
     {"NotSvg", R"(<image href="broken.svg" width="20" height="20"/><use href="broken.svg#a"/>)"},
     {"Missing", R"(<image href="none.svg" width="20" height="20"/><use href="none.svg#a"/>)"},
+    {"AnimatedImageWithView",
+     R"(<image width="20" height="20"><set attributeName="href" to="icons.svg#half"/></image>)"},
+    {"AnimatedFilterImage",
+     R"svg(<filter id="f" x="0" y="0" width="1" height="1">
+          <feImage><set attributeName="href" to="icons.svg"/></feImage></filter>
+        <rect width="20" height="20" filter="url(#f)"/>)svg"},
 };
 
 /// How a document was drawn.
@@ -973,8 +983,8 @@ protected:
     const SvgFilesResult expected =
         DrawSvgFilesCase(GetParam(), ThreadingMode::SingleThreaded, draw);
     const SvgFilesResult actual = DrawSvgFilesCase(GetParam(), ThreadingMode::ConcurrentDom, draw);
-    const bool hasFile =
-        GetParam().name != "Missing" && (GetParam().name != "FilterImage" || BuildHasFilters());
+    const bool hasFile = GetParam().name != "Missing" &&
+                         (!GetParam().name.ends_with("FilterImage") || BuildHasFilters());
     EXPECT_EQ(expected.parses != 0, hasFile);
     if (hasFile) {
       EXPECT_EQ(DrawsAnything(expected.bitmap), GetParam().name != "NotSvg");
@@ -1055,6 +1065,667 @@ INSTANTIATE_TEST_SUITE_P(Files, RendererSvgFilesTest, testing::ValuesIn(kSvgFile
                          });
 
 }  // namespace
+
+namespace {
+
+/// An element whose `href` is animated, in a document that is drawn at several times.
+struct AnimatedHrefCase {
+  std::string_view name;
+  std::string_view fragment;
+  /// Times at which to draw, in order, and whether the drawing shows something then.
+  std::vector<std::pair<double, bool>> frames;
+};
+
+const AnimatedHrefCase kAnimatedHrefCases[] = {
+    {"FromTheStart",
+     R"(<image width="20" height="20"><set attributeName="href" to="green.svg"/></image>)",
+     {{0, true}}},
+    {"BeginsLater",
+     R"(<image width="20" height="20"><set attributeName="href" begin="1s" to="green.svg"/></image>)",
+     {{0, false}, {1, true}}},
+    {"SeveralValues",
+     R"(<image href="green.svg" width="20" height="20">
+          <animate attributeName="href" values="green.svg;blue.svg;pixels.png" dur="3s"/></image>)",
+     {{0, true}, {1.5, true}, {2.5, true}, {3.5, true}}},
+    {"AuthoredValueAfterTheEnd",
+     R"(<image href="green.svg" width="20" height="20">
+          <set attributeName="href" to="blue.svg" dur="1s"/></image>)",
+     {{0, true}, {2, true}}},
+    {"LastOneWins",
+     R"(<image id="i" width="20" height="20"/>
+        <set href="#i" attributeName="href" to="green.svg" begin="1s"/>
+        <set href="#i" attributeName="href" to="blue.svg" begin="2s" dur="1s"/>)",
+     {{1, true}, {2, true}, {3, true}}},
+    {"XLinkHref",
+     R"(<image xlink:href="green.svg" width="20" height="20">
+          <set attributeName="xlink:href" to="blue.svg" begin="1s"/></image>)",
+     {{0, true}, {1, true}}},
+    {"Use",
+     R"(<use href="green.svg#shape">
+          <animate attributeName="href" values="green.svg#shape;blue.svg#shape" dur="2s"/></use>)",
+     {{0, true}, {1.5, true}, {3, true}}},
+    {"LocalUseThenFile",
+     R"(<defs><rect id="local" width="20" height="20" fill="red"/></defs><use href="#local">
+          <set attributeName="href" to="green.svg#shape" begin="1s"/></use>)",
+     {{0, true}, {1, true}}},
+    {"Missing",
+     R"(<image width="20" height="20"><set attributeName="href" to="none.png"/></image>
+        <use><set attributeName="href" to="none.svg#shape"/></use>)",
+     {{0, false}, {1, false}}},
+};
+
+/// What the frames of an \ref AnimatedHrefCase showed, and which files they requested.
+struct AnimatedHrefResult {
+  std::vector<RendererBitmap> bitmaps;
+  std::vector<std::string> requests;
+  bool requestedUnderWriteAccess = false;
+};
+
+/// Parse a document with \p fragment that loads its files through \p onFetch.
+SVGDocument ParseAnimatedHref(std::string_view fragment, ThreadingMode mode,
+                              std::function<void(std::string_view)> onFetch) {
+  const auto square = [](std::string_view color) {
+    return ToBytes(R"(<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">
+        <rect id="shape" width="20" height="20" fill=")" +
+                   std::string(color) + R"("/></svg>)");
+  };
+  std::vector<std::pair<std::string, std::vector<uint8_t>>> files = {
+      {"green.svg", square("green")},
+      {"blue.svg", square("blue")},
+      {"pixels.png", LoadTinyPngBytes()},
+  };
+  return ParseWithExternalResources(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+              width="20" height="20">)" +
+          std::string(fragment) + "</svg>",
+      std::make_unique<MapResourceLoader>(std::move(files), std::move(onFetch)), mode);
+}
+
+AnimatedHrefResult DrawAnimatedHref(const AnimatedHrefCase& testCase, ThreadingMode mode) {
+  AnimatedHrefResult result;
+  SVGDocument document;
+  document = ParseAnimatedHref(testCase.fragment, mode, [&](std::string_view url) {
+    result.requests.emplace_back(url);
+    result.requestedUnderWriteAccess |= document.handle()->currentThreadHasWriteAccess();
+  });
+  Renderer renderer;
+  for (const auto& [time, showsSomething] : testCase.frames) {
+    SCOPED_TRACE(testing::Message() << "time " << time);
+    document.setTime(time);
+    renderer.draw(document);
+    result.bitmaps.push_back(renderer.takeSnapshot());
+    EXPECT_EQ(DrawsAnything(result.bitmaps.back()), showsSomething);
+  }
+  return result;
+}
+
+class RendererAnimatedHrefTest : public testing::TestWithParam<AnimatedHrefCase> {};
+
+TEST_P(RendererAnimatedHrefTest, LoadsFilesOutsideWriteAccess) {
+  const AnimatedHrefResult expected = DrawAnimatedHref(GetParam(), ThreadingMode::SingleThreaded);
+  const AnimatedHrefResult actual = DrawAnimatedHref(GetParam(), ThreadingMode::ConcurrentDom);
+  EXPECT_FALSE(actual.requestedUnderWriteAccess);
+  EXPECT_THAT(actual.requests, testing::UnorderedElementsAreArray(expected.requests));
+  ASSERT_THAT(actual.bitmaps, testing::SizeIs(expected.bitmaps.size()));
+  for (std::size_t i = 0; i < expected.bitmaps.size(); ++i) {
+    SCOPED_TRACE(testing::Message() << "frame " << i);
+    editor::tests::CompareBitmapToBitmap(
+        actual.bitmaps[i], expected.bitmaps[i],
+        "animated_href_" + std::string(GetParam().name) + "_" + std::to_string(i),
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(Files, RendererAnimatedHrefTest, testing::ValuesIn(kAnimatedHrefCases),
+                         [](const testing::TestParamInfo<AnimatedHrefCase>& info) {
+                           return std::string(info.param.name);
+                         });
+
+}  // namespace
+
+TEST(RendererDrawAccessConcurrentTest, MissingFileOfAnimatedHrefIsRequestedOnce) {
+  constexpr std::string_view kFragment =
+      R"(<image width="20" height="20"><animate attributeName="href" values="none.png;green.svg"
+             dur="2s" repeatCount="indefinite"/></image>
+         <use><set attributeName="href" to="none.svg#shape"/></use>)";
+  std::vector<std::string> requests;
+  SVGDocument document =
+      ParseAnimatedHref(kFragment, ThreadingMode::ConcurrentDom,
+                        [&](std::string_view url) { requests.emplace_back(url); });
+  Renderer renderer;
+  for (const double time : {0.0, 0.5, 1.0, 2.0, 3.0, 4.0}) {
+    SCOPED_TRACE(testing::Message() << "time " << time);
+    document.setTime(time);
+    renderer.draw(document);
+    renderer.draw(document);
+    EXPECT_EQ(DrawsAnything(renderer.takeSnapshot()), time == 1.0 || time == 3.0);
+  }
+  EXPECT_THAT(requests, testing::UnorderedElementsAre("none.png", "none.svg", "green.svg"));
+}
+
+TEST(RendererDrawAccessConcurrentTest, FilesOfAnimatedHrefCountForTheLimit) {
+  constexpr std::size_t kLimit = components::ResourceManagerContext::kMaximumResourceFetchAttempts;
+  // The images without an animation leave three requests, and the animation chooses six files.
+  constexpr std::size_t kLeft = 3;
+  std::string fragment;
+  for (std::size_t i = kLeft; i < kLimit; ++i) {
+    fragment += "<image width=\"1\" height=\"1\" href=\"" + std::to_string(i) + ".png\"/>";
+  }
+  fragment += R"(<image width="20" height="20">
+      <animate attributeName="href" values="a.png;b.png;c.png;d.png;e.png;f.png" dur="6s"/></image>)";
+  std::vector<std::string> requests;
+  SVGDocument document =
+      ParseAnimatedHref(fragment, ThreadingMode::ConcurrentDom,
+                        [&](std::string_view url) { requests.emplace_back(url); });
+  Renderer renderer;
+  for (const double time : {0.0, 1.0, 2.0, 3.0, 4.0, 5.0}) {
+    document.setTime(time);
+    renderer.draw(document);
+  }
+  ASSERT_THAT(requests, testing::SizeIs(kLimit));
+  EXPECT_THAT(std::vector<std::string>(requests.end() - kLeft, requests.end()),
+              testing::ElementsAre("a.png", "b.png", "c.png"));
+}
+
+namespace {
+
+/// Five motion animations that exceed the per-frame geometry-work limit during preparation while
+/// still letting reference prefetch resolve the timeline and load the animated file first.
+std::string TooMuchAnimationWork() {
+  constexpr std::size_t kPathBytes = 60000;
+  static_assert(kPathBytes < components::AnimationResourceBudget::kMaximumPathValueBytes);
+  const std::string path = "M0 0" + std::string(kPathBytes - 8, ' ') + "L1 1";
+  std::string result;
+  for (std::size_t i = 0; i <= components::AnimationResourceBudget::kMaximumGeometryWork;
+       i += kPathBytes) {
+    result += "<g><animateMotion dur=\"9s\" path=\"" + path + "\"/></g>";
+  }
+  return result;
+}
+
+bool WasAnimationBudgetRejected(const SVGDocument& document) {
+  const DocumentReadAccess access = document.readAccess();
+  const auto* budget = document.registry().ctx().find<components::AnimationResourceBudget>();
+  return budget != nullptr && budget->rejected();
+}
+
+}  // namespace
+
+/// The preparation refuses all animations here, after the files of the animated references loaded.
+/// Outside a mask, the image falls back to its authored picture in both threading modes.
+TEST(RendererDrawAccessConcurrentTest, ImageKeepsAuthoredPictureIfAnimationsExceedTheLimit) {
+  constexpr std::string_view kAuthoredFragment =
+      R"(<image href="green.svg" width="20" height="20"/>)";
+  const std::string animatedFragment =
+      R"(<image href="green.svg" width="20" height="20">
+           <set attributeName="href" to="blue.svg"/></image>)" +
+      TooMuchAnimationWork();
+
+  SVGDocument authoredDoc =
+      ParseAnimatedHref(kAuthoredFragment, ThreadingMode::SingleThreaded, [](std::string_view) {});
+  Renderer authoredRenderer;
+  authoredRenderer.draw(authoredDoc);
+  const RendererBitmap expected = authoredRenderer.takeSnapshot();
+  ASSERT_TRUE(DrawsAnything(expected)) << "authored green.svg image must draw";
+
+  for (const ThreadingMode mode : {ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom}) {
+    const std::string_view modeName =
+        mode == ThreadingMode::ConcurrentDom ? "ConcurrentDom" : "SingleThreaded";
+    SCOPED_TRACE(modeName);
+    SVGDocument document = ParseAnimatedHref(animatedFragment, mode, [](std::string_view) {});
+    Renderer renderer;
+    renderer.draw(document);
+    EXPECT_TRUE(WasAnimationBudgetRejected(document))
+        << modeName << ": expected animation budget rejection";
+    editor::tests::CompareBitmapToBitmap(
+        renderer.takeSnapshot(), expected,
+        "animated_href_over_animation_limit_" + std::string(modeName),
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// A mask whose animated image lost its animation to a frame limit hides the masked element in both
+/// threading modes.
+TEST(RendererDrawAccessConcurrentTest, MaskHidesElementIfAnimationsExceedTheLimit) {
+  const std::string fragment =
+      R"svg(<mask id="m"><image href="green.svg" width="20" height="20">
+             <set attributeName="href" to="blue.svg"/></image></mask>
+           <rect width="20" height="20" fill="red" mask="url(#m)"/>)svg" +
+      TooMuchAnimationWork();
+
+  for (const ThreadingMode mode : {ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom}) {
+    const std::string_view modeName =
+        mode == ThreadingMode::ConcurrentDom ? "ConcurrentDom" : "SingleThreaded";
+    SCOPED_TRACE(modeName);
+    SVGDocument document = ParseAnimatedHref(fragment, mode, [](std::string_view) {});
+    Renderer renderer;
+    renderer.draw(document);
+    EXPECT_TRUE(WasAnimationBudgetRejected(document))
+        << modeName << ": expected animation budget rejection";
+    EXPECT_FALSE(DrawsAnything(renderer.takeSnapshot()))
+        << modeName << ": masked element must be hidden when mask animations exceed the limit";
+  }
+}
+
+/// A mask loses a part of its content while an animation names a file that a limit refuses, and has
+/// it back when the animation ends. Without its mask, the element would show.
+TEST(RendererDrawAccessConcurrentTest, MaskHidesItsElementOnlyWhileALimitRefusesTheAnimatedFile) {
+  std::string files;
+  for (std::size_t i = 1; i < components::ResourceManagerContext::kMaximumResourceFetchAttempts;
+       ++i) {
+    files += "<image width=\"1\" height=\"1\" href=\"" + std::to_string(i) + ".png\"/>";
+  }
+  constexpr std::string_view kContent = R"(<use href="green.svg#shape">
+             <set attributeName="href" to="over.svg#shape" begin="1s" dur="1s"/></use>)";
+  const std::string fragment =
+      files + R"(<mask id="m"><rect width="20" height="20" fill="white"/>)" +
+      std::string(kContent) +
+      R"svg(</mask><rect width="20" height="20" fill="blue" mask="url(#m)"/>)svg";
+  const AnimatedHrefCase testCase = {
+      "Mask", fragment, {{0, true}, {1, false}, {1.5, false}, {2, true}}};
+  const AnimatedHrefResult expected = DrawAnimatedHref(testCase, ThreadingMode::SingleThreaded);
+  const AnimatedHrefResult actual = DrawAnimatedHref(testCase, ThreadingMode::ConcurrentDom);
+  EXPECT_THAT(actual.requests, testing::UnorderedElementsAreArray(expected.requests));
+  for (std::size_t i = 0; i < expected.bitmaps.size(); ++i) {
+    SCOPED_TRACE(testing::Message() << "frame " << i);
+    editor::tests::CompareBitmapToBitmap(actual.bitmaps[i], expected.bitmaps[i],
+                                         "animated_href_refused_in_mask_" + std::to_string(i),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+namespace {
+
+constexpr std::string_view kGreenSvgUrl =
+    "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='9'%3E%3Crect "
+    "width='9' height='9' fill='green'/%3E%3C/svg%3E";
+constexpr std::string_view kBlueSvgUrl =
+    "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='9'%3E%3Crect "
+    "width='9' height='9' fill='blue'/%3E%3C/svg%3E";
+
+/// A document with two images. The first shows \p first and the second \p second in every even
+/// second, and the other way round in every odd one.
+std::string TwoAnimatedImages(std::string_view first, std::string_view second) {
+  const auto image = [](int x, std::string_view from, std::string_view to) {
+    return "<image x=\"" + std::to_string(x) +
+           "\" width=\"20\" height=\"20\"><animate attributeName=\"href\" calcMode=\"discrete\" "
+           "dur=\"2s\" repeatCount=\"indefinite\" from=\"" +
+           std::string(from) + "\" to=\"" + std::string(to) + "\"/></image>";
+  };
+  return R"(<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">)" +
+         image(0, first, second) + image(20, second, first) + "</svg>";
+}
+
+std::string TwoImages(std::string_view first, std::string_view second) {
+  return R"(<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">)"
+         "<image width=\"20\" height=\"20\" href=\"" +
+         std::string(first) + "\"/><image x=\"20\" width=\"20\" height=\"20\" href=\"" +
+         std::string(second) + "\"/></svg>";
+}
+
+/// Parse \p source in `SecureAnimated` mode, which loads no files.
+SVGDocument ParseSecureAnimated(std::string_view source, ThreadingMode mode) {
+  SVGDocument::Settings settings;
+  settings.processingMode = ProcessingMode::SecureAnimated;
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(source, warnings, parser::SVGParser::Options(),
+                                            std::move(settings));
+  EXPECT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  document.setThreadingMode(mode);
+  return document;
+}
+
+/// Counts the pictures that the images of a document load.
+class PictureLoadCounter {
+public:
+  explicit PictureLoadCounter(SVGDocument& document) {
+    const DocumentWriteAccess access = document.writeAccess();
+    Registry& registry = access.registry();
+    registry.on_construct<components::LoadedImageComponent>().connect<&PictureLoadCounter::onLoad>(
+        this);
+    registry.on_construct<components::LoadedSVGImageComponent>()
+        .connect<&PictureLoadCounter::onLoad>(this);
+  }
+
+  PictureLoadCounter(const PictureLoadCounter&) = delete;
+  PictureLoadCounter& operator=(const PictureLoadCounter&) = delete;
+
+  /// Returns the number of pictures loaded since the last call.
+  int take() { return std::exchange(count_, 0); }
+
+private:
+  void onLoad(Registry& /*registry*/, Entity /*entity*/) { ++count_; }
+
+  int count_ = 0;
+};
+
+}  // namespace
+
+/// A secure mode keeps no picture of an earlier frame. Each frame still loads its two pictures only
+/// once, because each load counts for the limit of all resources.
+TEST(RendererDrawAccessConcurrentTest, SecureAnimatedHrefLoadsDataUrlsOnceInEveryFrame) {
+  const std::string png = "data:image/png;base64," + std::string(kTinyPngBase64);
+  for (const std::string_view second : {kBlueSvgUrl, std::string_view(png)}) {
+    SCOPED_TRACE(second);
+    SVGDocument document =
+        ParseSecureAnimated(TwoAnimatedImages(kGreenSvgUrl, second), ThreadingMode::ConcurrentDom);
+    PictureLoadCounter loads(document);
+    Renderer renderer;
+    for (const double time : {0.5, 1.5, 2.5, 3.5}) {
+      SCOPED_TRACE(testing::Message() << "time " << time);
+      const bool isSwapped = time == 1.5 || time == 3.5;
+      SVGDocument expected = ParseSecureAnimated(
+          isSwapped ? TwoImages(second, kGreenSvgUrl) : TwoImages(kGreenSvgUrl, second),
+          ThreadingMode::SingleThreaded);
+      Renderer expectedRenderer;
+      expectedRenderer.draw(expected);
+
+      document.setTime(time);
+      renderer.draw(document);
+      editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), expectedRenderer.takeSnapshot(),
+                                           "secure_animated_href_" + std::to_string(time),
+                                           editor::tests::PixelmatchIdentityParams());
+      EXPECT_EQ(loads.take(), 2);
+    }
+  }
+}
+
+TEST(RendererDrawAccessConcurrentTest, CancelledLoadOfAnimatedHrefKeepsTheAuthoredOne) {
+  constexpr std::string_view kFragment =
+      R"(<image href="green.svg" width="20" height="20">
+           <set attributeName="href" to="blue.svg" begin="1s"/></image>)";
+  bool cancel = false;
+  SVGDocument document =
+      ParseAnimatedHref(kFragment, ThreadingMode::ConcurrentDom,
+                        [&](std::string_view url) { cancel = url == "blue.svg"; });
+  RendererTinySkia backend;
+  RendererDriver driver(backend);
+  const auto draw = [&](double time) {
+    document.setTime(time);
+    return driver.drawInterruptibly(document, RenderViewport{.size = Vector2d(20, 20)},
+                                    Transform2d(), [&] { return cancel; });
+  };
+  EXPECT_TRUE(draw(0));
+  const RendererBitmap authored = backend.takeSnapshot();
+  EXPECT_TRUE(DrawsAnything(authored));
+
+  EXPECT_FALSE(draw(1));
+  EXPECT_TRUE(cancel);
+  cancel = false;
+  EXPECT_TRUE(draw(0));
+  editor::tests::CompareBitmapToBitmap(backend.takeSnapshot(), authored,
+                                       "animated_href_after_cancelled_draw",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+namespace {
+
+/// Ways a draw at time 1 can stop or fail after animated references are applied for loading.
+enum class AnimatedHrefEarlyExit {
+  CancelAtTopOfLoop,
+  CancelledLoad,
+  LoaderFails,
+  RequestLimit,
+  PreparationCancelled,
+  RenderTreeCancelled,
+};
+
+struct AnimatedHrefEarlyExitCase {
+  std::string_view name;
+  AnimatedHrefEarlyExit way;
+  bool firstDrawAtOneCompletes = false;
+  bool secondDrawAtOneRequestsBlue = false;
+  bool secondDrawAtOneShowsAnimated = true;
+};
+
+constexpr AnimatedHrefEarlyExitCase kAnimatedHrefEarlyExitCases[] = {
+    {"CancelAtTopOfLoop", AnimatedHrefEarlyExit::CancelAtTopOfLoop, false, false, true},
+    {"CancelledLoad", AnimatedHrefEarlyExit::CancelledLoad, false, true, true},
+    {"LoaderFails", AnimatedHrefEarlyExit::LoaderFails, true, false, false},
+    {"RequestLimit", AnimatedHrefEarlyExit::RequestLimit, true, false, false},
+    {"PreparationCancelled", AnimatedHrefEarlyExit::PreparationCancelled, false, false, true},
+    {"RenderTreeCancelled", AnimatedHrefEarlyExit::RenderTreeCancelled, false, false, true},
+};
+
+/// Build the SVG fragment for an \ref AnimatedHrefEarlyExit case.
+std::string AnimatedHrefEarlyExitFragment(AnimatedHrefEarlyExit way) {
+  std::string fragment;
+  if (way == AnimatedHrefEarlyExit::RequestLimit) {
+    for (std::size_t i = 1; i < components::ResourceManagerContext::kMaximumResourceFetchAttempts;
+         ++i) {
+      fragment += "<image width=\"1\" height=\"1\" href=\"" + std::to_string(i) + ".png\"/>";
+    }
+  }
+  fragment += R"(<g id="styled" fill="red"><set attributeName="fill" to="blue" begin="1s"/></g>
+         <image id="picture" href="green.svg" width="20" height="20">
+           <set attributeName="href" to="blue.svg" begin="1s"/></image>)";
+  return fragment;
+}
+
+/// Parse an \ref AnimatedHrefEarlyExit document; omits `blue.svg` when the loader should fail it.
+SVGDocument ParseAnimatedHrefEarlyExit(AnimatedHrefEarlyExit way,
+                                       std::function<void(std::string_view)> onFetch) {
+  const auto square = [](std::string_view color) {
+    return ToBytes(R"(<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">
+        <rect id="shape" width="20" height="20" fill=")" +
+                   std::string(color) + R"("/></svg>)");
+  };
+  std::vector<std::pair<std::string, std::vector<uint8_t>>> files = {
+      {"green.svg", square("green")},
+  };
+  if (way != AnimatedHrefEarlyExit::LoaderFails) {
+    files.emplace_back("blue.svg", square("blue"));
+  }
+  return ParseWithExternalResources(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">)" +
+          AnimatedHrefEarlyExitFragment(way) + "</svg>",
+      std::make_unique<MapResourceLoader>(std::move(files), std::move(onFetch)),
+      ThreadingMode::ConcurrentDom);
+}
+
+/// Cancellation predicate active only during the first draw at time 1 for \ref way.
+struct EarlyExitCancelState {
+  AnimatedHrefEarlyExit way;
+  Entity picture = entt::null;
+  bool active = false;
+  bool fetchedBlue = false;
+  int checksAfterBlue = 0;
+  bool cancelledAtStage = false;
+
+  void onFetch(std::string_view url) {
+    if (active && url == "blue.svg") {
+      fetchedBlue = true;
+    }
+  }
+
+  bool shouldCancelPreparation(const SVGDocument& document, bool expectedNeedsFullRebuild) {
+    if (!document.handle()->currentThreadHasWriteAccess()) {
+      return false;
+    }
+    const Registry& registry = document.registry();
+    const auto* image = registry.try_get<components::ImageComponent>(picture);
+    const auto* renderState = registry.ctx().find<components::RenderTreeState>();
+    if (image != nullptr && image->href == "blue.svg" && renderState != nullptr &&
+        renderState->needsFullRebuild == expectedNeedsFullRebuild) {
+      cancelledAtStage = true;
+      return true;
+    }
+    return false;
+  }
+
+  bool shouldCancel(const SVGDocument& document) {
+    if (!active) {
+      return false;
+    }
+    switch (way) {
+      case AnimatedHrefEarlyExit::CancelledLoad: return fetchedBlue;
+      case AnimatedHrefEarlyExit::CancelAtTopOfLoop: return fetchedBlue && ++checksAfterBlue >= 2;
+      case AnimatedHrefEarlyExit::PreparationCancelled:
+        return shouldCancelPreparation(document, /*expectedNeedsFullRebuild=*/true);
+      case AnimatedHrefEarlyExit::RenderTreeCancelled:
+        return shouldCancelPreparation(document, /*expectedNeedsFullRebuild=*/false);
+      case AnimatedHrefEarlyExit::LoaderFails:
+      case AnimatedHrefEarlyExit::RequestLimit: return false;
+    }
+    return false;
+  }
+};
+
+void ExpectAuthoredStateAfterEarlyExit(const AnimatedHrefEarlyExitCase& testCase,
+                                       const EarlyExitCancelState& cancelState,
+                                       const SVGDocument& document, const SVGElement& picture,
+                                       const SVGElement& styled) {
+  if (testCase.way == AnimatedHrefEarlyExit::CancelAtTopOfLoop) {
+    EXPECT_EQ(cancelState.checksAfterBlue, 2)
+        << testCase.name << ": expected cancellation at top of prefetch loop after fetch";
+  }
+  if (testCase.way == AnimatedHrefEarlyExit::PreparationCancelled ||
+      testCase.way == AnimatedHrefEarlyExit::RenderTreeCancelled) {
+    EXPECT_TRUE(cancelState.cancelledAtStage)
+        << testCase.name << ": expected cancellation at the targeted preparation stage";
+  }
+  {
+    const DocumentReadAccess access = document.readAccess();
+    const auto* image = access.registry().try_get<components::ImageComponent>(picture.entity());
+    ASSERT_THAT(image, testing::NotNull())
+        << testCase.name << ": picture element must keep ImageComponent";
+    EXPECT_EQ(image->href, "green.svg")
+        << testCase.name << ": early exit must restore authored ImageComponent.href";
+  }
+  EXPECT_THAT(styled.getComputedStyle().fill.get(),
+              testing::Optional(PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)))))
+      << testCase.name << ": early exit must restore authored CSS fill";
+}
+
+RendererBitmap DrawAnimatedHrefReference(std::string_view href) {
+  SVGDocument reference =
+      ParseAnimatedHref("<image href=\"" + std::string(href) + "\" width=\"20\" height=\"20\"/>",
+                        ThreadingMode::SingleThreaded, [](std::string_view) {});
+  RendererTinySkia backend;
+  RendererDriver driver(backend);
+  driver.draw(reference, RenderViewport{.size = Vector2d(20, 20)}, Transform2d());
+  return backend.takeSnapshot();
+}
+
+class RendererAnimatedHrefEarlyExitTest : public testing::TestWithParam<AnimatedHrefEarlyExitCase> {
+};
+
+TEST_P(RendererAnimatedHrefEarlyExitTest, KeepsAuthoredReferencesForNextDraw) {
+  const AnimatedHrefEarlyExitCase& testCase = GetParam();
+  SCOPED_TRACE(testCase.name);
+
+  std::vector<std::string> requests;
+  EarlyExitCancelState cancelState{.way = testCase.way};
+  SVGDocument document = ParseAnimatedHrefEarlyExit(testCase.way, [&](std::string_view url) {
+    requests.emplace_back(url);
+    cancelState.onFetch(url);
+  });
+  const std::optional<SVGElement> picture = document.querySelector("#picture");
+  const std::optional<SVGElement> styled = document.querySelector("#styled");
+  ASSERT_THAT(picture, testing::Ne(std::nullopt)) << testCase.name << ": #picture must exist";
+  ASSERT_THAT(styled, testing::Ne(std::nullopt)) << testCase.name << ": #styled must exist";
+  cancelState.picture = picture->entity();
+
+  RendererTinySkia backend;
+  RendererDriver driver(backend);
+  const auto draw = [&](double time) {
+    document.setTime(time);
+    return driver.drawInterruptibly(document, RenderViewport{.size = Vector2d(20, 20)},
+                                    Transform2d(),
+                                    [&] { return cancelState.shouldCancel(document); });
+  };
+
+  ASSERT_TRUE(draw(0)) << testCase.name << ": initial draw at time 0 must complete";
+  const RendererBitmap authored = backend.takeSnapshot();
+  ASSERT_TRUE(DrawsAnything(authored)) << testCase.name << ": authored picture must draw";
+
+  requests.clear();
+  cancelState.active = true;
+  EXPECT_EQ(draw(1), testCase.firstDrawAtOneCompletes)
+      << testCase.name << ": first draw at time 1 completion";
+  cancelState.active = false;
+  if (!testCase.firstDrawAtOneCompletes) {
+    ExpectAuthoredStateAfterEarlyExit(testCase, cancelState, document, *picture, *styled);
+  }
+
+  requests.clear();
+  ASSERT_TRUE(draw(0)) << testCase.name << ": follow-up draw at time 0 must complete";
+  EXPECT_THAT(requests, testing::IsEmpty())
+      << testCase.name << ": follow-up draw at time 0 must not request animated files";
+  editor::tests::CompareBitmapToBitmap(backend.takeSnapshot(), authored,
+                                       "animated_href_early_exit_" + std::string(testCase.name),
+                                       editor::tests::PixelmatchIdentityParams());
+
+  requests.clear();
+  ASSERT_TRUE(draw(1)) << testCase.name << ": second draw at time 1 must complete";
+  if (testCase.secondDrawAtOneRequestsBlue) {
+    EXPECT_THAT(requests, testing::ElementsAre("blue.svg"))
+        << testCase.name << ": second draw at time 1 must request blue.svg again";
+  } else {
+    EXPECT_THAT(requests, testing::IsEmpty())
+        << testCase.name << ": second draw at time 1 must not request blue.svg again";
+  }
+  if (testCase.secondDrawAtOneShowsAnimated) {
+    editor::tests::CompareBitmapToBitmap(
+        backend.takeSnapshot(), DrawAnimatedHrefReference("blue.svg"),
+        "animated_href_early_exit_second_draw_" + std::string(testCase.name),
+        editor::tests::PixelmatchIdentityParams());
+  } else {
+    EXPECT_FALSE(DrawsAnything(backend.takeSnapshot()))
+        << testCase.name << ": second draw at time 1 must draw nothing when blue.svg failed";
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(WaysOut, RendererAnimatedHrefEarlyExitTest,
+                         testing::ValuesIn(kAnimatedHrefEarlyExitCases),
+                         [](const testing::TestParamInfo<AnimatedHrefEarlyExitCase>& info) {
+                           return std::string(info.param.name);
+                         });
+
+}  // namespace
+
+TEST(RendererDrawAccessConcurrentTest, SeveralThreadsDrawAnimatedHref) {
+  constexpr int kThreads = 4;
+  constexpr std::string_view kFragment =
+      R"(<image width="10" height="20"><set attributeName="href" to="green.svg"/></image>
+         <use x="10"><set attributeName="href" to="blue.svg#shape"/></use>)";
+  const auto draw = [](SVGDocument& document) {
+    Renderer renderer;
+    renderer.draw(document);
+    return renderer.takeSnapshot();
+  };
+  SVGDocument expectedDocument =
+      ParseAnimatedHref(kFragment, ThreadingMode::SingleThreaded, [](std::string_view) {});
+  const RendererBitmap expected = draw(expectedDocument);
+  EXPECT_TRUE(DrawsAnything(expected));
+
+  // The first request of each thread waits for the other threads, so all of them load at once.
+  std::latch loading(kThreads);
+  std::atomic<int> requests = 0;
+  SVGDocument document =
+      ParseAnimatedHref(kFragment, ThreadingMode::ConcurrentDom, [&](std::string_view) {
+        if (requests.fetch_add(1, std::memory_order_relaxed) < kThreads) {
+          loading.arrive_and_wait();
+        }
+      });
+  std::latch started(kThreads);
+  std::array<RendererBitmap, kThreads> bitmaps;
+  std::vector<std::thread> threads;
+  for (RendererBitmap& bitmap : bitmaps) {
+    threads.emplace_back([&] {
+      started.arrive_and_wait();
+      bitmap = draw(document);
+    });
+  }
+  for (std::thread& thread : threads) {
+    thread.join();
+  }
+  for (const RendererBitmap& bitmap : bitmaps) {
+    editor::tests::CompareBitmapToBitmap(bitmap, expected, "animated_href_threads",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
 
 TEST(RendererDrawAccessConcurrentTest, RenderElementWithSvgFile) {
   const SvgFilesCase testCase = {

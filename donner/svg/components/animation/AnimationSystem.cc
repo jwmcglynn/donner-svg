@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -58,9 +59,15 @@ Entity resolveTargetByHrefOrParent(Registry& registry, Entity animationEntity,
   return entt::null;
 }
 
+constexpr std::array<std::string_view, 2> kReferenceAttributes = {"href", "xlink:href"};
+
+bool IsReferenceAttribute(std::string_view name) {
+  return std::ranges::find(kReferenceAttributes, name) != kReferenceAttributes.end();
+}
+
 bool AnimatesContextAttribute(Registry& registry, Entity entity, bool reference) {
   const auto matches = [reference](std::string_view name) {
-    return reference ? name == "href" || name == "xlink:href"
+    return reference ? IsReferenceAttribute(name)
                      : name == "gradientUnits" || name == "maskUnits" || name == "patternUnits" ||
                            name == "filterUnits" || name == "primitiveUnits";
   };
@@ -713,6 +720,17 @@ bool IsEligibleAnimationTarget(Registry& registry, Entity target,
   return !motionComp || IsValidAnimateMotionTarget(registry, target);
 }
 
+AnimationValueContext SampleContextFor(Registry& registry, Entity target,
+                                       std::string_view attribute, const SetAnimationComponent* set,
+                                       AnimationResourceBudget& budget) {
+  if (set) {
+    return {};
+  }
+  // INVARIANT: A reference depends on neither styles nor layout, which can be missing here.
+  return IsReferenceAttribute(attribute) ? AnimationValueContext{.referenceValue = true}
+                                         : AnimationContextFor(registry, target, attribute, budget);
+}
+
 bool ProcessAnimation(Registry& registry, Entity entity, double documentTime,
                       AnimationResourceBudget& resourceBudget,
                       VectorMap<Entity, std::string>& motionBases, ContextualRecipes& recipes,
@@ -748,8 +766,7 @@ bool ProcessAnimation(Registry& registry, Entity entity, double documentTime,
                                       resourceBudget);
   }
   const auto context =
-      setComp ? AnimationValueContext{}
-              : AnimationContextFor(registry, state.targetEntity, attribute, resourceBudget);
+      SampleContextFor(registry, state.targetEntity, attribute, setComp, resourceBudget);
   auto underlyingValue = ResolveOrdinaryUnderlying(
       registry, documentAnimations, entity, *sample, timing, state.targetEntity, attribute,
       valueComp, transformComp, motionComp, context, resourceBudget);
@@ -796,6 +813,16 @@ void ClearSampledAnimationValues(Registry& registry, VectorSet<Entity>* invalida
   }
 }
 
+void ClearSampledReferences(Registry& registry) {
+  for (auto [entity, values] : registry.view<AnimatedValuesComponent>().each()) {
+    for (const std::string_view name : kReferenceAttributes) {
+      const std::string key(name);
+      values.overrides.erase(key);
+      values.combined.erase(key);
+    }
+  }
+}
+
 void PublishContextualRecipes(Registry& registry, ContextualRecipes& recipes,
                               AnimationResourceBudget& budget, VectorSet<Entity>& invalidatedText) {
   if (budget.rejected()) {
@@ -839,6 +866,24 @@ void RemoveEmptyAnimationValues(Registry& registry) {
       registry.remove<AnimatedValuesComponent>(entity);
     }
   }
+}
+
+AnimationResourceBudget& RenewAnimationBudget(Registry& registry) {
+  if (registry.ctx().contains<AnimationResourceBudget>()) {
+    registry.ctx().erase<AnimationResourceBudget>();
+  }
+  auto& budget = registry.ctx().emplace<AnimationResourceBudget>();
+  if (const auto* context = registry.ctx().find<AnimationContextualWorkContext>()) {
+    budget.setContextualWorkBudget(context->budget);
+  }
+  return budget;
+}
+
+void SortByActivation(const Registry& registry, std::vector<Entity>& animations) {
+  std::sort(animations.begin(), animations.end(), [&](Entity first, Entity second) {
+    return ActivatesBefore(registry.get<AnimationStateComponent>(first),
+                           registry.get<AnimationStateComponent>(second));
+  });
 }
 
 std::string_view MouseEventName(EventType type) {
@@ -1236,13 +1281,7 @@ bool AnimationSystem::dispatchEventToPath(Registry& registry, std::span<const En
 
 void AnimationSystem::advance(Registry& registry, double documentTime,
                               std::vector<ParseDiagnostic>* /*outWarnings*/) {
-  if (registry.ctx().contains<AnimationResourceBudget>()) {
-    registry.ctx().erase<AnimationResourceBudget>();
-  }
-  auto& resourceBudget = registry.ctx().emplace<AnimationResourceBudget>();
-  if (const auto* context = registry.ctx().find<AnimationContextualWorkContext>()) {
-    resourceBudget.setContextualWorkBudget(context->budget);
-  }
+  auto& resourceBudget = RenewAnimationBudget(registry);
   VectorSet<Entity> invalidatedText;
   ClearSampledAnimationValues(registry, &invalidatedText);
 
@@ -1258,10 +1297,7 @@ void AnimationSystem::advance(Registry& registry, double documentTime,
     return;
   }
   const std::vector<Entity> documentAnimations = animations;
-  std::sort(animations.begin(), animations.end(), [&](Entity first, Entity second) {
-    return ActivatesBefore(registry.get<AnimationStateComponent>(first),
-                           registry.get<AnimationStateComponent>(second));
-  });
+  SortByActivation(registry, animations);
   std::stable_partition(animations.begin(), animations.end(), [&](Entity entity) {
     return !registry.all_of<AnimateMotionComponent>(entity);
   });
@@ -1298,6 +1334,49 @@ void AnimationSystem::advance(Registry& registry, double documentTime,
   }
   ClampCombinedOverrides(registry);
   RemoveEmptyAnimationValues(registry);
+}
+
+void AnimationSystem::advanceReferences(Registry& registry, double documentTime) {
+  auto& resourceBudget = RenewAnimationBudget(registry);
+  ClearSampledReferences(registry);
+
+  std::vector<Entity> documentAnimations;
+  if (registry.ctx().get<ResourceManagerContext>().processingMode() !=
+      ProcessingMode::SecureStatic) {
+    documentAnimations =
+        CollectAnimationEntities(registry, AnimationCollectionMode::DiscardExcludedState);
+  }
+  std::vector<Entity> animations;
+  if (ResolveAnimationTimeline(registry, documentAnimations, documentTime, resourceBudget)) {
+    std::ranges::copy_if(documentAnimations, std::back_inserter(animations), [&](Entity entity) {
+      return AnimatesContextAttribute(registry, entity, true);
+    });
+  }
+  SortByActivation(registry, animations);
+
+  VectorMap<Entity, std::string> motionBases;
+  ContextualRecipes recipes;
+  const bool accepted = std::ranges::all_of(animations, [&](Entity entity) {
+    return ProcessAnimation(registry, entity, documentTime, resourceBudget, motionBases, recipes,
+                            documentAnimations);
+  });
+  if (!accepted) {
+    ClearSampledReferences(registry);
+  }
+  RemoveEmptyAnimationValues(registry);
+}
+
+bool AnimationSystem::mayAnimateReferences(const Registry& registry) const {
+  // INVARIANT: Read the attribute, because the parsed animation can be stale.
+  const auto animations =
+      registry
+          .view<const AnimationTimingComponent, const donner::components::AttributesComponent>();
+  return std::ranges::any_of(animations, [&](Entity entity) {
+    const auto name =
+        animations.get<const donner::components::AttributesComponent>(entity).getAttribute(
+            "attributeName");
+    return name.has_value() && std::string_view(*name).find("href") != std::string_view::npos;
+  });
 }
 
 namespace {

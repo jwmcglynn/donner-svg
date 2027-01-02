@@ -4018,6 +4018,19 @@ std::optional<DetachedNodeCollectionDeferral> DeferDetachedNodeCollection(Regist
                             : std::nullopt;
 }
 
+/// Restore authored presentation and discard partial animation styles after cancellation.
+void DiscardCancelledPreparation(Registry& registry, RenderTreeState& renderState) {
+  RestoreAnimationPresentation(registry);
+  registry.clear<AnimatedValuesComponent>();
+  if (auto* animationStyle = registry.ctx().find<AnimationStyleContext>()) {
+    animationStyle->enabled = false;
+  }
+  StyleSystem::discardComputedStylesForFullRestyle(registry);
+  renderState.needsFullRebuild = true;
+  renderState.requestFullStyleRecompute();
+  renderState.needsInstanceRebuild = true;
+}
+
 }  // namespace
 
 void RenderingContext::instantiateRenderTree(bool verbose, ParseWarningSink& warningSink,
@@ -4108,10 +4121,7 @@ bool RenderingContext::updateRenderTree(bool verbose, ParseWarningSink& warningS
   ++renderState.counters.instanceRebuilds;
   if (IsPreparationCancelled(shouldCancel) ||
       !instantiateRenderTreeWithPrecomputedTree(verbose, warningSink, shouldCancel)) {
-    StyleSystem::discardComputedStylesForFullRestyle(registry_);
-    renderState.needsFullRebuild = true;
-    renderState.requestFullStyleRecompute();
-    renderState.needsInstanceRebuild = true;
+    DiscardCancelledPreparation(registry_, renderState);
     return false;
   }
 
@@ -4173,10 +4183,7 @@ bool RenderingContext::ensureComputedComponentsInterruptibly(
       rebuildResult = rebuildComputedComponents(renderState, warningSink, scheduler, shouldCancel);
     }
     if (rebuildResult == ComputedComponentsResult::Cancelled) {
-      StyleSystem::discardComputedStylesForFullRestyle(registry_);
-      renderState.needsFullRebuild = true;
-      renderState.requestFullStyleRecompute();
-      renderState.needsInstanceRebuild = true;
+      DiscardCancelledPreparation(registry_, renderState);
       renderState.computeEditedFrameStyles = nullptr;
       return false;
     }

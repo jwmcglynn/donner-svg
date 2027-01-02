@@ -80,6 +80,7 @@
 #include "donner/svg/core/SupportedColorSchemes.h"
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/properties/PaintServer.h"
+#include "donner/svg/renderer/AnimationReferences.h"
 #include "donner/svg/renderer/CssMaskImage.h"
 #include "donner/svg/renderer/DashWork.h"
 #include "donner/svg/renderer/ExternalUseStyleRetention.h"
@@ -4200,8 +4201,17 @@ RendererDriver::PendingExternalResources RendererDriver::collectPendingExternalR
         /*includeImages=*/false, /*includeStylesheetImports=*/true, /*includeFonts=*/false);
   } while (pending.fetches.urls.empty() &&
            ReloadCachedStylesheetImports(registry, *resourceManager, warningSink));
-  if (pending.fetches.urls.empty()) {
+  if (pending.empty()) {
+    components::PreparePicturesForLoad(registry);
     pending.fetches = CollectReadyExternalBatch(registry, *resourceManager, fontWarnings);
+  }
+  // INVARIANT: Load the files of the authored references first. The preparation goes back to them
+  // if the animations exceed a limit.
+  if (pending.empty() && components::ApplyAnimationReferencesForLoad(registry)) {
+    pending.fetches = CollectReadyExternalBatch(registry, *resourceManager, fontWarnings);
+    // INVARIANT: Restore authored references before releasing write access so an early exit or
+    // concurrent caller never sees animated references ahead of preparation.
+    components::RestoreAnimationReferences(registry);
   }
   return pending;
 }
