@@ -1252,7 +1252,9 @@ TEST(TextDecorationStyle, LinePartsBetweenGapsCountForTheAllowance) {
   ASSERT_THAT(PartsAlongText(all.parts), testing::SizeIs(4));
   const std::size_t work = kAllowance - all.remaining;
   const auto whole = EmitWithoutGlyphs("<text font-size='20'>XXXX</text>", {});
-  EXPECT_THAT(work, testing::Eq(4 * (kAllowance - whole.remaining)));
+  // The glyphs cost the same in both texts. Each of the three further parts adds the four points of
+  // its bar.
+  EXPECT_THAT(work, testing::Eq(kAllowance - whole.remaining + 3 * 4));
 
   const auto exact = EmitWithoutGlyphs(text, {}, TextDecoration::Underline, work);
   EXPECT_THAT(PartsAlongText(exact.parts), testing::SizeIs(4));
