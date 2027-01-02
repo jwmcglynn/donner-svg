@@ -530,6 +530,9 @@ private:
   /// Apply Group or Ungroup only while the render worker releases DOM ownership.
   bool tryApplyGroupOperation(bool ungroup);
   bool trySavePath(std::string_view path, std::string* error, bool* retryWhenReady = nullptr);
+  /// Apply what a selection gesture left queued when it ends without a drag preview, such as a
+  /// resize that changes the geometry. Without queued commands, only refresh the selection boxes.
+  void flushReleaseWithoutPreview();
 #ifndef __EMSCRIPTEN__
   void applyPendingDocumentSpaceReplayInputForTesting();
   void applyReplayHitSelection(const EditorShellDocumentReplayInput& input);
@@ -538,9 +541,6 @@ private:
   void moveReplayTextPointer(const EditorShellDocumentReplayInput& input);
   void applyReplayPointerRelease(const EditorShellDocumentReplayInput& input);
   void releaseReplaySelectionPointer(const EditorShellDocumentReplayInput& input);
-  /// Apply what a selection gesture left queued when it ends without a drag preview, such as a
-  /// resize that changes the geometry. Without queued commands, only refresh the selection boxes.
-  void flushReleaseWithoutPreview();
   void updateReplayToolPreview(const EditorShellDocumentReplayInput& input);
   void updateReplayTextChrome();
 
