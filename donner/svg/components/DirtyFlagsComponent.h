@@ -263,6 +263,8 @@ struct RenderTreeState {
     uint64_t lostValueVisits = 0;
     /// Times the content of an element was measured for the reference box of its transform.
     uint64_t transformReferenceBoxes = 0;
+    /// Times a shape's computed path was built from its element and style.
+    uint64_t pathComputations = 0;
   };
 
   /// Work counters for this document.
