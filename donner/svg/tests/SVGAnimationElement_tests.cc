@@ -2085,4 +2085,58 @@ TEST(SVGAnimationElementTests, CssOnlyLineHeightNumberAndLengthStepDiscretely) {
               Optional(LineHeight::Length(Lengthd(40.0, Lengthd::Unit::Px))));
 }
 
+TEST(SVGAnimationElementTests, CssOnlyLineHeightZeroLengthAndEscapedEmphasisStringPreserveType) {
+  const std::string_view svg = R"svg(
+    <text id="lhZeroLength">a
+      <animate attributeName="line-height" from="2em" to="0px" dur="1s" fill="freeze"/>
+      <animate attributeName="line-height" to="40px" begin="1s" dur="2s"/>
+    </text>
+    <text id="lhClampedLength" style="line-height: 10px">a
+      <animate attributeName="line-height" by="-20px" dur="2s"/>
+    </text>
+    <text id="lhZeroNumber">a
+      <animate attributeName="line-height" from="2" to="0" dur="1s" fill="freeze"/>
+      <animate attributeName="line-height" to="4" begin="1s" dur="2s"/>
+    </text>
+    <text id="lhClampedNumber" style="line-height: 1">a
+      <animate attributeName="line-height" by="-2" dur="2s"/>
+    </text>
+    <text id="emphasisEscaped" style="text-emphasis-style: '\a &quot;'">a
+      <set attributeName="text-emphasis" to="'fallback' blue" dur="2s"/>
+      <animate attributeName="text-emphasis-style" to="'x'" dur="2s"/>
+    </text>)svg";
+
+  // Frozen 2em -> 0px must stay a length ("0px") so an upper to="40px" interpolates smoothly.
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#lhZeroLength", 1.0).lineHeight.get(),
+              Optional(LineHeight::Length(Lengthd(0.0, Lengthd::Unit::Px))));
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#lhZeroLength", 2.0).lineHeight.get(),
+              Optional(LineHeight::Length(Lengthd(20.0, Lengthd::Unit::Px))));
+
+  // Clamping a negative length preserves length type ("0px"), not unitless number 0.
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#lhClampedLength", 1.5).lineHeight.get(),
+              Optional(LineHeight::Length(Lengthd(0.0, Lengthd::Unit::Px))));
+
+  // Plain numbers remain numbers across zero collapse and clamping.
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#lhZeroNumber", 1.0).lineHeight.get(),
+              Optional(LineHeight::Number(0.0)));
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#lhZeroNumber", 2.0).lineHeight.get(),
+              Optional(LineHeight::Number(2.0)));
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#lhClampedNumber", 1.5).lineHeight.get(),
+              Optional(LineHeight::Number(0.0)));
+
+  // Serializing a cascaded string containing a newline and quote must escape control characters so
+  // the animated override parses and wins over the text-emphasis shorthand.
+  const auto escapedFirst =
+      SampleAnimatedCssStyle(svg, "#emphasisEscaped", 0.5).textEmphasisStyle.get();
+  ASSERT_THAT(escapedFirst, Optional(testing::_));
+  EXPECT_THAT(escapedFirst->kind, Eq(TextEmphasisStyle::Kind::String));
+  EXPECT_THAT(escapedFirst->text, Eq(RcString("\n\"")));
+
+  const auto escapedSecond =
+      SampleAnimatedCssStyle(svg, "#emphasisEscaped", 1.5).textEmphasisStyle.get();
+  ASSERT_THAT(escapedSecond, Optional(testing::_));
+  EXPECT_THAT(escapedSecond->kind, Eq(TextEmphasisStyle::Kind::String));
+  EXPECT_THAT(escapedSecond->text, Eq(RcString("x")));
+}
+
 }  // namespace donner::svg
