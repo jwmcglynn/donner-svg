@@ -1105,10 +1105,12 @@ SVGDocument ImageComparisonTestFixture::loadSVG(
   }
 
   SVGDocument document = std::move(maybeResult.result());
-  TrustDocumentFontFacesForTesting(document);
   if (!fontDirs.empty()) {
     UseTestFontsInImages(document, options, resourceFamily, fontDirs);
   }
+  // INVARIANT: Trust the fonts after the parser for images is set. Setting it makes the document
+  // load its imported stylesheets again, and the basic text backend refuses fonts without trust.
+  TrustDocumentFontFacesForTesting(document);
 
   // If a resource directory is provided, load any fonts from its fonts/ subdirectory.
   for (const auto& dir : fontDirs) {
