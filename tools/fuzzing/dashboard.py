@@ -136,7 +136,7 @@ def print_run_summary(reports: list[dict]) -> None:
     print("=" * 100)
 
 
-def _fuzzer_peak_coverage(report: dict, fuzzer_name: str) -> int:
+def fuzzer_peak_coverage(report: dict, fuzzer_name: str) -> int:
     for f in report.get("fuzzers", []):
         if f["name"] == fuzzer_name:
             return f.get("peak_coverage", 0)
@@ -167,7 +167,7 @@ def print_coverage_trends(reports: list[dict]) -> None:
     for fuzzer_name in sorted(all_fuzzers):
         row = f"{fuzzer_name:<40}"
         for report in reversed(reports):
-            cov = _fuzzer_peak_coverage(report, fuzzer_name)
+            cov = fuzzer_peak_coverage(report, fuzzer_name)
             row += f"{cov:>10,}" if cov > 0 else f"{'-':>10}"
         print(row)
 

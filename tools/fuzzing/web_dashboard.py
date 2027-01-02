@@ -23,6 +23,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dashboard import (
     format_duration,
+    fuzzer_peak_coverage,
     load_corpus_history,
     load_known_crashes,
     load_run_reports,
@@ -186,42 +187,37 @@ def render_runs_table(reports: list[dict]) -> str:
     </div>"""
 
 
+def _coverage_column(run_name: str) -> str:
+    run_time, configuration = split_run_name(run_name)
+    title = run_time if configuration == "default" else f"{run_time} {configuration}"
+    return f"<th>{html.escape(title)}</th>"
+
+
+def _coverage_row(fuzzer_name: str, reports: list[dict]) -> str:
+    """The coverage of one fuzzer in each run, oldest first, and how much it grew."""
+    cells = ""
+    previous = 0
+    for report in reports:
+        coverage = fuzzer_peak_coverage(report, fuzzer_name)
+        if coverage <= 0:
+            cells += "<td class='muted'>&mdash;</td>"
+            continue
+        trend = ""
+        if 0 < previous < coverage:
+            trend = f' <span class="trend-up">+{coverage - previous}</span>'
+        cells += f"<td>{coverage:,}{trend}</td>"
+        previous = coverage
+    return f"<tr><td><code>{html.escape(fuzzer_name)}</code></td>{cells}</tr>"
+
+
 def render_coverage_trends(reports: list[dict]) -> str:
-    if len(reports) < 1:
+    if not reports:
         return ""
 
-    all_fuzzers = set()
-    for r in reports:
-        for f in r.get("fuzzers", []):
-            all_fuzzers.add(f["name"])
-
-    run_names = []
-    for report in reversed(reports):
-        run_time, configuration = split_run_name(report["_name"])
-        run_names.append(run_time if configuration == "default" else f"{run_time} {configuration}")
-    header_cols = "".join(f"<th>{html.escape(n)}</th>" for n in run_names)
-
-    rows = ""
-    for fuzzer_name in sorted(all_fuzzers):
-        cells = ""
-        prev_cov = 0
-        for r in reversed(reports):
-            cov = 0
-            for f in r.get("fuzzers", []):
-                if f["name"] == fuzzer_name:
-                    cov = f.get("peak_coverage", 0)
-                    break
-            if cov > 0:
-                trend = ""
-                if prev_cov > 0 and cov > prev_cov:
-                    trend = f' <span class="trend-up">+{cov - prev_cov}</span>'
-                cells += f"<td>{cov:,}{trend}</td>"
-            else:
-                cells += "<td class='muted'>&mdash;</td>"
-            if cov > 0:
-                prev_cov = cov
-
-        rows += f"<tr><td><code>{html.escape(fuzzer_name)}</code></td>{cells}</tr>"
+    oldest_first = reports[::-1]
+    fuzzers = sorted({f["name"] for report in reports for f in report.get("fuzzers", [])})
+    header_cols = "".join(_coverage_column(report["_name"]) for report in oldest_first)
+    rows = "".join(_coverage_row(name, oldest_first) for name in fuzzers)
 
     return f"""
     <div class="card">
