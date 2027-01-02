@@ -2159,6 +2159,19 @@ TEST(FontSelection, ARunIsRefusedIfALimitEndsTheSearchForACharacter) {
   EXPECT_THAT(isRefused(40, true, "q\u20dd\u064e"), Eq(false));
 }
 
+TEST(FontSelection, AMarkPastTheLimitIsRefusedInAClusterThatStartsWithAJoiner) {
+  // The glyphs of a cluster with more than one face are all at its first byte, and here that byte
+  // is the joiner.
+  const auto isRefused = [](int decoys, std::string_view text) {
+    FallbackBudgetFontSet fonts(decoys, true);
+    fonts.layOut(text);
+    return fonts.refused();
+  };
+  EXPECT_THAT(isRefused(100, "\u200dq\u20dd\u064e"), Eq(true));
+  EXPECT_THAT(isRefused(40, "\u200dq\u20dd\u064e"), Eq(false)) << "every face was asked";
+  EXPECT_THAT(isRefused(100, "\u200d"), Eq(false)) << "a joiner needs no glyph";
+}
+
 TEST(FontSelection, FallbackCoverageMemoryStaysBoundedForManyDistinctCodepoints) {
   // 1000 distinct CJK codepoints that no registered face covers, against 41 candidate faces: the
   // query grant allows every lookup, but the retained answers must stay within a fixed bound so a
