@@ -8528,9 +8528,9 @@ private:
       appendItem(items, {{start, end}, match.face, std::nullopt});
       return;
     }
-    noteUnsearched(match, {start, end});
     const FontHandle unmatched = fallbackWhenUnmatched(start, end);
     if (primaryDraws || !match.face || composesCluster(unmatched, start, end)) {
+      noteUnsearched(match, {start, end});
       appendItem(items, {{start, end}, unmatched, std::nullopt});
     } else {
       appendSplitCluster(items, {start, end}, match);
@@ -8562,16 +8562,25 @@ private:
       const ClusterMatch part = matchCluster(position, end, Purpose::Part);
       FontHandle face = part.face;
       if (!face) {
-        noteUnsearched(part, cluster);
         // INVARIANT: A character that no face has stays with the face before it, which draws it as
         // a missing glyph or as a part of a composed one.
         const FontHandle previous = items.back().face;
         face = coversUnicodeRange(previous, position, end) ? previous
                                                            : fallbackWhenUnmatched(position, end);
+        // INVARIANT: The limit removes nothing if this face draws the character.
+        if (part.searchRefused && !mapsCharacter(face, position)) {
+          noteUnsearched(part, cluster);
+        }
       }
       appendItem(items, {{position, end}, face, cluster});
       position = end;
     }
+  }
+
+  /// Whether \p font has a glyph for the character at \p position. Does not count as a query, so
+  /// ask at most once for each character.
+  bool mapsCharacter(FontHandle font, size_t position) const {
+    return fontSupportsCodepoint(backend_, font, run_.usedFontSizePx, decodeUtf8(text_, position));
   }
 
   /// Remembers \p cluster if a limit ended the search of \p match. Clusters come in logical order.
