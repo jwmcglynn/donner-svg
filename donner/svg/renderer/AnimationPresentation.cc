@@ -12,7 +12,6 @@
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
-#include "donner/svg/components/animation/AnimationLoss.h"
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
 #include "donner/svg/components/animation/AnimationSystem.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
@@ -325,7 +324,6 @@ void ApplyAnimationPresentation(Registry& registry, AnimationPass pass) {
     FinalizeAnimationReferences(registry, pass);
     ApplyAnimatedOverrides(registry);
   }
-  MarkLostAnimations(registry);
 }
 
 }  // namespace donner::svg::components
