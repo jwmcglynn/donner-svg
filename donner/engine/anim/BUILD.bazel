@@ -6,16 +6,19 @@ donner_cc_library(
         "Animator.cc",
         "Clip.cc",
         "Curve.cc",
+        "Skeleton2D.cc",
     ],
     hdrs = [
         "Animator.h",
         "Clip.h",
         "Curve.h",
+        "Skeleton2D.h",
     ],
     visibility = ["//visibility:public"],
     deps = [
         "//donner/base",
         "//donner/css",
+        "//donner/svg",
     ],
 )
 
@@ -24,6 +27,16 @@ donner_cc_test(
     srcs = ["tests/ClipAnimator_tests.cc"],
     deps = [
         ":anim",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "skeleton2d_tests",
+    srcs = ["tests/Skeleton2D_tests.cc"],
+    deps = [
+        ":anim",
+        "//donner/svg",
         "@com_google_gtest//:gtest_main",
     ],
 )
