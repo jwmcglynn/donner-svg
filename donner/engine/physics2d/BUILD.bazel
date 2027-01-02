@@ -1,0 +1,83 @@
+load("//build_defs:rules.bzl", "donner_cc_library", "donner_cc_test")
+
+donner_cc_library(
+    name = "physics2d_core",
+    srcs = [
+        "CharacterController2D.cc",
+        "PhysicsWorld2D.cc",
+    ],
+    hdrs = [
+        "CharacterController2D.h",
+        "PhysicsTypes.h",
+        "PhysicsWorld2D.h",
+    ],
+    implementation_deps = [
+        "@box2d//:box2d",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//donner/base",
+    ],
+)
+
+donner_cc_library(
+    name = "physics2d",
+    srcs = [
+        "PhysicsDebugSvg.cc",
+    ],
+    hdrs = [
+        "PhysicsDebugSvg.h",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":physics2d_core",
+        "//donner/base",
+        "//donner/svg",
+    ],
+)
+
+donner_cc_test(
+    name = "physics_world_2d_tests",
+    srcs = ["tests/PhysicsWorld2D_tests.cc"],
+    deps = [
+        ":physics2d_core",
+        "//donner/base",
+        "//donner/base:gtest_timeout_main",
+        "@com_google_gtest//:gtest",
+    ],
+)
+
+donner_cc_test(
+    name = "character_controller_2d_tests",
+    srcs = ["tests/CharacterController2D_tests.cc"],
+    deps = [
+        ":physics2d_core",
+        "//donner/base",
+        "//donner/base:gtest_timeout_main",
+        "@com_google_gtest//:gtest",
+    ],
+)
+
+donner_cc_test(
+    name = "physics_debug_svg_tests",
+    srcs = ["tests/PhysicsDebugSvg_tests.cc"],
+    deps = [
+        ":physics2d",
+        "//donner/base",
+        "//donner/base:gtest_timeout_main",
+        "//donner/svg",
+        "//donner/svg:svg_writer",
+        "@com_google_gtest//:gtest",
+    ],
+)
+
+donner_cc_test(
+    name = "physics_stress_tests",
+    srcs = ["tests/PhysicsStress_tests.cc"],
+    deps = [
+        ":physics2d_core",
+        "//donner/base",
+        "//donner/base:gtest_timeout_main",
+        "@com_google_gtest//:gtest",
+    ],
+)

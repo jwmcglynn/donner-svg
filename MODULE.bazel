@@ -212,6 +212,17 @@ http_archive(
     urls = ["https://github.com/quickjs-ng/quickjs/archive/refs/tags/v0.19.0.tar.gz"],
 )
 
+# 2D rigid-body physics for //donner/engine/physics2d. Bazel fetches it only for a build that
+# needs it. Pinned to the v3.1.1 release tag source archive by SHA-256: Box2D is not in the Bazel
+# Central Registry.
+http_archive(
+    name = "box2d",
+    build_file = "//third_party/box2d:box2d.BUILD",
+    sha256 = "fb6ef914b50f4312d7d921a600eabc12318bb3c55a0b8c0b90608fa4488ef2e4",
+    strip_prefix = "box2d-3.1.1",
+    urls = ["https://github.com/erincatto/box2d/archive/refs/tags/v3.1.1.tar.gz"],
+)
+
 ##
 ## Test dependencies
 ##
