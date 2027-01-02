@@ -2735,7 +2735,8 @@ TEST_F(RendererRegressionTests, ZeroLengthLinearGradientHonorsLastStopOpacityFor
          << spreadMethod << R"svg(">)svg"
          << R"svg(<stop offset="0" stop-color="#ff0000" stop-opacity="1"/>)svg"
          << R"svg(<stop offset="1" stop-color="#0000ff" stop-opacity="0.4"/>)svg"
-         << R"svg(</linearGradient>)svg" << R"svg(<rect width="64" height="64" fill="#ffffff"/>)svg"
+         << R"svg(</linearGradient>)svg"
+         << R"svg(<rect width="64" height="64" fill="#ffffff"/>)svg"
          << R"svg(<rect width="64" height="64" fill="url(#g)"/>)svg";
     editor::tests::CompareBitmapToBitmap(RenderReferenceContract(body.str()), expectedComposited,
                                          "zero_length_linear_last_stop_opacity",
