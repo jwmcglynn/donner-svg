@@ -104,6 +104,10 @@ struct ComputedFilterComponent {
   /// The computed color interpolation mode for filter operations.
   ColorInterpolationFilters colorInterpolationFilters = ColorInterpolationFilters::Default;
 
+  /// Whether a limit refused an animation of the filter, of an element in its `href` chain, or of a
+  /// primitive. The filter is drawn with the values that it has without the animation.
+  bool lacksAnimation = false;
+
   /// The filter graph built from child filter primitives.
   FilterGraph filterGraph;
 

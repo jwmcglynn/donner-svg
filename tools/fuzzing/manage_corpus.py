@@ -37,6 +37,7 @@ from fuzzer_sandbox import fuzzer_command, fuzzer_environment
 from run_continuous_fuzz import (
     REPO_ROOT,
     STATE_DIR,
+    _copy_seed_files,
     discover_targets,
     build_targets,
     run_configuration,
@@ -162,11 +163,17 @@ def minimize_target(
         merge_output = Path(tmp) / "merged"
         merge_output.mkdir()
 
-        # The output directory comes first, then the run, persistent and in-tree corpora. The
-        # in-tree corpus keeps the coverage of the seeds.
+        # The output directory comes first, then the run, persistent and seed corpora. The seed
+        # corpus keeps the coverage of the seeds.
         inputs = [run_corpus_dir] if result["before_run"] > 0 else []
         inputs += [persistent_target_dir] if result["before_persistent"] > 0 else []
-        inputs += [target.corpus_dir] if target.corpus_dir and target.corpus_dir.is_dir() else []
+        if target.corpus_files:
+            declared_dir = Path(tmp) / "declared_corpus"
+            declared_dir.mkdir()
+            _copy_seed_files(target.corpus_files, declared_dir)
+            inputs.append(declared_dir)
+        elif target.corpus_dir and target.corpus_dir.is_dir():
+            inputs.append(target.corpus_dir)
         _merge_corpora(target, inputs, merge_output, persistent_target_dir, result)
 
     return result

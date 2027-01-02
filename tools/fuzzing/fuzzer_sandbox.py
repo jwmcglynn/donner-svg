@@ -39,10 +39,15 @@ def fuzzer_environment(binary: Path) -> dict[str, str]:
     symbolizer = symbolizer_path()
     if symbolizer:
         environment["ASAN_SYMBOLIZER_PATH"] = symbolizer
-    runfiles = Path(f"{Path(binary).resolve()}.runfiles")
+    resolved = Path(binary).resolve()
+    runfiles = Path(f"{resolved}.runfiles")
     if runfiles.is_dir():
         environment["RUNFILES_DIR"] = str(runfiles)
         environment["TEST_SRCDIR"] = str(runfiles)
+    else:
+        manifest = Path(f"{resolved}.runfiles_manifest")
+        if manifest.is_file():
+            environment["RUNFILES_MANIFEST_FILE"] = str(manifest)
     return environment
 
 

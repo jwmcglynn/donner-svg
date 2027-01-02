@@ -200,11 +200,11 @@ All decisions use deterministic scene geometry, effect flags, canvas size, and
 - `//donner/editor/tests:editor_widget_unit_tests`, `//donner/editor/tests:menu_bar_presenter_tests`,
   and `//donner/editor/tests:render_worker_tests` cover `Auto` default selection, all four menu
   entries, and mode switching.
-- Geode editor integration targets: `//donner/editor/tests:editor_window_tests_geode`,
+- Geode editor integration targets: `//donner/editor/tests:editor_window_tests`,
   `//donner/editor/tests:layer_thumbnail_golden_tests_geode`,
   `//donner/editor/tests:render_worker_tests_geode`,
   `//donner/editor/tests:rnr_replay_tests_geode`, and
-  `//donner/editor/tests:gl_rnr_replay_tests_geode`.
+  `//donner/editor/tests:gl_rnr_replay_tests`.
 - `tools/ci/lint_lane.sh`, `tools/format/clang_format.sh -i`, and
   `python3 tools/cmake/gen_cmakelists.py --check`.
 - `//donner/svg/compositor/benchmarks:compositor_mode_bench` (manual benchmark binary).

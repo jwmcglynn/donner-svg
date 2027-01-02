@@ -18,6 +18,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from tests.tool_test_case import ToolTestCase
 from run_continuous_fuzz import (
+    CONFIGURATIONS,
+    DEFAULT_CONFIGURATION,
     FuzzerStats,
     FuzzerTarget,
     STATS_LINE_RE,
@@ -25,6 +27,7 @@ from run_continuous_fuzz import (
     FINAL_STAT_RE,
     _collect_crashes,
     _seed_corpus,
+    build_targets,
     find_corpus_dir,
     parse_bazel_query_output,
     parse_stats_line,
@@ -378,6 +381,29 @@ class TestSeedCorpus(ToolTestCase):
         self.assertTrue((work_dir / "from_intree").exists(), work_dir / "from_intree")
         self.assertTrue((work_dir / "from_persistent").exists(), work_dir / "from_persistent")
 
+    def test_seeds_declared_corpus_files_with_basename_collisions(self):
+        dir_a = self.tmp_path / "pkg_a"
+        dir_b = self.tmp_path / "pkg_b"
+        dir_a.mkdir()
+        dir_b.mkdir()
+        file_a = dir_a / "seed.otf"
+        file_b = dir_b / "seed.otf"
+        file_a.write_bytes(b"font_a")
+        file_b.write_bytes(b"font_b")
+
+        work_dir = self.tmp_path / "work"
+        work_dir.mkdir()
+
+        target = FuzzerTarget(
+            label="//donner/svg/text:font_decoder_fuzzer_bin",
+            name="font_decoder_fuzzer",
+            corpus_files=[file_a, file_b],
+        )
+        _seed_corpus(target, work_dir, None)
+
+        seeded_contents = sorted(f.read_bytes() for f in work_dir.iterdir() if f.is_file())
+        self.assertEqual(seeded_contents, [b"font_a", b"font_b"])
+
 
 # ============================================================================
 # run_fuzzer
@@ -573,6 +599,39 @@ class TestRunFuzzerIntegration(ToolTestCase):
         work_corpus = output_dir / "seed_fuzzer" / "corpus"
         self.assertTrue((work_corpus / "seed_input").exists(), work_corpus / "seed_input")
 
+    def test_sets_runfiles_dir_when_runfiles_exist(self):
+        """Font fuzzers read runfiles via RUNFILES_DIR; run_fuzzer must set it."""
+        fuzzer = self.tmp_path / "font_decoder_fuzzer_bin"
+        runfiles_dir = self.tmp_path / "font_decoder_fuzzer_bin.runfiles"
+        font_file = runfiles_dir / "donner" / "font.ttf"
+        font_file.parent.mkdir(parents=True)
+        font_file.write_bytes(b"OTTO")
+
+        fuzzer.write_text(textwrap.dedent("""\
+            #!/bin/bash
+            if [ -z "${RUNFILES_DIR:-}" ] || [ ! -f "${RUNFILES_DIR}/donner/font.ttf" ]; then
+                echo "missing runfiles" >&2
+                exit 1
+            fi
+            echo "#1\tINITED cov: 10 ft: 20 corp: 1/4b exec/s: 100 rss: 10Mb" >&2
+            echo "stat::number_of_executed_units: 1" >&2
+        """))
+        fuzzer.chmod(0o755)
+
+        output_dir = self.tmp_path / "output"
+        target = FuzzerTarget(
+            label="//donner/svg/text:font_decoder_fuzzer_bin",
+            name="font_decoder_fuzzer",
+            binary_path=fuzzer,
+        )
+        stats = run_fuzzer(
+            target, output_dir, fuzzer_time=10, input_timeout=2,
+            rss_limit_mb=512, persistent_corpus_dir=None,
+            plateau_timeout=0,
+        )
+        self.assertEqual(stats.exit_reason, "completed")
+        self.assertEqual(stats.total_execs, 1)
+
 
 # ============================================================================
 # write_run_report
@@ -658,6 +717,59 @@ class TestPrintSummary(ToolTestCase):
         self.assertIn("TOTAL", captured.out)
         self.assertIn("3,000", captured.out)  # Total execs
         self.assertIn("1", captured.out)      # Total crashes
+
+
+# ============================================================================
+# build_targets
+# ============================================================================
+
+class TestBuildTargets(ToolTestCase):
+    def _check_resolves_binary_paths(self, configuration: str) -> None:
+        bin_dir = self.tmp_path / "bazel-bin" / "donner" / "css" / "parser"
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        (bin_dir / "color_parser_fuzzer_bin").write_bytes(b"fake binary")
+
+        target = FuzzerTarget(
+            label="//donner/css/parser:color_parser_fuzzer_bin",
+            name="color_parser_fuzzer",
+        )
+
+        def fake_build(cmd, **kwargs):
+            events_arg = next(a for a in cmd if a.startswith("--build_event_json_file="))
+            events_path = Path(events_arg.split("=", 1)[1])
+            events_path.write_text(json.dumps({
+                "id": {"targetCompleted": {"label": target.label}},
+                "completed": {"success": True},
+            }) + "\n")
+            return mock.Mock(returncode=0)
+
+        with mock.patch("run_continuous_fuzz.subprocess.run", side_effect=fake_build) as mock_run:
+            result = build_targets(self.tmp_path, [target], configuration=configuration)
+
+        self.assertTrue(result, f"build_targets({configuration!r}) returned {result!r}, expected True")
+        self.assertEqual(target.binary_path, bin_dir / "color_parser_fuzzer_bin")
+        cmd = mock_run.call_args[0][0]
+        expected_prefix = [
+            "bazel", "build", *CONFIGURATIONS[configuration].options, "--config=asan-fuzzer",
+        ]
+        self.assertEqual(
+            cmd[:len(expected_prefix)],
+            expected_prefix,
+            f"configuration={configuration!r}: got {cmd!r}, expected prefix {expected_prefix!r}",
+        )
+        for other_name, other_cfg in CONFIGURATIONS.items():
+            if other_name != configuration:
+                for opt in other_cfg.options:
+                    self.assertNotIn(
+                        opt, cmd,
+                        f"configuration={configuration!r}: unexpected option {opt!r} in {cmd!r}",
+                    )
+
+    def test_resolves_binary_paths(self):
+        self._check_resolves_binary_paths(DEFAULT_CONFIGURATION)
+
+    def test_resolves_binary_paths_for_text_full(self):
+        self._check_resolves_binary_paths("text-full")
 
 
 # ============================================================================

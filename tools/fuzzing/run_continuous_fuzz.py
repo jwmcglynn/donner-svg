@@ -65,8 +65,10 @@ class FuzzerTarget:
     name: str
     # Path to the built binary (populated after build)
     binary_path: Optional[Path] = None
-    # In-tree corpus directory (populated during discovery)
+    # In-tree corpus directory (fallback when declared corpus files are unavailable)
     corpus_dir: Optional[Path] = None
+    # Explicit corpus files declared by the target's Bazel `corpus` attribute
+    corpus_files: list[Path] = field(default_factory=list)
     # The fuzzer needs another build configuration.
     skipped: bool = False
 
@@ -198,6 +200,118 @@ def parse_bazel_query_output(
     return results
 
 
+def _label_to_path(repo_root: Path, label: str) -> Optional[Path]:
+    """Convert an in-repo Bazel source-file label like //pkg:rel/file to a Path."""
+    if not label.startswith("//") or ":" not in label:
+        return None
+    package, rel = label[2:].split(":", 1)
+    return repo_root / package / rel if package else repo_root / rel
+
+
+def _extract_rule_entry(target: object) -> Optional[tuple[str, dict]]:
+    """Extract (label, rule summary) from one streamed_jsonproto target object."""
+    rule = target.get("rule") if isinstance(target, dict) else None
+    if not isinstance(rule, dict) or not rule.get("name"):
+        return None
+    attrs = {
+        attr["name"]: attr
+        for attr in rule.get("attribute", [])
+        if isinstance(attr, dict) and "name" in attr
+    }
+    entry = {
+        "class": rule.get("ruleClass", ""),
+        "binary": attrs.get("binary", {}).get("stringValue"),
+        "corpus": attrs.get("corpus", {}).get("stringValue"),
+        "srcs": [s for s in attrs.get("srcs", {}).get("stringListValue", []) if s],
+    }
+    return rule["name"], entry
+
+
+def _parse_rules_jsonproto(jsonproto_output: str) -> dict[str, dict]:
+    """Parse streamed_jsonproto lines into a dictionary from label to rule summary."""
+    rules: dict[str, dict] = {}
+    for line in jsonproto_output.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            target = json.loads(line)
+        except json.JSONDecodeError:
+            return {}
+        extracted = _extract_rule_entry(target)
+        if extracted is not None:
+            label, entry = extracted
+            rules[label] = entry
+    return rules
+
+
+def _expand_corpus_labels(
+    repo_root: Path, rules: dict[str, dict], root_label: str
+) -> list[Path]:
+    """Follow filegroup srcs from root_label and return sorted existing corpus file paths."""
+    files: set[Path] = set()
+    visited: set[str] = set()
+    pending = [root_label]
+    while pending:
+        label = pending.pop()
+        if label in visited:
+            continue
+        visited.add(label)
+        rule = rules.get(label)
+        if rule is not None and rule["class"] == "filegroup":
+            pending.extend(rule["srcs"])
+            continue
+        path = _label_to_path(repo_root, label)
+        if path is not None and path.is_file():
+            files.add(path)
+    return sorted(files)
+
+
+def parse_declared_corpora_jsonproto(
+    repo_root: Path, jsonproto_output: str
+) -> dict[str, list[Path]]:
+    """Parse `bazel query --output=streamed_jsonproto` output into binary -> corpus files."""
+    rules = _parse_rules_jsonproto(jsonproto_output)
+    resolved: dict[str, list[Path]] = {}
+    for rule in rules.values():
+        if rule["class"] != "_fuzzer_soak_test":
+            continue
+        binary_label = rule["binary"]
+        corpus_label = rule["corpus"]
+        if not binary_label or not corpus_label:
+            continue
+        files = _expand_corpus_labels(repo_root, rules, corpus_label)
+        if files:
+            resolved[binary_label] = files
+    return resolved
+
+
+def discover_declared_corpora(repo_root: Path) -> dict[str, list[Path]]:
+    """Query Bazel for the declared corpus files of all fuzzer soak targets."""
+    query = (
+        'let s = kind("_fuzzer_soak_test rule", attr(tags, "fuzz_target", //...)) in '
+        '$s + deps(labels(corpus, $s))'
+    )
+    result = subprocess.run(
+        ["bazel", "query", query, "--output=streamed_jsonproto"],
+        cwd=repo_root,
+        env=bazel_environment(),
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        print(
+            "WARNING: The query for the declared corpus files failed. Fuzzers use only the corpus "
+            f"directory with their name:\n{result.stderr}",
+            file=sys.stderr,
+        )
+        return {}
+    corpora = parse_declared_corpora_jsonproto(repo_root, result.stdout)
+    if not corpora:
+        print("WARNING: No fuzzer declares corpus files.", file=sys.stderr)
+    return corpora
+
+
 def discover_targets(repo_root: Path, name_filter: Optional[str] = None,
                      configuration: str = DEFAULT_CONFIGURATION) -> list[FuzzerTarget]:
     """Discover the fuzzer targets of a configuration via Bazel query."""
@@ -217,10 +331,13 @@ def discover_targets(repo_root: Path, name_filter: Optional[str] = None,
         print(f"ERROR: bazel query failed:\n{result.stderr}", file=sys.stderr)
         sys.exit(1)
 
+    declared_corpora = discover_declared_corpora(repo_root)
+
     targets = []
     for label, name in parse_bazel_query_output(result.stdout, name_filter):
         suffix = "" if configuration == DEFAULT_CONFIGURATION else f".{configuration}"
         target = FuzzerTarget(label=label, name=name + suffix)
+        target.corpus_files = declared_corpora.get(label, [])
         target.corpus_dir = find_corpus_dir(repo_root, label, name)
         targets.append(target)
 
@@ -365,26 +482,41 @@ def parse_stats_line(line: str) -> Optional[dict]:
     return result if result else None
 
 
+def _copy_seed_files(files: list[Path], dest_dir: Path) -> None:
+    """Copy seed files into dest_dir, disambiguating colliding basenames."""
+    for index, src in enumerate(files):
+        if not src.is_file():
+            continue
+        dest = dest_dir / src.name
+        if dest.exists():
+            dest = dest_dir / f"{index}_{src.name}"
+        shutil.copy2(src, dest)
+
+
+def _copy_new_dir_files(src_dir: Optional[Path], dest_dir: Path) -> None:
+    """Copy regular files from src_dir into dest_dir without overwriting existing files."""
+    if not src_dir or not src_dir.is_dir():
+        return
+    for src in src_dir.iterdir():
+        if not src.is_file():
+            continue
+        dest = dest_dir / src.name
+        if not dest.exists():
+            shutil.copy2(src, dest)
+
+
 def _seed_corpus(target: FuzzerTarget, work_corpus: Path,
                   persistent_corpus_dir: Optional[Path]) -> None:
-    """Seed the working corpus directory from in-tree and persistent sources."""
-    # Seed from in-tree corpus
-    if target.corpus_dir and target.corpus_dir.is_dir():
-        for f in target.corpus_dir.iterdir():
-            if f.is_file():
-                dest = work_corpus / f.name
-                if not dest.exists():
-                    shutil.copy2(f, dest)
+    """Seed the working corpus directory from declared target corpus, in-tree, and persistent sources."""
+    # Seed from declared target corpus files when available, else in-tree corpus directory
+    if target.corpus_files:
+        _copy_seed_files(target.corpus_files, work_corpus)
+    else:
+        _copy_new_dir_files(target.corpus_dir, work_corpus)
 
     # Seed from persistent corpus if available
     if persistent_corpus_dir and persistent_corpus_dir.is_dir():
-        persistent = persistent_corpus_dir / target.name
-        if persistent.is_dir():
-            for f in persistent.iterdir():
-                if f.is_file():
-                    dest = work_corpus / f.name
-                    if not dest.exists():
-                        shutil.copy2(f, dest)
+        _copy_new_dir_files(persistent_corpus_dir / target.name, work_corpus)
 
 
 def _collect_crashes(crash_dir: Path) -> list[str]:
@@ -689,6 +821,7 @@ def write_run_report(all_stats: list[FuzzerStats], output_dir: Path, total_durat
 
 
 def _parse_args() -> argparse.Namespace:
+    """Parse CLI arguments for the continuous fuzzing runner."""
     parser = argparse.ArgumentParser(
         description="Continuous fuzzing runner for Donner",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -778,6 +911,15 @@ def _create_output_dir(args: argparse.Namespace) -> Path:
     return output_dir
 
 
+def _format_corpus_info(target: FuzzerTarget) -> str:
+    """Format a target's corpus summary suffix for startup logging."""
+    if target.corpus_files:
+        return f" (corpus: {len(target.corpus_files)} files)"
+    if target.corpus_dir:
+        return f" (corpus: {target.corpus_dir})"
+    return " (no corpus)"
+
+
 def _discover(args: argparse.Namespace) -> list[FuzzerTarget]:
     """Find the targets and print them. Exits with an error if there are none."""
     targets = discover_targets(REPO_ROOT, args.filter, args.configuration)
@@ -786,8 +928,7 @@ def _discover(args: argparse.Namespace) -> list[FuzzerTarget]:
         sys.exit(1)
     print(f"Found {len(targets)} fuzzer target(s):")
     for t in targets:
-        corpus_info = f" (corpus: {t.corpus_dir})" if t.corpus_dir else " (no corpus)"
-        print(f"  {t.name}{corpus_info}")
+        print(f"  {t.name}{_format_corpus_info(t)}")
     return targets
 
 

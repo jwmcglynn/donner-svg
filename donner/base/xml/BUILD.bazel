@@ -187,8 +187,12 @@ donner_cc_fuzzer(
         "tests/XMLTokenizer_fuzzer.cc",
     ],
     corpus = "tests/xml_tokenizer_corpus",
+    data = [
+        "tests/xml_tokenizer_corpus/basic.svg",
+    ],
     deps = [
         ":xml",
+        "//donner/base:runfiles",
     ],
 )
 

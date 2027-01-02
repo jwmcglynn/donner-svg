@@ -74,12 +74,12 @@ void RebaseFontFaceSources(css::Stylesheet& sheet, std::optional<std::string_vie
  *   names nothing.
  * @param inSheet Matches URLs relative to the sheet.
  * @param inDocument Matches URLs relative to the document.
- * @param remainingBytes Charged with the size of the URLs that are resolved. Without enough of it,
- *   the result is empty as well.
+ * @param budget Charged with the size of the URLs that are resolved. Without enough bytes, the
+ *   result is empty as well.
  */
 RcString RebaseUrl(const RcString& url, std::optional<std::string_view> sheetUrl,
                    const DocumentUrlMatcher& inSheet, const DocumentUrlMatcher& inDocument,
-                   std::size_t& remainingBytes) {
+                   StylesheetImportBudget& budget) {
   const Reference reference(url);
   if (!reference.isExternal()) {
     return url;
@@ -95,12 +95,9 @@ RcString RebaseUrl(const RcString& url, std::optional<std::string_view> sheetUrl
   }
   // INVARIANT: Resolving reads the whole sheet URL even if the result is short, so the charge comes
   // first and covers both URLs.
-  const std::size_t resolvedBytes = sheetUrl->size() + url.size();
-  if (resolvedBytes > remainingBytes) {
-    remainingBytes = 0;
+  if (!budget.chargeBytes(sheetUrl->size() + url.size())) {
     return RcString();
   }
-  remainingBytes -= resolvedBytes;
   return RcString(ResolveUrlReference(sheetUrl, url).value_or(""));
 }
 
@@ -182,11 +179,11 @@ void RebaseCursorUrlValues(std::vector<css::ComponentValue>& values, bool inside
 }
 
 /// Rebase one `cursor` or custom-property URL against \p sheetUrl, preserving same-document
-/// custom-property fragments and charging \p remainingBytes for relative resolution.
+/// custom-property fragments and charging \p budget for relative resolution.
 RcString RebaseSingleCursorOrCustomUrl(const RcString& url, bool isCustom,
                                        std::optional<std::string_view> sheetUrl,
                                        const std::optional<DocumentUrlMatcher>& inSheet,
-                                       std::size_t& remainingBytes) {
+                                       StylesheetImportBudget& budget) {
   std::string storage;
   const std::string_view stripped = StripUrlWhitespace(std::string_view(url), storage);
   if (stripped.empty()) {
@@ -210,11 +207,9 @@ RcString RebaseSingleCursorOrCustomUrl(const RcString& url, bool isCustom,
   if (!sheetUrl.has_value()) {
     return RcString();
   }
-  if (sheetUrl->size() > remainingBytes || stripped.size() > remainingBytes - sheetUrl->size()) {
-    remainingBytes = 0;
+  if (!budget.chargeBytes(sheetUrl->size() + stripped.size())) {
     return RcString();
   }
-  remainingBytes -= sheetUrl->size() + stripped.size();
   return RcString(ResolveUrlReference(sheetUrl, stripped).value_or(""));
 }
 
@@ -224,7 +219,7 @@ RcString RebaseSingleCursorOrCustomUrl(const RcString& url, bool isCustom,
 void RebaseCursorAndCustomPropertyDeclarations(css::Stylesheet& sheet,
                                                std::optional<std::string_view> sheetUrl,
                                                std::string_view documentUrl,
-                                               std::size_t& remainingBytes) {
+                                               StylesheetImportBudget& budget) {
   if (sheetUrl.has_value() && sheetUrl->size() > kMaximumDocumentUrlBytes) {
     sheetUrl.reset();
   }
@@ -239,7 +234,7 @@ void RebaseCursorAndCustomPropertyDeclarations(css::Stylesheet& sheet,
       return;
     }
     RebaseCursorUrlValues(declaration.values, /*insideImageSet=*/false, [&](const RcString& url) {
-      return RebaseSingleCursorOrCustomUrl(url, isCustom, sheetUrl, inSheet, remainingBytes);
+      return RebaseSingleCursorOrCustomUrl(url, isCustom, sheetUrl, inSheet, budget);
     });
   });
 }
@@ -282,13 +277,10 @@ private:
     }
   }
 
-  /// Check every limit that applies before a fetch; return the refusal reason, if any.
-  const char* admissionFailure(const std::string& resolvedUrl, std::size_t depth) const {
+  /// The limit that an import at \p depth exceeds before its fetch, if any.
+  const char* exceededLimit(std::size_t depth) const {
     if (depth > StylesheetImportBudget::kMaximumDepth) {
       return "CSS @import nesting exceeds the depth limit; the nested import is ignored";
-    }
-    if (std::find(path_.begin(), path_.end(), resolvedUrl) != path_.end()) {
-      return "CSS @import cycle detected; the repeated stylesheet is ignored";
     }
     if (budget_.remainingImports == 0) {
       return "CSS @import count exceeds the document limit; the import is ignored";
@@ -299,6 +291,18 @@ private:
     return nullptr;
   }
 
+  /// Check everything that applies before a fetch; return the refusal reason, if any.
+  const char* admissionFailure(const std::string& resolvedUrl, std::size_t depth) {
+    // INVARIANT: Look for a cycle before the limits. It is an error in the sheets, so it must not
+    // count as content that a limit left out.
+    if (std::find(path_.begin(), path_.end(), resolvedUrl) != path_.end()) {
+      return "CSS @import cycle detected; the repeated stylesheet is ignored";
+    }
+    const char* limit = exceededLimit(depth);
+    budget_.exceeded |= limit != nullptr;
+    return limit;
+  }
+
   /// Validate fetched bytes and charge them to the byte budget; return the CSS text on success.
   std::optional<std::string_view> admitText(const UrlLoader::Result& loaded, FileOffset offset) {
     if (!loaded.mimeType.empty() && !StringUtils::EqualsLowercase(std::string_view(loaded.mimeType),
@@ -306,12 +310,10 @@ private:
       warn("CSS @import target is not a text/css resource; the import is ignored", offset);
       return std::nullopt;
     }
-    if (loaded.data.size() > budget_.remainingBytes) {
-      budget_.remainingBytes = 0;
+    if (!budget_.chargeBytes(loaded.data.size())) {
       warn("CSS @import bytes exceed the document limit; the import is ignored", offset);
       return std::nullopt;
     }
-    budget_.remainingBytes -= loaded.data.size();
     std::string_view text(reinterpret_cast<const char*>(loaded.data.data()),  // NOLINT
                           loaded.data.size());
     if (!Utf8::IsValidString(text)) {
@@ -324,13 +326,16 @@ private:
     return text;
   }
 
-  /// Charge the parsed size of an imported sheet; return false if it exceeds the budget.
+  /// Charge the parsed size of an imported sheet; return false if it exceeds the budget. A sheet
+  /// that lost rules to a limit of the parser is admitted without them.
   bool admitParsed(const css::Stylesheet& sheet, FileOffset offset) {
     const css::Stylesheet::SecurityStats& stats = sheet.securityStats();
+    budget_.exceeded |= stats.rejected;
     if (stats.rules > budget_.remainingRules ||
         stats.componentValues > budget_.remainingComponentValues) {
       budget_.remainingRules = 0;
       budget_.remainingComponentValues = 0;
+      budget_.exceeded = true;
       warn("CSS @import parsed size exceeds the document limit; the import is ignored", offset);
       return false;
     }
@@ -358,7 +363,7 @@ private:
         return;
       }
       RebaseUrlValues(declaration.values, [&](const RcString& url) {
-        return RebaseUrl(url, sheetUrl, inSheet, inDocument, budget_.remainingBytes);
+        return RebaseUrl(url, sheetUrl, inSheet, inDocument, budget_);
       });
     });
   }
@@ -408,8 +413,7 @@ private:
 
     const std::optional<std::string_view> sheetUrl = BaseForReferences(*resolved);
     RebaseFontFaceSources(sheet, sheetUrl);
-    RebaseCursorAndCustomPropertyDeclarations(sheet, sheetUrl, documentUrl_,
-                                              budget_.remainingBytes);
+    RebaseCursorAndCustomPropertyDeclarations(sheet, sheetUrl, documentUrl_, budget_);
     rebaseDeclarations(sheet, sheetUrl);
     path_.push_back(*resolved);
     const std::size_t firstChildEntry = result_.size();

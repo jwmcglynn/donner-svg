@@ -1,6 +1,8 @@
 #include "donner/base/AsyncifySuspendProbe.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 
 namespace donner {
 
@@ -17,6 +19,8 @@ struct ThreadState {
   /// contributes wall time, so a readback wait that internally polls the device
   /// is counted once rather than twice over the same interval.
   int depth = 0;
+  /// Number of open \ref ScopedNoSuspend scopes.
+  int noSuspendDepth = 0;
 };
 
 ThreadState& State() {
@@ -56,7 +60,12 @@ FrameSuspendTotals LifetimeSuspendTotals() {
 
 ScopedSuspendPoint::ScopedSuspendPoint(SuspendKind kind)
     : kind_(kind), start_(std::chrono::steady_clock::now()) {
-  ++State().depth;
+  ThreadState& state = State();
+  if (state.noSuspendDepth > 0) {
+    std::fputs("The thread must not suspend during a script\n", stderr);
+    std::abort();
+  }
+  ++state.depth;
 }
 
 ScopedSuspendPoint::~ScopedSuspendPoint() {
@@ -69,6 +78,14 @@ ScopedSuspendPoint::~ScopedSuspendPoint() {
       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start_).count();
   Accumulate(state.frame, kind_, elapsedMs);
   Accumulate(state.lifetime, kind_, elapsedMs);
+}
+
+ScopedNoSuspend::ScopedNoSuspend() {
+  ++State().noSuspendDepth;
+}
+
+ScopedNoSuspend::~ScopedNoSuspend() {
+  --State().noSuspendDepth;
 }
 
 }  // namespace donner
