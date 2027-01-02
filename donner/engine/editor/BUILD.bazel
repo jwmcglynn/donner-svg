@@ -42,6 +42,25 @@ donner_cc_library(
     ],
 )
 
+donner_cc_library(
+    name = "scene_viewport",
+    srcs = [
+        "SceneViewport.cc",
+    ],
+    hdrs = [
+        "SceneViewport.h",
+    ],
+    deps = [
+        ":editor_model",
+        ":editor_panels",
+        "//donner/base",
+        "//donner/editor:editor_theme",
+        "//donner/editor:imgui_headers",
+        "//donner/engine/core",
+        "@imgui",
+    ],
+)
+
 donner_cc_test(
     name = "editor_model_tests",
     srcs = [
@@ -64,5 +83,16 @@ donner_cc_test(
         "//donner/editor:imgui_headers",
         "@com_google_gtest//:gtest_main",
         "@imgui",
+    ],
+)
+
+donner_cc_test(
+    name = "scene_viewport_tests",
+    srcs = [
+        "tests/SceneViewport_tests.cc",
+    ],
+    deps = [
+        ":scene_viewport",
+        "@com_google_gtest//:gtest_main",
     ],
 )
