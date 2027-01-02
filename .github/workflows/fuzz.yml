@@ -4,9 +4,10 @@ env:
   DO_NOT_TRACK: "1"
   ASPECT_TOOLS_TELEMETRY: "-all"
   FUZZ_DEFER_FAILURES: "1"
-# Runs the libFuzzer-tagged corpus regression suite. Split out of `main.yml`
-# so it doesn't gate every main push (it adds 5–7 min and uses a separate
-# toolchain that fights with the main build for cache slots).
+  FUZZ_PHASE_MINUTES: "60"
+# Runs the libFuzzer-tagged corpus regression suite. Split out of `main.yml` so it doesn't gate main
+# pushes: it takes most of an hour and has its own toolchain and cache slots. A phase past its limit
+# fails, so the job still ends by itself and saves its cache; the longest phase runs last.
 #
 # This lane owns exploratory mutation. `--config=fuzz-soak` raises the
 # `{fuzzer}_soak` targets' libFuzzer budget ABOVE the old fixed 10 s, and PR CI
@@ -43,7 +44,7 @@ concurrency:
 jobs:
   linux:
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -56,7 +57,6 @@ jobs:
             pkg-config libfontconfig1-dev libfreetype6-dev mesa-vulkan-drivers libvulkan1
             libvulkan-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
             libgl1-mesa-dev
-
       - name: Setup Bazel
         uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
         with:
@@ -68,17 +68,17 @@ jobs:
           external-cache: true
           cache-save: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
 
-      - name: Test fuzzers (libFuzzer via LLVM toolchain)
-        run: python3 tools/ci/fuzz_lane.py fuzz-lane //...
+      - name: Soak image loader at production decode budget
+        run: python3 tools/ci/fuzz_lane.py fuzz-lane-production-soak //tools/ci:image_loader_production_soak
 
       - name: Test text-full fuzzers
         run: python3 tools/ci/fuzz_lane.py fuzz-lane-text-full //...
 
-      - name: Soak image loader at production decode budget
-        run: python3 tools/ci/fuzz_lane.py fuzz-lane-production-soak //tools/ci:image_loader_production_soak
-
       - name: Test Geode render fuzzers
         run: python3 tools/ci/fuzz_lane.py fuzz-lane-geode //...
+
+      - name: Test fuzzers (libFuzzer via LLVM toolchain)
+        run: python3 tools/ci/fuzz_lane.py fuzz-lane //...
 
       - name: Check fuzz phase results
         run: if [ -s "$RUNNER_TEMP/fuzz-phase-failures.txt" ]; then cat "$RUNNER_TEMP/fuzz-phase-failures.txt" >&2; exit 1; fi
@@ -91,7 +91,7 @@ jobs:
 
   macos:
     runs-on: xcode-27
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -112,14 +112,14 @@ jobs:
           external-cache: true
           cache-save: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
 
-      - name: Test fuzzers (libFuzzer via LLVM toolchain)
-        run: python3 tools/ci/fuzz_lane.py fuzz-lane //...
+      - name: Soak image loader at production decode budget
+        run: python3 tools/ci/fuzz_lane.py fuzz-lane-production-soak //tools/ci:image_loader_production_soak
 
       - name: Test text-full fuzzers
         run: python3 tools/ci/fuzz_lane.py fuzz-lane-text-full //...
 
-      - name: Soak image loader at production decode budget
-        run: python3 tools/ci/fuzz_lane.py fuzz-lane-production-soak //tools/ci:image_loader_production_soak
+      - name: Test fuzzers (libFuzzer via LLVM toolchain)
+        run: python3 tools/ci/fuzz_lane.py fuzz-lane //...
 
       - name: Check fuzz phase results
         run: if [ -s "$RUNNER_TEMP/fuzz-phase-failures.txt" ]; then cat "$RUNNER_TEMP/fuzz-phase-failures.txt" >&2; exit 1; fi
