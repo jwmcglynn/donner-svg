@@ -1940,9 +1940,10 @@ ParseResult<StrokeLinejoin> ParseStrokeLinejoin(std::span<const css::ComponentVa
 
 std::optional<ParseDiagnostic> SkipDasharraySeparator(
     std::span<const css::ComponentValue>& components) {
-  if (TrySkipToken<css::Token::Whitespace>(components) ||
-      TrySkipToken<css::Token::Comma>(components) || components.empty()) {
-    TrySkipToken<css::Token::Whitespace>(components);
+  const bool skippedWhitespace = SkipWhitespace(components);
+  const bool skippedComma = TrySkipToken<css::Token::Comma>(components);
+  if (skippedWhitespace || skippedComma || components.empty()) {
+    SkipWhitespace(components);
     return std::nullopt;
   }
   ParseDiagnostic err;
