@@ -5069,8 +5069,7 @@ void PrintTo(const BoxEdit& edit, std::ostream* os) {
 /// \p group has the attributes of the innermost one.
 std::string ThreeTransformBoxes(std::string_view root, std::string_view group,
                                 std::string_view content) {
-  std::string source =
-      R"(<svg id="root" xmlns="http://www.w3.org/2000/svg" width="200" height="200" )";
+  std::string source = R"(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" )";
   source +=
       std::string(root) + R"(><defs><rect id="shape" x="30" y="10" width="20" height="10"/>)" +
       R"svg(</defs><g id="g1" transform="rotate(30)" )svg" +
@@ -5084,7 +5083,9 @@ std::string ThreeTransformBoxes(std::string_view root, std::string_view group,
 
 void SetAttribute(SVGDocument& document, std::string_view selector, std::string_view name,
                   std::string_view value) {
-  document.querySelector(selector)->setAttribute(name, value);
+  std::optional<SVGElement> element = document.querySelector(selector);
+  ASSERT_THAT(element, testing::Ne(std::nullopt)) << "no element matches " << selector;
+  element->setAttribute(name, value);
 }
 
 std::vector<BoxEdit> BoxEdits() {
@@ -5139,7 +5140,10 @@ std::vector<BoxEdit> BoxEdits() {
        .contentBefore = R"(<rect x="10%" y="40" width="20%" height="10"/>)",
        .contentAfter = R"(<rect x="10%" y="40" width="20%" height="10"/>)",
        .edit =
-           [](SVGDocument& document) { SetAttribute(document, "#root", "viewBox", "0 0 300 100"); },
+           [](SVGDocument& document) {
+             // querySelector() does not return the root element.
+             document.svgElement().setAttribute("viewBox", "0 0 300 100");
+           },
        .rootAfter = R"(viewBox="0 0 300 100")"},
       {.name = "transform of a nested group",
        .contentBefore = kRect,
