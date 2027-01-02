@@ -884,6 +884,7 @@ donner_cc_test(
     deps = [
         ":renderer_test_backend",
         ":rgba_test_matchers",
+        "//donner/base:gtest_timeout_main",
         "//donner/base:threading_config",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg",
@@ -892,7 +893,6 @@ donner_cc_test(
         "//donner/svg/renderer:render_snapshot",
         "//donner/svg/renderer:renderer_driver",
         "//donner/svg/source:source_view",
-        "@com_google_gtest//:gtest_main",
     ] + select({
         "//donner/svg/renderer:renderer_backend_geode": [
             "//donner/svg/renderer/geode:geode_resource_budget",
@@ -918,12 +918,12 @@ donner_cc_test(
         "geode",
     ],
     deps = [
+        "//donner/base:gtest_timeout_main",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg",
         "//donner/svg/compositor",
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_driver",
-        "@com_google_gtest//:gtest_main",
     ] + select({
         "//donner/svg/renderer:renderer_backend_geode": [
             ":host_texture_test_utils",
@@ -964,6 +964,7 @@ donner_cc_test(
         "geode",
     ],
     deps = [
+        "//donner/base:gtest_timeout_main",
         "//donner/base/encoding:base64",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg",
@@ -973,7 +974,6 @@ donner_cc_test(
         "//donner/svg/source:source_view",
         "//donner/svg/renderer:gif_encoder",
         "//donner/svg/renderer:renderer_utils",
-        "@com_google_gtest//:gtest_main",
     ] + select({
         "//donner/svg/renderer:renderer_backend_geode": [
             ":host_texture_test_utils",
@@ -3639,10 +3639,10 @@ donner_cc_test(
         ":renderer_test_backend",
         "//donner/base",
         "//donner/base:gtest_timeout_budget",
+        "//donner/base:gtest_timeout_main",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg",
         "//donner/svg/parser",
-        "@com_google_gtest//:gtest_main",
     ] + select({
         "//donner/svg/renderer:renderer_backend_geode": [
             "//donner/svg/renderer/geode:geode_device",

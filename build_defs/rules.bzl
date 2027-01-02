@@ -1200,8 +1200,10 @@ def donner_cc_test(
         without per-test `--config=` flags.
       opens_gpu_device: True when this test instantiates a real GPU
         device/adapter, so its geode-backed variants must never run alongside
-        another GPU-opening test and it links `test_gpu_wait_limit` (except
-        under `//donner/gpu/...`, which does not use `GeodeDevice`).
+        another GPU-opening test, it links `test_gpu_wait_limit` (except
+        under `//donner/gpu/...`, which does not use `GeodeDevice`), and
+        plain-list `deps` replace `@com_google_gtest//:gtest_main` with
+        `//donner/base:gtest_timeout_main`.
         Forwarded to donner_multi_transitioned_test; see there for why it is
         opt-in rather than implied by the geode backend.
       product_gpu_wait_limits: Optional non-empty reason string for tests that
@@ -1230,6 +1232,11 @@ def donner_cc_test(
         kwargs["size"] = "small"
 
     test_srcs = srcs
+    if opens_gpu_device and type(deps) == "list":
+        deps = [
+            Label("//donner/base:gtest_timeout_main") if dep == "@com_google_gtest//:gtest_main" else dep
+            for dep in deps
+        ]
     test_deps = deps + libc_compat_deps() + test_crash_handler_deps()
     pch_copts, pch_inputs = pch_cc_test_args(
         package = native.package_name(),

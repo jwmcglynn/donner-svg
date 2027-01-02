@@ -336,7 +336,7 @@ donner_cc_test(
     visibility = ["//donner/editor/wasm/tests:__pkg__"],
     deps = [
         ":editor_shell_test_fixture",
-        "@com_google_gtest//:gtest_main",
+        "//donner/base:gtest_timeout_main",
     ] + _EDITOR_SHELL_TEST_DEPS + select({
         "@platforms//os:macos": [":session_native_cursor_test_cases"],
         "//conditions:default": [],
@@ -667,12 +667,12 @@ donner_cc_test(
     product_gpu_wait_limits = "Tests EditorWindow offscreen readback against kDefaultGpuWaitTimeout and resets SetWaitLimitForTesting.",
     deps = [
         "//donner/base:base_test_utils",
+        "//donner/base:gtest_timeout_main",
         "//donner/editor/gui:editor_window",
         "//donner/gpu:gpu_test_utils",
         "//donner/svg/renderer:renderer_interface",
         "//donner/svg/renderer/geode:geode_device",
         "//donner/svg/renderer/tests:rgba_test_matchers",
-        "@com_google_gtest//:gtest_main",
     ] + select({
         "@platforms//os:macos": ["//donner/gpu/metal:metal_device"],
         "//conditions:default": [],
@@ -2154,12 +2154,12 @@ donner_cc_test(
     variants = ["geode"],
     deps = [
         "//donner/base",
+        "//donner/base:gtest_timeout_main",
         "//donner/editor:editor_icons",
         "//donner/editor:embedded_svg_icon",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_tiny_skia",
-        "@com_google_gtest//:gtest_main",
     ] + select({
         "//donner/svg/renderer:renderer_backend_geode": [
             "//donner/svg/renderer/geode:geode_device",
