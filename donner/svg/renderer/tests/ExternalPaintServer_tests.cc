@@ -910,6 +910,14 @@ std::vector<std::pair<std::string, std::string>> FeImageUses(const std::string& 
        with("<rect id=\"r\" visibility=\"visible\" " + shape +
             "/><use id=\"s\" href=\"#r\" visibility=\"hidden\" fill=\"" + paint + "\"/>")},
   };
+  // A rule that matches an element in its own place does not match its copy in a `<use>`.
+  for (const std::string declaration : {"visibility: hidden", "display: none"}) {
+    result.emplace_back(
+        declaration.starts_with("v") ? "hidden_by_a_rule" : "not_displayed_by_a_rule",
+        "<style>.holder rect { " + declaration + " }</style>" +
+            with("<g class=\"holder\">" + painted +
+                 "</g><g id=\"s\"><use href=\"#r\" x=\"4\"/></g>"));
+  }
   if (ActiveRendererSupportsFeature(RendererBackendFeature::Text)) {
     result.emplace_back("first_letter",
                         "<style>text::first-letter { fill: " + paint + " }</style>" +
@@ -1217,8 +1225,7 @@ TEST_P(ExternalPaintServerUsedFilterTests, OnlyAUsedFilterRequestsThePaintOfItsF
 TEST(ExternalPaintServerFileTests, AUseThatOnlyFeImageDrawsRequestsNoHiddenPaint) {
   const std::string unseen = "<rect width=\"9\" height=\"9\" fill=\"url(unseen.svg#g)\"/>";
   const std::pair<std::string_view, std::string> cases[] = {
-      {"not displayed", "<g id=\"r\"><g display=\"none\">" + unseen + "</g></g>" + unseen +
-                            "<g id=\"s\"><use href=\"#r\"/></g>"},
+      {"not displayed", unseen + "<g id=\"s\"><g display=\"none\">" + unseen + "</g></g>"},
       {"symbol in the target", "<g id=\"s\"><symbol>" + unseen + "</symbol></g>"},
       {"symbol in a symbol", "<symbol id=\"y\"><symbol>" + unseen +
                                  "</symbol></symbol><g id=\"s\"><use href=\"#y\"/></g>"},
@@ -1228,9 +1235,9 @@ TEST(ExternalPaintServerFileTests, AUseThatOnlyFeImageDrawsRequestsNoHiddenPaint
       {"definitions in the target",
        "<g id=\"s\"><defs>" + unseen + "</defs><mask id=\"m\">" + unseen + "</mask></g>"},
       {"hidden group", "<g id=\"s\" visibility=\"hidden\">" + unseen + "</g>"},
-      {"hidden shape of a use",
-       "<rect id=\"r\" visibility=\"hidden\" width=\"9\" height=\"9\" "
-       "fill=\"url(unseen.svg#g)\"/><g id=\"s\"><use href=\"#r\"/></g>"},
+      {"hidden shape",
+       "<g id=\"s\"><rect visibility=\"hidden\" width=\"9\" height=\"9\" "
+       "fill=\"url(unseen.svg#g)\"/></g>"},
       {"pattern of a hidden shape",
        "<pattern id=\"p\" width=\"1\" height=\"1\">" + unseen +
            "</pattern><rect id=\"s\" visibility=\"collapse\" width=\"9\" height=\"9\" "
