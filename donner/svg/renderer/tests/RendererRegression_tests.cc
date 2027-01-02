@@ -2735,8 +2735,7 @@ TEST_F(RendererRegressionTests, ZeroLengthLinearGradientHonorsLastStopOpacityFor
          << spreadMethod << R"svg(">)svg"
          << R"svg(<stop offset="0" stop-color="#ff0000" stop-opacity="1"/>)svg"
          << R"svg(<stop offset="1" stop-color="#0000ff" stop-opacity="0.4"/>)svg"
-         << R"svg(</linearGradient>)svg"
-         << R"svg(<rect width="64" height="64" fill="#ffffff"/>)svg"
+         << R"svg(</linearGradient>)svg" << R"svg(<rect width="64" height="64" fill="#ffffff"/>)svg"
          << R"svg(<rect width="64" height="64" fill="url(#g)"/>)svg";
     editor::tests::CompareBitmapToBitmap(RenderReferenceContract(body.str()), expectedComposited,
                                          "zero_length_linear_last_stop_opacity",
@@ -30793,6 +30792,30 @@ TEST_F(RendererRegressionTests, NonScalingStrokeKeepsStrokeWidthMarkersUnscaled)
         "non_scaling_stroke_marker_" + std::string(testCase.name),
         editor::tests::PixelmatchIdentityParams());
   }
+}
+
+TEST_F(RendererRegressionTests, FilterInvalidCommaAndNoneListPreservesEarlierDeclaration) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  const auto renderFilter = [](std::string_view styleValue) {
+    return RenderFullSvgDocument64(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+                <rect x="8" y="8" width="48" height="48" fill="red" style=")svg" +
+        std::string(styleValue) + R"svg("/>
+              </svg>)svg");
+  };
+
+  const RendererBitmap plainInvert = renderFilter("filter: invert(1)");
+  editor::tests::CompareBitmapToBitmap(
+      renderFilter("filter: invert(1); filter: blur(4px), blur(2px)"), plainInvert,
+      "filter_comma_preserves_earlier_declaration", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(renderFilter("filter: invert(1); filter: none blur(4px)"),
+                                       plainInvert,
+                                       "filter_none_with_function_preserves_earlier_declaration",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(renderFilter("filter: invert(1)brightness(0.5)"),
+                                       renderFilter("filter: invert(1) brightness(0.5)"),
+                                       "filter_adjacent_functions",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 }  // namespace

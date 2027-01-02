@@ -3370,7 +3370,7 @@ TEST(PropertyRegistry, PaintOrderKeepsNormalApartFromAList) {
 
 /// Checks the `none | <url>` grammar of the reference property \p name, stored in \p member.
 template <typename PropertyT>
-void ExpectReferenceGrammar(std::string_view name, PropertyT PropertyRegistry::* member) {
+void ExpectReferenceGrammar(std::string_view name, PropertyT PropertyRegistry::*member) {
   SCOPED_TRACE(name);
   const std::string property(name);
   for (const std::string value : {"url(#m)", "url(\"#m\")", "url('#m')", "url( \"#m\" )"}) {
@@ -4385,7 +4385,7 @@ TEST(PropertyRegistry, PaintReferenceTransformOriginAndFilterFunctionEdges) {
 
   {
     PropertyRegistry registry;
-    registry.parseStyle("filter: url(#a), url(#b)");
+    registry.parseStyle("filter: url(#a) url(#b)");
     const auto& effects = (*registry.filter.getStoredValue());
     EXPECT_THAT(effects, testing::ElementsAre(FilterReferenceIs("#a"), FilterReferenceIs("#b")));
   }
@@ -6713,6 +6713,60 @@ TEST(PropertyRegistry, SidewaysWritingModes) {
     registry.parseStyle("writing-mode: sideways-lr");
     EXPECT_TRUE(registry.writingMode.isSpecified());
     EXPECT_THAT(registry.writingMode.get(), Optional(WritingMode::SidewaysLr));
+  }
+}
+
+TEST(PropertyRegistry, FilterRejectsCommasAndTrailingTokensAfterNone) {
+  for (const std::string_view invalid : {
+           "blur(1px), blur(2px)",
+           ",,blur(1px)",
+           "blur(1px),",
+           "url(#a), url(#b)",
+           "none blur(1px)",
+           "none, blur(1px)",
+           "none none",
+           "blur(1px) none",
+       }) {
+    SCOPED_TRACE(invalid);
+    PropertyRegistry registry;
+    registry.parseStyle("filter: invert(1)");
+    const css::Declaration declaration =
+        css::CSS::ParseStyleAttribute("filter: " + std::string(invalid)).at(0);
+    EXPECT_THAT(registry.parseProperty(declaration, css::Specificity::StyleAttribute()),
+                Optional(ParseErrorIs("Invalid filter value")));
+    ASSERT_TRUE(registry.filter.isSpecified());
+    EXPECT_THAT(*registry.filter.getStoredValue(), testing::ElementsAre(FilterInvertIs(1.0)));
+
+    PropertyRegistry presentation;
+    EXPECT_THAT(presentation.parsePresentationAttribute("filter", invalid),
+                ParseErrorIs("Invalid filter value"));
+    EXPECT_FALSE(presentation.filter.isSpecified());
+  }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("filter: blur(1px)blur(2px)");
+    ASSERT_TRUE(registry.filter.isSpecified());
+    EXPECT_THAT(*registry.filter.getStoredValue(),
+                testing::ElementsAre(FilterBlurIs(1.0, Lengthd::Unit::Px),
+                                     FilterBlurIs(2.0, Lengthd::Unit::Px)));
+  }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("filter: none /* */ ");
+    ASSERT_TRUE(registry.filter.isSpecified());
+    EXPECT_THAT(*registry.filter.getStoredValue(), testing::IsEmpty());
+  }
+
+  {
+    PropertyRegistry presentation;
+    EXPECT_THAT(presentation.parsePresentationAttribute("filter", "blur(1)blur(2)"),
+                ParseResultIs(true));
+    ASSERT_TRUE(presentation.filter.isSpecified());
+    EXPECT_THAT(*presentation.filter.getStoredValue(),
+                testing::ElementsAre(FilterBlurIs(1.0, Lengthd::Unit::None),
+                                     FilterBlurIs(2.0, Lengthd::Unit::None)));
   }
 }
 
