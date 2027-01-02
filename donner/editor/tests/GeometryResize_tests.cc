@@ -290,6 +290,36 @@ constexpr ContentCase kStaysBehind[] = {
             <rect class="target" width="10" height="10" filter="url(#f)"/>)svg"},
     {"OriginInTheShape", R"svg(<rect class="target" width="10" height="10" transform="rotate(30)"
             style="transform-box: fill-box; transform-origin: 50% 50%"/>)svg"},
+    {"FilterPointLight",
+     R"svg(<filter id="f"><feDiffuseLighting><fePointLight x="5" z="9"/></feDiffuseLighting></filter>
+            <rect class="target" width="10" height="10" filter="url(#f)"/>)svg"},
+    {"FilterSpotLight",
+     R"svg(<filter id="f"><feSpecularLighting><feSpotLight z="9"/></feSpecularLighting></filter>
+            <rect class="target" width="10" height="10" filter="url(#f)"/>)svg"},
+    {"FilterTurbulence", R"svg(<filter id="f"><feTurbulence baseFrequency="0.1"/></filter>
+            <rect class="target" width="10" height="10" filter="url(#f)"/>)svg"},
+    {"FilterImage", R"svg(<circle id="i" r="5"/><filter id="f"><feImage href="#i"/></filter>
+            <rect class="target" width="10" height="10" filter="url(#f)"/>)svg"},
+    {"ClipPathWithClipPath",
+     R"svg(<clipPath id="d"><rect width="5" height="5"/></clipPath>
+            <clipPath id="c" clipPathUnits="objectBoundingBox" clip-path="url(#d)">
+              <rect width="1" height="1"/></clipPath>
+            <rect class="target" width="10" height="10" clip-path="url(#c)"/>)svg"},
+    {"ClipPathContentWithClipPath",
+     R"svg(<clipPath id="d"><rect width="5" height="5"/></clipPath>
+            <clipPath id="c" clipPathUnits="objectBoundingBox">
+              <rect width="1" height="1" clip-path="url(#d)"/></clipPath>
+            <rect class="target" width="10" height="10" clip-path="url(#c)"/>)svg"},
+    {"MaskWithClipPath",
+     R"svg(<clipPath id="d"><rect width="5" height="5"/></clipPath>
+            <mask id="m" maskContentUnits="objectBoundingBox" clip-path="url(#d)">
+              <rect width="1" height="1"/></mask>
+            <rect class="target" width="10" height="10" mask="url(#m)"/>)svg"},
+    {"MaskWithMask",
+     R"svg(<mask id="n"><rect width="5" height="5"/></mask>
+            <mask id="m" maskContentUnits="objectBoundingBox" mask="url(#n)">
+              <rect width="1" height="1"/></mask>
+            <rect class="target" width="10" height="10" mask="url(#m)"/>)svg"},
 };
 
 INSTANTIATE_TEST_SUITE_P(Cases, GeometryResizeStaysBehindTest, testing::ValuesIn(kStaysBehind),
@@ -310,6 +340,9 @@ constexpr ContentCase kFollows[] = {
             dur="1s"/><rect class="target" width="10" height="10"/></g>)svg"},
     {"Filter", R"svg(<filter id="f"><feGaussianBlur stdDeviation="1"/></filter>
                       <rect class="target" width="10" height="10" filter="url(#f)"/>)svg"},
+    {"FilterDistantLight",
+     R"svg(<filter id="f"><feDiffuseLighting><feDistantLight azimuth="45"/></feDiffuseLighting>
+            </filter><rect class="target" width="10" height="10" filter="url(#f)"/>)svg"},
     {"MissingPaint",
      R"svg(<rect class="target" width="10" height="10" fill="url(#none) red"/>)svg"},
     {"ViewBoxOrigin", R"svg(<rect class="target" width="10" height="10" transform="rotate(30)"
@@ -328,7 +361,9 @@ TEST(GeometryResizeTest, PaintOnTheBoundingBoxFollowsOnlyAPositiveScale) {
           R"svg(<clipPath id="c" clipPathUnits="objectBoundingBox"><rect width="1" height="1"/>
               </clipPath><polygon class="target" points="0,0 10,0 10,10" clip-path="url(#c)"/>)svg",
           R"svg(<mask id="m" maskContentUnits="objectBoundingBox"><rect width="1" height="1"/></mask>
-              <polygon class="target" points="0,0 10,0 10,10" mask="url(#m)"/>)svg"}) {
+              <polygon class="target" points="0,0 10,0 10,10" mask="url(#m)"/>)svg",
+          R"svg(<filter id="f" x="0" width="0.5"><feFlood/></filter>
+              <polygon class="target" points="0,0 10,0 10,10" filter="url(#f)"/>)svg"}) {
     SCOPED_TRACE(content);
     EXPECT_THAT(Resize(content, Transform2d::Scale(2, 1)),
                 Optional(ElementsAre(Is("points", "0,0 20,0 20,10"))));
