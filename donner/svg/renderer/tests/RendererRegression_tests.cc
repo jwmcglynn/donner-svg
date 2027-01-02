@@ -27456,11 +27456,10 @@ void ExpectDrawnWithAWarning(const ElementWithALoss& element) {
     limits.parsedPayloadBytes = kFewPayloadBytes;
   }
   ParseWarningSink warnings;
-  auto parsed = parser::SVGParser::ParseSVG(
+  auto parsed = ParseSvgWithFiles(
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" +
           WithLongAttributes(element.content) + "</svg>",
-      warnings, parser::SVGParser::Options(),
-      SettingsWithFiles({}, std::make_shared<components::DocumentResourceFamilyBudget>(limits)));
+      warnings, {}, std::make_shared<components::DocumentResourceFamilyBudget>(limits));
   ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   if (element.refusesStyleRules) {
