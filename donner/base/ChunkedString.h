@@ -114,10 +114,15 @@ public:
   }
 
   /**
-   * Append another ChunkedString. Pieces that reference external memory are copied, so they do not
-   * need to outlive this string.
+   * Append another ChunkedString, which can be this string. Pieces that reference external memory
+   * are copied, so they do not need to outlive this string.
    */
   void append(const ChunkedString& other) {
+    if (this == &other) {
+      append(ChunkedString(other));
+      return;
+    }
+
     for (const auto& piece : other.pieces_) {
       append(RcString(piece));
     }
@@ -158,10 +163,15 @@ public:
   }
 
   /**
-   * Prepends another ChunkedString at the beginning of the chunks. Pieces that reference external
-   * memory are copied, so they do not need to outlive this string.
+   * Prepends another ChunkedString, which can be this string, at the beginning of the chunks.
+   * Pieces that reference external memory are copied, so they do not need to outlive this string.
    */
   void prepend(const ChunkedString& other) {
+    if (this == &other) {
+      prepend(ChunkedString(other));
+      return;
+    }
+
     for (size_t i = other.pieces_.size(); i > 0; --i) {
       totalLength_ += other.pieces_[i - 1].size();
       pieces_.insert(pieces_.begin(), RcString(other.pieces_[i - 1]));
