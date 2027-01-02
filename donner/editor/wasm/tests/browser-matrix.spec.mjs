@@ -416,10 +416,10 @@ test("the parts of a divided browser target run each case exactly once", async (
       const line = /^ +(?:\[[^\]]+\] › )?(\S+\.spec\.ts:\d+:\d+ › .+)$/gm;
       return [...listing.matchAll(line)].map(([, title]) => title);
     };
-    const [whole, ...parts] = await Promise.all([
-      cases(undefined),
-      ...Array.from({ length: shards }, (_, part) => cases(part)),
-    ]);
+    // The processes share Playwright's compile cache, which has no lock. The first one fills it alone.
+    // Otherwise a process can miss a source map and then reports lines of the compiled file.
+    const whole = await cases(undefined);
+    const parts = await Promise.all(Array.from({ length: shards }, (_, part) => cases(part)));
     assert.ok(whole.length >= shards, `${name} lists its cases`);
     assert.deepEqual(parts.flat(), whole, `${name}: every case is in exactly one part, in order`);
     const sizes = parts.map((part) => part.length);
