@@ -164,6 +164,19 @@ def problems(lines):
             for label in sorted({label for label, cached in results if cached})]
 
 
+def _report_bazel_failure(deferred_file, lane, root, status, stopped_after):
+    """The script's exit status for a phase whose Bazel failed or was stopped at its limit."""
+    detail = ("stopped at the phase limit of %s minutes" % stopped_after if stopped_after
+              else "bazelisk exited %d" % status)
+    if deferred_file is not None:
+        print("::error::%s: %s (deferred so remaining phases run)" % (lane, detail))
+        _record_deferred_failure(deferred_file, lane, detail, root)
+        return 0
+    if stopped_after:
+        print("::error::%s: %s" % (lane, detail))
+    return status
+
+
 def main(argv):
     if len(argv) < 2 or argv[0].startswith("-") or any(
             argument.startswith("--") for argument in argv[1:]):
@@ -179,15 +192,8 @@ def main(argv):
                    "--build_event_json_file=" + str(events), "--", *patterns]
         status, stopped = run_bazel(command, root, float(minutes) * 60 if minutes else None)
         if status != 0:
-            detail = ("stopped at the phase limit of %s minutes" % minutes if stopped
-                      else "bazelisk exited %d" % status)
-            if deferred_file is not None:
-                print("::error::%s: %s (deferred so remaining phases run)" % (lane, detail))
-                _record_deferred_failure(deferred_file, lane, detail, root)
-                return 0
-            if stopped:
-                print("::error::%s: %s" % (lane, detail))
-            return status
+            return _report_bazel_failure(deferred_file, lane, root, status,
+                                         minutes if stopped else None)
         try:
             found = problems(events.read_text(encoding="utf-8").splitlines())
         except (OSError, ValueError) as error:
