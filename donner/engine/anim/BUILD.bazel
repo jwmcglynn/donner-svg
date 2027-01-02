@@ -1,0 +1,92 @@
+load("//build_defs:rules.bzl", "donner_cc_binary", "donner_cc_library", "donner_cc_test")
+
+donner_cc_library(
+    name = "anim",
+    srcs = [
+        "Animator.cc",
+        "Clip.cc",
+        "Curve.cc",
+        "JsonReader.cc",
+        "RigFormat.cc",
+        "Skeleton2D.cc",
+        "TestCharacter.cc",
+    ],
+    hdrs = [
+        "AnimLimits.h",
+        "Animator.h",
+        "Clip.h",
+        "Curve.h",
+        "JsonReader.h",
+        "RigFormat.h",
+        "Skeleton2D.h",
+        "TestCharacter.h",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//donner/base",
+        "//donner/css",
+        "//donner/svg",
+    ],
+)
+
+donner_cc_library(
+    name = "rig_preview_lib",
+    srcs = ["RigPreviewRenderer.cc"],
+    hdrs = ["RigPreviewRenderer.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":anim",
+        "//donner/svg/renderer",
+    ],
+)
+
+donner_cc_binary(
+    name = "rig_preview",
+    srcs = ["tools/RigPreviewMain.cc"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":anim",
+        ":rig_preview_lib",
+    ],
+)
+
+donner_cc_test(
+    name = "clip_animator_tests",
+    srcs = ["tests/ClipAnimator_tests.cc"],
+    deps = [
+        ":anim",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "skeleton2d_tests",
+    srcs = ["tests/Skeleton2D_tests.cc"],
+    deps = [
+        ":anim",
+        "//donner/svg",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "rig_format_tests",
+    srcs = ["tests/RigFormat_tests.cc"],
+    deps = [
+        ":anim",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "rig_render_tests",
+    srcs = ["tests/RigRender_tests.cc"],
+    deps = [
+        ":anim",
+        ":rig_preview_lib",
+        "//donner/svg",
+        "//donner/svg/renderer",
+        "//tools/svg_suite:image_compare",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
