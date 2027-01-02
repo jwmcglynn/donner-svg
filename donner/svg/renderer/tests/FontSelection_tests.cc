@@ -2176,16 +2176,16 @@ TEST(FontSelection, ARunIsRefusedIfALimitEndsTheSearchForACharacter) {
 }
 
 TEST(FontSelection, AMarkPastTheLimitIsRefusedInAClusterThatStartsWithAJoiner) {
-  // The glyphs of a cluster with more than one face are all at its first byte, and here that byte
-  // is the joiner. The nine bytes grant 288 coverage queries for parts, and each mark asks every
-  // face.
+  // U+064E has another face than `q`, so the glyphs from there on are at the first byte of the
+  // cluster, which is the joiner. The nine bytes grant 288 coverage queries for parts, and each
+  // mark asks every face.
   const auto isRefused = [](int decoys, std::string_view text) {
     FallbackBudgetFontSet fonts(decoys, true);
     fonts.layOut(text);
     return fonts.refused();
   };
-  EXPECT_THAT(isRefused(150, "\u200dq\u20dd\u064e"), Eq(true));
-  EXPECT_THAT(isRefused(40, "\u200dq\u20dd\u064e"), Eq(false)) << "every face was asked";
+  EXPECT_THAT(isRefused(150, "\u200dq\u064e\u20dd"), Eq(true));
+  EXPECT_THAT(isRefused(40, "\u200dq\u064e\u20dd"), Eq(false)) << "every face was asked";
   EXPECT_THAT(isRefused(150, "\u200d"), Eq(false)) << "a joiner needs no glyph";
 }
 
