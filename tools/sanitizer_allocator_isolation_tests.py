@@ -308,6 +308,11 @@ class SanitizerAllocatorIsolationTest(SanitizerWorkflowFixture):
             "package in no part": ("ASan", "//donner/... ", "//donner/... -//donner/css/... ",
                                    {"//donner/css:any_test": 0}),
             "package in two parts": ("ASan", f" -{tests}/... ", " ", {tests + ":any_test": 2}),
+            "editor package in no part": (
+                "ASan", " targets: //donner/editor/...\n", " targets: //donner/editor/tests/...\n",
+                {"//donner/editor:any_test": 0}),
+            "editor package in two parts": ("ASan", " -//donner/editor/... ", " ",
+                                            {"//donner/editor:any_test": 2}),
             "no part has the whole tree": ("ASan", " //donner/... ", " //donner/svg/... ",
                                            {"//donner:any_test": 0}),
             "no-leak tests in no part": ("ASan", " //tools/ci:asan_no_leak_tests\n", "\n",
@@ -344,6 +349,7 @@ class SanitizerAllocatorIsolationTest(SanitizerWorkflowFixture):
         targets = (
             "//donner:threading_symbol_check_test",
             "//donner/editor/tests:editor_shell_tests",
+            "//donner/editor_tools:sibling_with_the_same_prefix",
             "//donner/gpu:gpu_tests",
             "//donner/svg/parser:parser_tests",
             "//donner/svg/renderer:geode_excludes_tiny_skia_audit",
@@ -381,13 +387,14 @@ class SanitizerPhaseContinuationTest(SanitizerWorkflowFixture):
                     self.assertEqual(status, TESTS_FAILED)
         # Each part of ASan: its leak-checked tests. One of them: the no-leak tests. Each part of
         # UBSan: its tests. The three UBSan corpora run in one part. ThreadSanitizer: its variants.
-        self.assertEqual(phases, 9)
+        self.assertEqual(phases, 10)
 
     def test_a_red_part_does_not_cancel_the_other_part(self):
-        for job_name in ("asan", "ubsan"):
+        for job_name, parts in (("asan", ["renderer-tests", "editor", "other"]),
+                                ("ubsan", ["renderer-tests", "other"])):
             job = _jobs(self.workflow)[job_name]
             self.assertIn("      fail-fast: false\n", job, job_name)
-            self.assertEqual([part["part"] for part in _parts(job)], ["renderer-tests", "other"])
+            self.assertEqual([part["part"] for part in _parts(job)], parts)
 
     def test_later_test_steps_run_after_a_red_step(self):
         self.assertEqual(later_step_problems(self.workflow), [])

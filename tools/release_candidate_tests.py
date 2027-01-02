@@ -452,8 +452,8 @@ class RecordValidationTest(unittest.TestCase):
             self.verify()
 
     def test_sanitizer_evidence_needs_every_part_of_each_lane(self):
-        parts = ["asan (renderer-tests)", "asan (other)", "ubsan (renderer-tests)", "ubsan (other)",
-                 "tsan"]
+        parts = ["asan (renderer-tests)", "asan (editor)", "asan (other)", "ubsan (renderer-tests)",
+                 "ubsan (other)", "tsan"]
         rejected = {
             "unsplit names": ["asan", "ubsan", "tsan"],
             **{f"unsplit name instead of {part}": [

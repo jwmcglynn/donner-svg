@@ -4730,15 +4730,19 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
                   "          - part: renderer-tests\n"
                   "            targets: //donner/svg/renderer/tests/...%s\n"
                   "          - part: other\n"
-                  "            targets: //donner/... -//donner/svg/renderer/tests/...%s\n")
+                  "            targets: //donner/...%s -//donner/svg/renderer/tests/...%s\n")
         jobs = _jobs(self.sanitizers)
         for job, parts in {
-            "asan": ("\n            excluded_tests: //tools/ci:asan_renderer_part_exclusions",
+            "asan": ("\n            excluded_tests: //tools/ci:asan_renderer_part_exclusions\n"
+                     "          - part: editor\n"
+                     "            targets: //donner/editor/...\n"
+                     "            excluded_tests: //tools/ci:asan_exclusions",
+                     " -//donner/editor/...",
                      " -//donner/svg/renderer/geode/... //tools/ci:asan_geode_resvg_tests\n"
                      "            excluded_tests: //tools/ci:asan_exclusions\n"
                      "            no_leak_targets: //donner/svg/renderer/geode/..."
                      " //tools/ci:asan_no_leak_tests"),
-            "ubsan": ("", ""),
+            "ubsan": ("", "", ""),
         }.items():
             # The comment after the matrix starts the next job key.
             self.assertIn(matrix % parts + "    # ", jobs[job], job)
