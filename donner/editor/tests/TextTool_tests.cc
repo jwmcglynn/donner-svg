@@ -2466,9 +2466,10 @@ TEST_F(TextToolTest, MixedDirectionBoxTextCaretAndClickMatchCharacterEdges) {
 }
 
 TEST_F(TextToolExistingTextTest, ClickOnPerCharacterYTextPlacesCaretAtClickedCharacter) {
+  // The characters are below each other, so only the height of the click tells them apart.
   constexpr std::string_view kStaggeredYSvg =
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400">
-           <text id="t" x="20 60 100" y="40 80 120" font-size="20"
+           <text id="t" x="20 20 20" y="40 80 120" font-size="20"
                  font-family="sans-serif">ABC</text>
          </svg>)";
   ASSERT_TRUE(app.loadFromString(kStaggeredYSvg));
