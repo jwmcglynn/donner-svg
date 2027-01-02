@@ -63,6 +63,8 @@ TRIGGER_ALLOWLIST = {
         "Path-filtered non-required PR check for core, build-graph, and consumer inputs; main pushes run unfiltered to cover PRs over GitHub's 300-file paths limit.",
     ("badges.yaml", "push-only"):
         "Publishes line-count badges for main; it runs no build or test.",
+    ("main_settle.yml", "push-only"):
+        "Cancels older runs on main that still wait for more merges; it runs no build or test.",
     ("codeql.yml", "push-only"):
         "Static analysis of main; its findings go to code scanning and do not gate a merge.",
     ("build_docs.yaml", "push-only"):
@@ -201,6 +203,11 @@ STEP_ALLOWLIST = {
     **{(workflow, job, "Configure BuildBuddy remote cache", scenario): _CACHE_WRITER_REASON
        for workflow, job in (("main.yml", "linux"), ("main.yml", "macos"))
        for scenario in ("untrusted-pr", "renovate-pr")},
+    **{(workflow, job, "Wait for more merges", scenario):
+       "Only delays a push to main until no newer one comes; a pull request has no such series."
+       for workflow, job in (("cmake.yml", "generator-check"), ("gcc_consumer.yml", "gcc-consumer"),
+                             ("main.yml", "determine-targets"))
+       for scenario in PULL_REQUEST_SCENARIOS},
     # Accepted risk: the self-hosted Linux lane builds and tests on another architecture, so a
     # test failure specific to the hosted runner's architecture or speed first shows on main.
 }

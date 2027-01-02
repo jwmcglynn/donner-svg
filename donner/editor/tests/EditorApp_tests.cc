@@ -1178,7 +1178,7 @@ TEST(EditorAppTest, VisibilityAndLockTogglesBypassLockGate) {
   ASSERT_TRUE(app.flushFrame());
   r1 = app.document().document().querySelector("#r1");
   ASSERT_TRUE(r1.has_value());
-  EXPECT_EQ(r1->getAttribute("display"), "inline");
+  EXPECT_THAT(r1->getAttribute("display"), ::testing::Eq(std::nullopt));
 
   app.setElementLocked(*r1, false);
   ASSERT_TRUE(app.flushFrame());
@@ -1189,7 +1189,7 @@ TEST(EditorAppTest, VisibilityAndLockTogglesBypassLockGate) {
 
 // Hiding an element with an authored non-`none` `display` value (e.g.
 // `display="block"`) must not clobber it: showing again should restore the
-// author's exact value rather than forcing `display="inline"`.
+// author's exact value.
 TEST(EditorAppTest, SetElementVisibleRestoresAuthorDisplayValueOnShow) {
   constexpr std::string_view kSvgWithBlockDisplay =
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
@@ -1214,17 +1214,12 @@ TEST(EditorAppTest, SetElementVisibleRestoresAuthorDisplayValueOnShow) {
   r1 = app.document().document().querySelector("#r1");
   ASSERT_TRUE(r1.has_value());
   EXPECT_EQ(r1->getAttribute("display"), "block")
-      << "Show should restore the author's display=block instead of forcing display=inline";
+      << "Show should restore the author's display=block";
 }
 
-// When the element had no author `display` value to begin with (the common
-// case), Show still falls back to writing a definitively-visible
-// `display="inline"` - covered already by
-// `VisibilityAndLockTogglesBypassLockGate` above. This test covers the other
-// fallback: showing an element that was never hidden through this toggle
-// (no captured entry at all, e.g. a fresh element or a second, redundant Show
-// call) still lands on `display="inline"` rather than crashing or no-oping.
-TEST(EditorAppTest, SetElementVisibleShowWithoutPriorHideWritesInline) {
+// Show on an element that is not hidden, and was never hidden through this toggle, changes nothing
+// and records no undo step.
+TEST(EditorAppTest, SetElementVisibleShowWithoutPriorHideChangesNothing) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kTrivialSvg));
 
@@ -1236,7 +1231,8 @@ TEST(EditorAppTest, SetElementVisibleShowWithoutPriorHideWritesInline) {
   ASSERT_TRUE(app.flushFrame());
   r1 = app.document().document().querySelector("#r1");
   ASSERT_TRUE(r1.has_value());
-  EXPECT_EQ(r1->getAttribute("display"), "inline");
+  EXPECT_THAT(r1->getAttribute("display"), ::testing::Eq(std::nullopt));
+  EXPECT_FALSE(app.canUndo());
 }
 
 // Each hidden-display cache entry owns an `SVGElement` handle, which retains
@@ -1311,8 +1307,8 @@ TEST(EditorAppTest, HiddenElementDisplayCacheClearsOnDocumentLoad) {
 }
 
 // The cache must not retain handles into a replaced document. Show on an element of the new
-// document falls back to `display="inline"`, since the author value is no longer known.
-TEST(EditorAppTest, ShowAfterTheHiddenSourceIsLoadedAgainWritesInline) {
+// document removes `display`, since the author value is no longer known.
+TEST(EditorAppTest, ShowAfterTheHiddenSourceIsLoadedAgainRemovesDisplay) {
   constexpr std::string_view kSvgWithBlockDisplay =
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
            <rect id="r1" x="10" y="10" width="20" height="20" fill="red" display="block"/>
@@ -1338,8 +1334,8 @@ TEST(EditorAppTest, ShowAfterTheHiddenSourceIsLoadedAgainWritesInline) {
   ASSERT_TRUE(app.flushFrame());
   loaded = app.document().document().querySelector("#r1");
   ASSERT_TRUE(loaded.has_value());
-  EXPECT_EQ(loaded->getAttribute("display"), "inline")
-      << "Show after a load has no author value to restore and must write display=inline";
+  EXPECT_THAT(loaded->getAttribute("display"), ::testing::Eq(std::nullopt))
+      << "Show after a load has no author value to restore and must remove display";
 }
 
 // The default structured source-edit path deletes an element incrementally: it
@@ -2508,6 +2504,23 @@ TEST(EditorAppTest, HitTestRectFindsAllIntersectingElements) {
   EXPECT_THAT(ElementIds(edgeHits), ::testing::ElementsAre("r1"));
 }
 
+/// @test A marquee selects a closed path that fills a part of it, also if many edges of the path
+/// cross each other.
+TEST(EditorAppTest, MarqueeSelectsAPathWithManyCrossingLines) {
+  std::string path = "M0 0";
+  for (int i = 1; i <= 129; ++i) {
+    path += " L" + std::to_string(i * 41 % 101) + " " + std::to_string(i * 66 % 97);
+  }
+  EditorApp app;
+  ASSERT_THAT(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200"
+      height="200"><path id="path" d=")svg" +
+                                 path + R"svg(Z"/></svg>)svg"),
+              testing::IsTrue());
+  EXPECT_THAT(ElementIds(app.hitTestRect(Box2d::FromXYWH(10, 90, 2, 2))),
+              testing::ElementsAre("path"));
+  EXPECT_THAT(app.hitTestRect(Box2d::FromXYWH(120, 90, 2, 2)), testing::IsEmpty());
+}
+
 TEST(EditorAppTest, MiterMarqueeIncludesTheTip) {
   EditorApp app;
   ASSERT_THAT(app.loadFromString(R"svg(
@@ -3172,8 +3185,7 @@ TEST(EditorAppLayerToggleUndoTest, ShowIsOneUndoStepThatRestoresHiddenState) {
   ASSERT_TRUE(app.flushFrame());
   app.setElementVisible(app.document().document().querySelector("#r1").value(), true);
   ASSERT_TRUE(app.flushFrame());
-  ASSERT_THAT(AttributeOf(app, "r1", "display"),
-              ::testing::Optional(::testing::Eq(std::string("inline"))));
+  EXPECT_THAT(AttributeOf(app, "r1", "display"), ::testing::Eq(std::nullopt));
   EXPECT_THAT(app.undoTimeline().nextUndoLabel(), ::testing::Optional(::testing::Eq("Show layer")));
 
   app.undo();
@@ -3206,7 +3218,7 @@ TEST(EditorAppLayerToggleUndoTest, UndoHideRestoresAuthoredDisplayValue) {
 }
 
 // Show restores an authored `display` value; undoing that Show and showing again must restore the
-// same value rather than falling back to `display="inline"`.
+// same value rather than removing the attribute.
 TEST(EditorAppLayerToggleUndoTest, ShowAfterUndoneShowRestoresAuthoredDisplayValue) {
   constexpr std::string_view kBlockDisplay =
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
@@ -3235,7 +3247,7 @@ TEST(EditorAppLayerToggleUndoTest, ShowAfterUndoneShowRestoresAuthoredDisplayVal
 struct ShowAfterHideCase {
   std::string_view element;
   std::string_view display;
-  std::string_view shown;  ///< The attribute after Hide and Show.
+  std::optional<std::string> shown;  ///< The attribute after Hide and Show.
 };
 
 void PrintTo(const ShowAfterHideCase& value, std::ostream* os) {
@@ -3269,8 +3281,8 @@ protected:
   EditorApp app_;
 };
 
-// Show restores the old `display` value unless the element is hidden with it. Undo of Show and then
-// of Hide gives back the exact text.
+// Show restores the old `display` value, or removes it if the element is hidden with it. Undo of
+// Show and then of Hide gives back the exact text.
 TEST_P(ShowAfterHideTest, DrawsTheElement) {
   const std::string source(app_.document().sourceText());
   setVisible(false);
@@ -3278,7 +3290,7 @@ TEST_P(ShowAfterHideTest, DrawsTheElement) {
   EXPECT_EQ(computedDisplay(), svg::Display::None);
 
   setVisible(true);
-  EXPECT_EQ(AttributeOf(app_, "r1", "display"), std::string(GetParam().shown));
+  EXPECT_EQ(AttributeOf(app_, "r1", "display"), GetParam().shown);
   EXPECT_NE(computedDisplay(), svg::Display::None);
 
   undo();
@@ -3299,7 +3311,7 @@ TEST_P(ShowAfterHideTest, DrawsTheElementAgainAfterAnUndoneShow) {
   ASSERT_EQ(app_.document().sourceText(), hidden);
 
   setVisible(true);
-  EXPECT_EQ(AttributeOf(app_, "r1", "display"), std::string(GetParam().shown));
+  EXPECT_EQ(AttributeOf(app_, "r1", "display"), GetParam().shown);
   EXPECT_NE(computedDisplay(), svg::Display::None);
   EXPECT_EQ(app_.document().sourceText(), shown);
   undo();
@@ -3307,13 +3319,100 @@ TEST_P(ShowAfterHideTest, DrawsTheElementAgainAfterAnUndoneShow) {
 }
 
 INSTANTIATE_TEST_SUITE_P(Hides, ShowAfterHideTest,
-                         ::testing::Values(ShowAfterHideCase{"rect", "contents", "inline"},
-                                           ShowAfterHideCase{"rect", "NONE", "inline"},
-                                           ShowAfterHideCase{"rect", " none ", "inline"}));
+                         ::testing::Values(ShowAfterHideCase{"rect", "contents", std::nullopt},
+                                           ShowAfterHideCase{"rect", "NONE", std::nullopt},
+                                           ShowAfterHideCase{"rect", " none ", std::nullopt}));
 
 INSTANTIATE_TEST_SUITE_P(Draws, ShowAfterHideTest,
                          ::testing::Values(ShowAfterHideCase{"g", "contents", "contents"},
                                            ShowAfterHideCase{"rect", "block flex", "block flex"}));
+
+// Hide and Show leave the text of the file as it was, and so does Undo.
+TEST(EditorAppLayerToggleUndoTest, ShowAndUndoGiveBackTheText) {
+  for (const std::string_view element :
+       {R"(<rect id="r1"/>)", R"(<rect id="r1" display="block" x="1"/>)",
+        R"(<rect id="r1" display='block'/>)", R"(<g id="r1" display="contents"><rect/></g>)",
+        R"(<g id="r1" style="fill: red" display="inherit"/>)"}) {
+    SCOPED_TRACE(element);
+    const std::string source =
+        std::format(R"(<svg xmlns="http://www.w3.org/2000/svg">{}</svg>)", element);
+    EditorApp app;
+    ASSERT_TRUE(app.loadFromString(source));
+    app.setElementVisible(app.document().document().querySelector("#r1").value(), false);
+    ASSERT_TRUE(app.flushFrame());
+    const std::string hidden(app.document().sourceText());
+    EXPECT_THAT(hidden, ::testing::ContainsRegex("display=[\"']none[\"']"));
+
+    app.setElementVisible(app.document().document().querySelector("#r1").value(), true);
+    ASSERT_TRUE(app.flushFrame());
+    EXPECT_EQ(app.document().sourceText(), source) << "after Show";
+    app.undo();
+    ASSERT_TRUE(app.flushFrame());
+    EXPECT_EQ(app.document().sourceText(), hidden) << "after Undo of Show";
+    app.undo();
+    ASSERT_TRUE(app.flushFrame());
+    EXPECT_EQ(app.document().sourceText(), source) << "after Undo of Hide";
+    EXPECT_FALSE(app.canUndo());
+  }
+}
+
+// The `display` attribute loses to `style` and to every rule. Where those keep the element drawn,
+// Hide must not leave a `display="none"` that has no effect and that Show is never offered for.
+TEST(EditorAppLayerToggleUndoTest, HideWritesNothingWhileCssShowsTheElement) {
+  for (const std::string_view content :
+       {R"(<rect id="r1" style="display: block"/>)",
+        R"(<g id="r1" style="display: contents"><rect/></g>)",
+        R"(<style>#r1 { display: flex }</style><rect id="r1"/>)",
+        R"(<style>rect { display: inline !important }</style><rect id="r1" display="block"/>)",
+        R"(<style>* { display: inline }</style><rect id="r1"/>)",
+        R"(<style>* { display: inline }</style><rect id="r1" display="inline"/>)"}) {
+    SCOPED_TRACE(content);
+    const std::string source =
+        std::format(R"(<svg xmlns="http://www.w3.org/2000/svg">{}</svg>)", content);
+    EditorApp app;
+    ASSERT_TRUE(app.loadFromString(source));
+    app.setElementVisible(app.document().document().querySelector("#r1").value(), false);
+    app.flushFrame();
+    EXPECT_EQ(app.document().sourceText(), source);
+    EXPECT_FALSE(app.canUndo());
+    EXPECT_NE(app.document().document().querySelector("#r1")->getComputedStyle().display.get(),
+              svg::Display::None);
+
+    app.setElementVisible(app.document().document().querySelector("#r1").value(), true);
+    app.flushFrame();
+    EXPECT_EQ(app.document().sourceText(), source) << "after Show";
+  }
+}
+
+// Rules that do not decide `display`, or not for good, leave it to the attribute.
+TEST(EditorAppLayerToggleUndoTest, HideWorksWhereCssDoesNotSetDisplay) {
+  for (const std::string_view content :
+       {R"(<style>* { fill: red }</style><rect id="r1"/>)",
+        R"(<style>* { display: unknown }</style><rect id="r1" display="block"/>)",
+        R"(<style>g { display: inline }</style><rect id="r1" style="fill: red"/>)",
+        R"(<rect id="r1"><set attributeName="display" to="block" dur="1s"/></rect>)"}) {
+    SCOPED_TRACE(content);
+    EditorApp app;
+    ASSERT_TRUE(app.loadFromString(
+        std::format(R"(<svg xmlns="http://www.w3.org/2000/svg">{}</svg>)", content)));
+    app.setElementVisible(app.document().document().querySelector("#r1").value(), false);
+    ASSERT_TRUE(app.flushFrame());
+    EXPECT_THAT(AttributeOf(app, "r1", "display"),
+                ::testing::Optional(::testing::Eq(std::string("none"))));
+    EXPECT_TRUE(app.canUndo());
+  }
+}
+
+// A rule hides the element, not its own value, so Show keeps the value.
+TEST(EditorAppLayerToggleUndoTest, ShowKeepsAValueThatDoesNotHideTheElement) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"(<svg xmlns="http://www.w3.org/2000/svg">
+    <style>#r1 { display: none }</style><rect id="r1" display="block"/></svg>)"));
+  app.setElementVisible(app.document().document().querySelector("#r1").value(), true);
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(AttributeOf(app, "r1", "display"),
+              ::testing::Optional(::testing::Eq(std::string("block"))));
+}
 
 // Redoing a lock deselects the layer, as locking it did, so a locked element is never left
 // selected.

@@ -139,5 +139,36 @@ TEST(SelectionTransformHandlesTest, RotateRingRejectsInsideBoundsAndOutsideOuter
             SelectionTransformHandleKind::None);
 }
 
+TEST(SelectionTransformHandlesTest, StrokeMovesTheRotateRingButNotTheResizeHandles) {
+  const std::array<Box2d, 1> shape{Box2d::FromXYWH(40.0, 40.0, 80.0, 40.0)};
+  const std::array<Box2d, 1> paint{shape.front().inflatedBy(20.0)};
+  const SelectionBoxes boxes{shape, paint};
+  const auto kindAt = [&boxes](const Vector2d& point) {
+    return HitTestSelectionTransformHandles(boxes, point, /*pixelsPerDocUnit=*/1.0).kind;
+  };
+
+  EXPECT_EQ(kindAt(Vector2d(40.0, 40.0)), SelectionTransformHandleKind::Resize);
+  EXPECT_EQ(kindAt(Vector2d(20.0, 20.0)), SelectionTransformHandleKind::None);
+  EXPECT_EQ(kindAt(Vector2d(30.0, 26.0)), SelectionTransformHandleKind::None)
+      << "a press on the stroke drags the selection";
+  EXPECT_EQ(kindAt(Vector2d(20.0, 6.0)), SelectionTransformHandleKind::Rotate);
+}
+
+TEST(SelectionTransformHandlesTest, LineHasHandlesAndADotHasNone) {
+  const std::array<Box2d, 1> horizontal{Box2d::FromXYWH(20.0, 30.0, 80.0, 0.0)};
+  const std::array<Box2d, 1> vertical{Box2d::FromXYWH(20.0, 30.0, 0.0, 80.0)};
+  const std::array<Box2d, 1> dot{Box2d::FromXYWH(20.0, 30.0, 0.0, 0.0)};
+
+  const auto atHorizontalEnd =
+      HitTestSelectionTransformHandles(horizontal, Vector2d(100.0, 30.0), /*pixelsPerDocUnit=*/1.0);
+  EXPECT_EQ(atHorizontalEnd.kind, SelectionTransformHandleKind::Resize);
+  const auto atVerticalEnd =
+      HitTestSelectionTransformHandles(vertical, Vector2d(20.0, 110.0), /*pixelsPerDocUnit=*/1.0);
+  EXPECT_EQ(atVerticalEnd.kind, SelectionTransformHandleKind::Resize);
+  EXPECT_EQ(
+      HitTestSelectionTransformHandles(dot, Vector2d(20.0, 30.0), /*pixelsPerDocUnit=*/1.0).kind,
+      SelectionTransformHandleKind::None);
+}
+
 }  // namespace
 }  // namespace donner::editor
