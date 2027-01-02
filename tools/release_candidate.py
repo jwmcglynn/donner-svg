@@ -63,7 +63,7 @@ REQUIRED_EVIDENCE_JOBS = {
     "ci": (("linux", "linux-self-hosted"), ("macos", "macos-self-hosted")),
     "coverage": (("build",), ("upload-coverage",)),
     "fuzz": (("linux",), ("macos",)),
-    "sanitizers": (("asan (renderer-tests)",), ("asan (other)",),
+    "sanitizers": (("asan (renderer-tests)",), ("asan (editor)",), ("asan (other)",),
                    ("ubsan (renderer-tests)",), ("ubsan (other)",), ("tsan",)),
 }
 REVIEW_NAMES = {"security", "supply-chain"}

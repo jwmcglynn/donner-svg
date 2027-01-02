@@ -38,9 +38,9 @@ jobs:
     runs-on: ubuntu-26.04
     needs: gatekeeper
     if: needs.gatekeeper.outputs.should_run == 'true'
-    # Tests that open a GPU run one at a time and set the length of a job. So two jobs share them:
-    # the renderer tests, and all others plus the resvg suite on Geode and the tests without leak
-    # detection. Every test belongs to exactly one part (sanitizer_allocator_isolation_tests).
+    # Tests that open a GPU run one at a time and set the length of a job. So three jobs share them:
+    # the renderer tests, the editor tests, and all others plus the resvg suite on Geode and the
+    # tests without leak detection. Every test is in one part (sanitizer_allocator_isolation_tests).
     strategy:
       fail-fast: false
       matrix:
@@ -48,8 +48,11 @@ jobs:
           - part: renderer-tests
             targets: //donner/svg/renderer/tests/...
             excluded_tests: //tools/ci:asan_renderer_part_exclusions
+          - part: editor
+            targets: //donner/editor/...
+            excluded_tests: //tools/ci:asan_exclusions
           - part: other
-            targets: //donner/... -//donner/svg/renderer/tests/... -//donner/svg/renderer/geode/... //tools/ci:asan_geode_resvg_tests
+            targets: //donner/... -//donner/editor/... -//donner/svg/renderer/tests/... -//donner/svg/renderer/geode/... //tools/ci:asan_geode_resvg_tests
             excluded_tests: //tools/ci:asan_exclusions
             no_leak_targets: //donner/svg/renderer/geode/... //tools/ci:asan_no_leak_tests
     # The read-write BuildBuddy key is a secret of the buildbuddy-write environment. Only
