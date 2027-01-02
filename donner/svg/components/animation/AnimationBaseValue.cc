@@ -1153,8 +1153,7 @@ static std::optional<RcString> AnimationPathData(Registry& registry, Entity targ
     if (const auto* animated = registry.try_get<AnimatedValuesComponent>(target);
         animated && animated->overrides.contains("d")) {
       const auto& value = registry.get<AnimatedValuesComponent>(target).overrides.at("d");
-      if (value.size() > AnimationResourceBudget::kMaximumPathValueBytes ||
-          !budget.reserveSourceBytes(value.size())) {
+      if (!budget.admitPathValue(value.size()) || !budget.reserveSourceBytes(value.size())) {
         return std::nullopt;
       }
       data.substitute(RcString(value));
@@ -1294,8 +1293,7 @@ static std::optional<std::string> AnimationBaseOrUnderlyingValue(
       return SerializeAnimationPathGeometry(*path->splineOverride, budget);
     }
     const auto data = AnimationPathData(registry, target, budget, includeAnimationOverride);
-    if (!data || data->size() > AnimationResourceBudget::kMaximumPathValueBytes ||
-        !budget.reserveSourceBytes(data->size())) {
+    if (!data || !budget.admitPathValue(data->size()) || !budget.reserveSourceBytes(data->size())) {
       return std::nullopt;
     }
     return data->str();

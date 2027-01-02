@@ -56,8 +56,10 @@
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
 #include "donner/svg/core/FontMetricsProvider.h"
+#include "donner/svg/core/TransformReferenceBoxProvider.h"
 #include "donner/svg/graph/RecursionGuard.h"
 #include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/renderer/BoundingBoxQuery.h"
 #include "donner/svg/renderer/RenderedElements.h"
 #include "donner/svg/renderer/tests/ComputedStyleSnapshot.h"
 #include "donner/svg/resources/FontManager.h"
@@ -251,6 +253,63 @@ TEST_F(RenderingContextTest, TextDocumentReportsMissingFallbackFontOnce) {
       testing::ExitedWithCode(0),
       "\\[warnings\\] Packaged fallback font \\(Public Sans\\) is unavailable; text that matches "
       "no @font-face, provider or system font is not rendered;$");
+}
+
+/// Each use of a pattern, mask or marker gets styled copies of its content after the style passes.
+TEST_F(RenderingContextTest, StyleLimitReachedByCopiesOfPaintContentWarnsOnce) {
+  const std::pair<std::string_view, std::string_view> kSources[] = {
+      {"pattern", R"svg(<pattern id="p" width="1" height="1"><rect/><rect/><rect/></pattern>
+         <circle r="1" fill="url(#p)"/><circle r="2" fill="url(#p)"/>)svg"},
+      {"mask", R"svg(<mask id="m"><rect/><rect/><rect/></mask>
+         <circle r="1" mask="url(#m)"/><circle r="2" mask="url(#m)"/>)svg"},
+      {"marker in a mask", R"svg(<marker id="k"><rect/><rect/><rect/></marker>
+         <mask id="m"><path d="M0 0H1" marker-start="url(#k)" marker-end="url(#k)"/></mask>
+         <circle r="1" mask="url(#m)"/>)svg"},
+  };
+  for (const auto& [name, source] : kSources) {
+    SCOPED_TRACE(name);
+    const std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
+        <style>rect { width: 1px; height: 1px }</style>)svg" +
+                            std::string(source) + "</svg>";
+    auto unlimited = ParseSVG(svg);
+    ParseWarningSink noWarnings;
+    RenderingContext(unlimited.registry()).instantiateRenderTree(false, noWarnings);
+    EXPECT_THAT(noWarnings.warnings(), testing::IsEmpty());
+
+    // One declaration less than the last style pass and the copies after it need together.
+    StyleResourceBudget::Limits limits;
+    limits.declarationApplications =
+        unlimited.registry().ctx().get<StyleResourceBudget>().declarationApplications() - 1;
+
+    auto passOnly = ParseSVG(svg);
+    passOnly.registry().ctx().emplace<StyleResourceBudget>(limits);
+    StyleSystem().computeAllStyles(passOnly.registry(), noWarnings);
+    EXPECT_THAT(passOnly.registry().ctx().get<StyleResourceBudget>().rejected(), testing::IsFalse())
+        << "The style pass alone stays within the limit";
+
+    for (const bool isPassRefused : {false, true}) {
+      SCOPED_TRACE(isPassRefused ? "pass and copies refused" : "only copies refused");
+      if (isPassRefused) {
+        limits.declarationApplications = 1;
+      }
+      auto document = ParseSVG(svg);
+      Registry& registry = document.registry();
+      registry.ctx().emplace<StyleResourceBudget>(limits);
+      RenderingContext ctx(registry);
+      ParseWarningSink first;
+      ctx.instantiateRenderTree(false, first);
+      ASSERT_THAT(registry.ctx().get<StyleResourceBudget>().rejected(), testing::IsTrue());
+      EXPECT_THAT(
+          first.warnings(),
+          ElementsAre(testing::Field(
+              &ParseDiagnostic::reason,
+              Eq(RcString("CSS rules exceed the style work limit; some elements lack styles")))));
+
+      ParseWarningSink second;
+      ctx.instantiateRenderTree(false, second);
+      EXPECT_THAT(second.warnings(), testing::IsEmpty());
+    }
+  }
 }
 
 TEST_F(RenderingContextTest, InstantiateRenderTreeVerbose) {
@@ -4799,5 +4858,499 @@ TEST_F(RenderingContextTest, PreferredColorSchemeRestylesOnlyDocumentsThatDepend
                 Eq(testCase.restyles));
   }
 }
+
+namespace {
+
+/// A document of \p levels nested groups around one rectangle. The transform of each group depends
+/// on the bounds of its content. The groups use each of the four boxes in turn, and have the ids
+/// "g1" (the outermost), "g2" and so on.
+std::string NestedTransformBoxes(int levels) {
+  constexpr std::array<std::string_view, 4> kBoxes = {"fill-box", "stroke-box", "content-box",
+                                                      "border-box"};
+  std::string source(kSvgPrefix);
+  for (int i = 0; i < levels; ++i) {
+    source += "<g id=\"g" + std::to_string(i + 1) + "\" transform=\"rotate(10)\" style=\"" +
+              "transform-origin: 50% 50%; transform-box: " + std::string(kBoxes[i % 4]) + "\">";
+  }
+  source += R"svg(<rect id="rect" x="40" y="40" width="20" height="20" stroke="black"/>)svg";
+  for (int i = 0; i < levels; ++i) {
+    source += "</g>";
+  }
+  return source + "</svg>";
+}
+
+SVGGraphicsElement GraphicsElement(SVGDocument& document, const std::string& selector) {
+  return document.querySelector(selector)->cast<SVGGraphicsElement>();
+}
+
+/// How often \p work measures the content of an element for the reference box of its transform.
+std::uint64_t CountTransformReferenceBoxes(SVGDocument& document,
+                                           const std::function<void()>& work) {
+  const auto count = [&document]() -> std::uint64_t {
+    const auto* state = document.registry().ctx().find<RenderTreeState>();
+    return state != nullptr ? state->counters.transformReferenceBoxes : 0;
+  };
+  const std::uint64_t before = count();
+  work();
+  return count() - before;
+}
+
+/// Runs the query of getBBox(), but not getBBox() itself. That puts the counters back at its end.
+void QueryBoundingBox(const SVGGraphicsElement& element) {
+  (void)ComputeBoundingBox(element.unsafeEntityHandle(), BoundingBoxOptions());
+}
+
+constexpr std::array<int, 3> kTransformBoxLevels = {4, 7, 10};
+
+/// Adds a group with a rectangle and \p branches smaller trees of \p levels - 1 to \p source. The
+/// transform of each group depends on the bounds of its content. Returns the number of groups.
+int AppendTransformBoxTree(int levels, int branches, std::string& source) {
+  source += R"svg(<g transform="rotate(10)" style="transform-origin: 50% 50%; )svg"
+            R"svg(transform-box: fill-box"><rect width="20" height="10"/>)svg";
+  int groups = 1;
+  for (int i = 0; levels > 1 && i < branches; ++i) {
+    groups += AppendTransformBoxTree(levels - 1, branches, source);
+  }
+  source += "</g>";
+  return groups;
+}
+
+/// Passes of one frame that need the reference boxes: the layout, the layout again once shapes and
+/// text are known, and the render tree.
+constexpr std::uint64_t kPassesPerFrame = 3;
+
+}  // namespace
+
+TEST_F(RenderingContextTest, FrameMeasuresEachTransformReferenceBoxOncePerPass) {
+  for (const int levels : kTransformBoxLevels) {
+    SCOPED_TRACE(levels);
+    SVGDocument document = ParseSVG(NestedTransformBoxes(levels));
+    RenderingContext context(document.registry());
+    const auto prepare = [&] { context.instantiateRenderTree(false, warningSink_); };
+
+    EXPECT_THAT(CountTransformReferenceBoxes(document, prepare),
+                testing::AllOf(Gt(0u), testing::Le(kPassesPerFrame * levels)));
+  }
+}
+
+TEST_F(RenderingContextTest, FrameAfterAnEditMeasuresEachTransformReferenceBoxOncePerPass) {
+  for (const int levels : kTransformBoxLevels) {
+    SCOPED_TRACE(levels);
+    SVGDocument document = ParseSVG(NestedTransformBoxes(levels));
+    RenderingContext context(document.registry());
+    const auto prepare = [&] { context.instantiateRenderTree(false, warningSink_); };
+    prepare();
+
+    GraphicsElement(document, "#rect").setTransform(Transform2d::Translate({5, 0}));
+    EXPECT_THAT(CountTransformReferenceBoxes(document, prepare),
+                testing::AllOf(Gt(0u), testing::Le(kPassesPerFrame * levels)))
+        << "after a move";
+
+    GraphicsElement(document, "#rect").setAttribute("width", "30");
+    EXPECT_THAT(CountTransformReferenceBoxes(document, prepare),
+                testing::AllOf(Gt(0u), testing::Le(kPassesPerFrame * levels)))
+        << "after a new width";
+  }
+}
+
+/// The frame keeps its computed components and recomputes the changed transforms in one pass.
+TEST_F(RenderingContextTest, FrameAfterManyEditsMeasuresEachTransformReferenceBoxOncePerPass) {
+  for (const int levels : kTransformBoxLevels) {
+    SCOPED_TRACE(levels);
+    SVGDocument document = ParseSVG(NestedTransformBoxes(levels));
+    RenderingContext context(document.registry());
+    const auto prepare = [&] { context.instantiateRenderTree(false, warningSink_); };
+    prepare();
+    const RenderTreeState& state = document.registry().ctx().get<RenderTreeState>();
+    const std::uint64_t retainedBefore = state.counters.retainedUpdates;
+
+    for (int level = 1; level <= levels; ++level) {
+      GraphicsElement(document, "#g" + std::to_string(level))
+          .setTransform(Transform2d::Rotate(0.2));
+    }
+
+    EXPECT_THAT(CountTransformReferenceBoxes(document, prepare),
+                testing::AllOf(Gt(0u), testing::Le(kPassesPerFrame * levels)));
+    EXPECT_THAT(state.counters.retainedUpdates - retainedBefore, Eq(1u));
+  }
+}
+
+TEST_F(RenderingContextTest, GroupsWithSeveralGroupsMeasureEachTransformReferenceBoxOnce) {
+  std::string source(kSvgPrefix);
+  const int groups = AppendTransformBoxTree(/*levels=*/4, /*branches=*/3, source);
+  ASSERT_THAT(groups, Eq(40));
+  SVGDocument document = ParseSVG(source + R"(</svg>)");
+  RenderingContext context(document.registry());
+  const auto prepare = [&] { context.instantiateRenderTree(false, warningSink_); };
+  EXPECT_THAT(CountTransformReferenceBoxes(document, prepare),
+              testing::AllOf(Gt(0u), testing::Le(kPassesPerFrame * groups)))
+      << "first frame";
+
+  const SVGGraphicsElement deepest = GraphicsElement(document, "g > g > g > g");
+  const auto query = [&] { (void)deepest.getCTM(); };
+  GraphicsElement(document, "g > g > g > g > rect").setAttribute("width", "30");
+  EXPECT_THAT(CountTransformReferenceBoxes(document, query),
+              testing::AllOf(Gt(0u), testing::Le(static_cast<std::uint64_t>(groups))))
+      << "query after an edit";
+  EXPECT_THAT(CountTransformReferenceBoxes(document, prepare),
+              testing::AllOf(Gt(0u), testing::Le(kPassesPerFrame * groups)))
+      << "frame after an edit";
+}
+
+TEST_F(RenderingContextTest, QueryMeasuresEachTransformReferenceBoxOnce) {
+  for (const int levels : kTransformBoxLevels) {
+    SVGDocument document = ParseSVG(NestedTransformBoxes(levels));
+    RenderingContext(document.registry()).instantiateRenderTree(false, warningSink_);
+    const SVGGraphicsElement outermost = GraphicsElement(document, "#g1");
+    const SVGGraphicsElement innermost = GraphicsElement(document, "#g" + std::to_string(levels));
+    const std::array<std::pair<std::string_view, std::function<void()>>, 6> queries = {{
+        {"getCTM", [&] { (void)innermost.getCTM(); }},
+        {"getScreenCTM", [&] { (void)innermost.getScreenCTM(); }},
+        {"transform", [&] { (void)outermost.transform(); }},
+        {"getBBox", [&] { QueryBoundingBox(outermost); }},
+        {"getCTM after an edit",
+         [&] {
+           GraphicsElement(document, "#rect").setAttribute("width", "30");
+           (void)innermost.getCTM();
+         }},
+        // The edit drops the cached transforms.
+        {"elementFromWorld",
+         [&] {
+           GraphicsElement(document, "#rect").setTransform(Transform2d::Translate({5, 0}));
+           (void)innermost.elementFromWorld();
+         }},
+    }};
+    for (const auto& [name, query] : queries) {
+      SCOPED_TRACE(testing::Message() << name << ", levels: " << levels);
+      EXPECT_THAT(CountTransformReferenceBoxes(document, query),
+                  testing::AllOf(Gt(0u), testing::Le(static_cast<std::uint64_t>(levels))));
+    }
+  }
+}
+
+TEST_F(RenderingContextTest, FeImageFragmentMeasuresEachTransformReferenceBoxOnce) {
+  for (const int levels : kTransformBoxLevels) {
+    SCOPED_TRACE(levels);
+    std::string source = NestedTransformBoxes(levels);
+    source.insert(source.rfind("</svg>"), R"svg(<rect id="host" width="1" height="1"/>)svg");
+    SVGDocument document = ParseSVG(source);
+    RenderingContext context(document.registry());
+    context.instantiateRenderTree(false, warningSink_);
+    const Entity host = GraphicsElement(document, "#host").unsafeEntityHandle().entity();
+    const Entity target = GraphicsElement(document, "#g1").unsafeEntityHandle().entity();
+
+    std::optional<RenderingContext::FeImageSubtreeResult> fragment;
+    EXPECT_THAT(
+        CountTransformReferenceBoxes(
+            document, [&] { fragment = context.createFeImageShadowTree(host, target, false); }),
+        testing::AllOf(Gt(0u), testing::Le(static_cast<std::uint64_t>(levels))));
+    EXPECT_THAT(fragment, Optional(testing::_));
+  }
+}
+
+/// The groups are in `<defs>`, so only the query expands the `<use>` in each of them.
+TEST_F(RenderingContextTest, BoundingBoxQueryWithUsesMeasuresEachTransformReferenceBoxOnce) {
+  for (const int levels : kTransformBoxLevels) {
+    SCOPED_TRACE(levels);
+    std::string source = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+        <defs><rect id="far" width="10" height="10"/>)svg";
+    for (int level = 1; level <= levels; ++level) {
+      source +=
+          "<g id=\"g" + std::to_string(level) +
+          R"svg(" transform="rotate(10)" style="transform-box: fill-box; transform-origin: 50% 50%">)svg" +
+          R"svg(<use href="#far"/><rect x="40" y="40" width="20" height="20"/>)svg";
+    }
+    for (int level = 1; level <= levels; ++level) {
+      source += "</g>";
+    }
+    SVGDocument document = ParseSVG(source + "</defs></svg>");
+    RenderingContext(document.registry()).instantiateRenderTree(false, warningSink_);
+
+    EXPECT_THAT(CountTransformReferenceBoxes(
+                    document, [&] { QueryBoundingBox(GraphicsElement(document, "#g1")); }),
+                testing::AllOf(Gt(0u), testing::Le(static_cast<std::uint64_t>(levels))));
+  }
+}
+
+/// The query gives `#use` its content only when it gets there, after it placed `#inner`. The clip
+/// then measures `#outer` again, now with that content in the transform reference box of `#inner`.
+/// With one box for both, `#inner` would be from (0, 0) to (40, 40), so the first placement is a
+/// known error. This test only expects that the clip does not use the old box as well.
+TEST_F(RenderingContextTest, BoundingBoxQueryMeasuresAgainAfterItExpandsAUse) {
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+      <defs>
+        <clipPath id="upper-half" clipPathUnits="objectBoundingBox">
+          <rect width="1" height="0.5"/>
+        </clipPath>
+        <rect id="far" width="10" height="10"/>
+        <g id="outer" clip-path="url(#upper-half)">
+          <g id="inner" transform="scale(2)" style="transform-box: fill-box; transform-origin: 0 0">
+            <rect x="10" y="10" width="10" height="10"/>
+            <use id="use" href="#far"/>
+          </g>
+        </g>
+      </defs>
+    </svg>)svg");
+
+  // The content is placed from (-10, -10) to (30, 30), and the clip from (0, 0) to (40, 20).
+  EXPECT_THAT(GraphicsElement(document, "#outer").getBBox({.clipped = true}),
+              BoxEq(Vector2Near(0, 0), Vector2Near(30, 20)));
+}
+
+/// A pass has one box for each group, and no box is left once it ends.
+TEST_F(RenderingContextTest, TransformReferenceBoxesLastForOnePass) {
+  constexpr int kLevels = 10;
+  SVGDocument document = ParseSVG(NestedTransformBoxes(kLevels));
+  Registry& registry = document.registry();
+  RenderingContext(registry).instantiateRenderTree(false, warningSink_);
+  const auto countBoxes = [&registry] {
+    const auto& boxes = registry.ctx().get<TransformReferenceBoxes>();
+    return boxes.byElement[0].size() + boxes.byElement[1].size();
+  };
+  EXPECT_THAT(countBoxes(), Eq(0u)) << "after a frame";
+  {
+    const ScopedTransformReferenceBoxPass pass(registry);
+    (void)GraphicsElement(document, "#g5").getCTM();
+    (void)GraphicsElement(document, "#g10").getCTM();
+    EXPECT_THAT(countBoxes(), Eq(static_cast<std::size_t>(kLevels)));
+  }
+  EXPECT_THAT(countBoxes(), Eq(0u)) << "after the pass";
+  EXPECT_THAT(registry.ctx().get<TransformReferenceBoxes>().openPasses, Eq(0));
+}
+
+/// The transform of each group depends on the bounds of its content, which the groups in it move.
+/// The transform of `#middle` also depends on the size of its own box.
+TEST_F(RenderingContextTest, NestedTransformReferenceBoxesFollowTheContent) {
+  constexpr std::string_view kSource = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+      <g id="outer" transform="scale(0.5)" style="transform-box: stroke-box; transform-origin: 0 0">
+        <g id="middle" style="transform-box: fill-box; transform: translate(50%, 0)">
+          <g id="inner" transform="rotate(90)"
+             style="transform-box: content-box; transform-origin: 100% 0">
+            <rect id="rect" x="40" y="40" width="20" height="10" stroke="black" stroke-width="2"/>
+          </g>
+        </g>
+      </g>
+    </svg>)svg";
+  const auto expectFirstGeometry = [&](SVGDocument& document) {
+    EXPECT_THAT(GraphicsElement(document, "#inner").getCTM(),
+                Optional(TransformIs(0, 0.5, -0.5, 0, 79.5, -0.5)));
+    EXPECT_THAT(GraphicsElement(document, "#outer").getCTM(),
+                Optional(TransformIs(0.5, 0, 0, 0.5, 27, 9.5)));
+    EXPECT_THAT(GraphicsElement(document, "#middle").getCTM(),
+                Optional(TransformIs(0.5, 0, 0, 0.5, 29.5, 9.5)));
+  };
+  const auto expectSecondGeometry = [&](SVGDocument& document) {
+    EXPECT_THAT(GraphicsElement(document, "#outer").getCTM(),
+                Optional(TransformIs(0.5, 0, 0, 0.5, 37, -0.5)));
+    EXPECT_THAT(GraphicsElement(document, "#middle").getCTM(),
+                Optional(TransformIs(0.5, 0, 0, 0.5, 39.5, -0.5)));
+    EXPECT_THAT(GraphicsElement(document, "#inner").getCTM(),
+                Optional(TransformIs(0, 0.5, -0.5, 0, 99.5, -20.5)));
+  };
+  for (const bool drawFrames : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "frames between the queries: " << drawFrames);
+    SVGDocument document = ParseSVG(kSource);
+    const auto prepare = [&] {
+      if (drawFrames) {
+        RenderingContext(document.registry()).instantiateRenderTree(false, warningSink_);
+      }
+    };
+    prepare();
+    expectFirstGeometry(document);
+
+    GraphicsElement(document, "#rect").setAttribute("width", "40");
+    prepare();
+    expectSecondGeometry(document);
+
+    GraphicsElement(document, "#rect").setAttribute("width", "20");
+    prepare();
+    expectFirstGeometry(document);
+  }
+}
+
+namespace {
+
+/// A change of something that the boxes of three nested groups depend on.
+struct BoxEdit {
+  std::string_view name;
+  std::string_view contentBefore;
+  std::string_view contentAfter;
+  std::function<void(SVGDocument&)> edit;
+  std::string_view rootBefore = R"(viewBox="0 0 100 100")";
+  std::string_view rootAfter = R"(viewBox="0 0 100 100")";
+  std::string_view groupBefore = R"svg(transform="scale(0.5)")svg";
+  std::string_view groupAfter = R"svg(transform="scale(0.5)")svg";
+  /// Whether a query before the next frame still gives the old transform. That is a known fault of
+  /// boxes that come from the computed path or the computed text of the last frame.
+  bool staleUntilNextFrame = false;
+};
+
+void PrintTo(const BoxEdit& edit, std::ostream* os) {
+  *os << edit.name;
+}
+
+/// Three nested groups around \p content. Each transform depends on the bounds of the content, and
+/// \p group has the attributes of the innermost one.
+std::string ThreeTransformBoxes(std::string_view root, std::string_view group,
+                                std::string_view content) {
+  std::string source = R"(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" )";
+  source +=
+      std::string(root) + R"(><defs><rect id="shape" x="30" y="10" width="20" height="10"/>)" +
+      R"svg(</defs><g id="g1" transform="rotate(30)" )svg" +
+      R"(style="transform-box: fill-box; transform-origin: 50% 50%">)" +
+      R"svg(<g id="g2" style="transform-box: stroke-box; transform: translate(50%, 25%)">)svg" +
+      R"(<rect x="5" y="5" width="10" height="10"/><g id="g3" )" + std::string(group) +
+      R"( style="transform-box: content-box; transform-origin: 100% 100%">)" +
+      std::string(content) + "</g></g></g></svg>";
+  return source;
+}
+
+void SetAttribute(SVGDocument& document, std::string_view selector, std::string_view name,
+                  std::string_view value) {
+  std::optional<SVGElement> element = document.querySelector(selector);
+  ASSERT_THAT(element, testing::Ne(std::nullopt)) << "no element matches " << selector;
+  element->setAttribute(name, value);
+}
+
+std::vector<BoxEdit> BoxEdits() {
+  constexpr std::string_view kRect =
+      R"(<rect id="rect" x="40" y="40" width="20" height="10" stroke="black"/>)";
+  return {
+      {.name = "geometry",
+       .contentBefore = kRect,
+       .contentAfter = R"(<rect id="rect" x="40" y="40" width="50" height="10" stroke="black"/>)",
+       .edit = [](SVGDocument& document) { SetAttribute(document, "#rect", "width", "50"); }},
+      {.name = "transform of the content",
+       .contentBefore = kRect,
+       .contentAfter = R"svg(<rect id="rect" x="40" y="40" width="20" height="10" stroke="black"
+                             transform="translate(30 5)"/>)svg",
+       .edit =
+           [](SVGDocument& document) {
+             SetAttribute(document, "#rect", "transform", "translate(30 5)");
+           }},
+      {.name = "stroke width",
+       .contentBefore = kRect,
+       .contentAfter = R"(<rect id="rect" x="40" y="40" width="20" height="10" stroke="black"
+                             style="stroke-width: 9"/>)",
+       .edit =
+           [](SVGDocument& document) {
+             SetAttribute(document, "#rect", "style", "stroke-width: 9");
+           }},
+      {.name = "hidden content",
+       .contentBefore = R"(<rect id="rect" x="40" y="40" width="20" height="10"/>
+                           <rect x="10" y="10" width="5" height="5"/>)",
+       .contentAfter = R"(<rect id="rect" x="40" y="40" width="20" height="10" display="none"/>
+                          <rect x="10" y="10" width="5" height="5"/>)",
+       .edit = [](SVGDocument& document) { SetAttribute(document, "#rect", "display", "none"); }},
+      {.name = "removed child",
+       .contentBefore = R"(<rect id="rect" x="40" y="40" width="20" height="10"/>
+                           <rect x="10" y="10" width="5" height="5"/>)",
+       .contentAfter = R"(<rect x="10" y="10" width="5" height="5"/>)",
+       .edit = [](SVGDocument& document) { document.querySelector("#rect")->remove(); }},
+      {.name = "added child",
+       .contentBefore = R"(<rect x="10" y="10" width="5" height="5"/>)",
+       .contentAfter = R"(<rect x="10" y="10" width="5" height="5"/>
+                          <rect id="shape" x="30" y="10" width="20" height="10"/>)",
+       .edit =
+           [](SVGDocument& document) {
+             document.querySelector("#g3")->appendChild(*document.querySelector("#shape"));
+           }},
+      {.name = "font size",
+       .contentBefore = R"(<rect id="rect" x="2em" y="40" width="1em" height="10"/>)",
+       .contentAfter = R"(<rect id="rect" x="2em" y="40" width="1em" height="10" font-size="30"/>)",
+       .edit = [](SVGDocument& document) { SetAttribute(document, "#rect", "font-size", "30"); },
+       .staleUntilNextFrame = true},
+      {.name = "viewport",
+       .contentBefore = R"(<rect x="10%" y="40" width="20%" height="10"/>)",
+       .contentAfter = R"(<rect x="10%" y="40" width="20%" height="10"/>)",
+       .edit =
+           [](SVGDocument& document) {
+             // querySelector() does not return the root element.
+             document.svgElement().setAttribute("viewBox", "0 0 300 100");
+           },
+       .rootAfter = R"(viewBox="0 0 300 100")"},
+      {.name = "transform of a nested group",
+       .contentBefore = kRect,
+       .contentAfter = kRect,
+       .edit =
+           [](SVGDocument& document) { SetAttribute(document, "#g3", "transform", "rotate(70)"); },
+       .groupAfter = R"svg(transform="rotate(70)")svg"},
+      {.name = "text",
+       .contentBefore = R"(<text id="text" x="10" y="40" font-size="20">A</text>)",
+       .contentAfter = R"(<text id="text" x="10" y="40" font-size="20">AAAAA</text>)",
+       .edit =
+           [](SVGDocument& document) { document.querySelector("#text")->setTextContent("AAAAA"); },
+       .staleUntilNextFrame = true},
+      {.name = "target of a use element",
+       .contentBefore =
+           R"(<use href="#source"/><defs><rect id="source" width="9" height="9"/></defs>)",
+       .contentAfter =
+           R"(<use href="#source"/><defs><rect id="source" width="60" height="9"/></defs>)",
+       .edit = [](SVGDocument& document) { SetAttribute(document, "#source", "width", "60"); },
+       .staleUntilNextFrame = true},
+  };
+}
+
+}  // namespace
+
+class TransformReferenceBoxEditTest : public RenderingContextTest,
+                                      public testing::WithParamInterface<BoxEdit> {
+protected:
+  void prepare(SVGDocument& document) {
+    RenderingContext(document.registry()).instantiateRenderTree(false, warningSink_);
+  }
+};
+
+/// An edit in the innermost group moves all groups around it, as if the file was loaded with it.
+TEST_P(TransformReferenceBoxEditTest, MovesTheGroupsLikeANewLoad) {
+  const BoxEdit& param = GetParam();
+  for (const bool drawFrame : {true, false}) {
+    if (!drawFrame && param.staleUntilNextFrame) {
+      continue;
+    }
+    SCOPED_TRACE(testing::Message() << "frame after the edit: " << drawFrame);
+    SVGDocument edited =
+        ParseSVG(ThreeTransformBoxes(param.rootBefore, param.groupBefore, param.contentBefore));
+    prepare(edited);
+    for (const char* group : {"#g1", "#g2", "#g3"}) {
+      (void)GraphicsElement(edited, group).getCTM();
+    }
+    param.edit(edited);
+
+    SVGDocument loaded =
+        ParseSVG(ThreeTransformBoxes(param.rootAfter, param.groupAfter, param.contentAfter));
+    prepare(loaded);
+    if (drawFrame) {
+      prepare(edited);
+    }
+    for (const char* group : {"#g1", "#g2", "#g3"}) {
+      SCOPED_TRACE(group);
+      const SVGGraphicsElement actual = GraphicsElement(edited, group);
+      const SVGGraphicsElement expected = GraphicsElement(loaded, group);
+      EXPECT_THAT(actual.getCTM(),
+                  Optional(TransformEq(expected.getCTM().value_or(Transform2d()))));
+      if (drawFrame) {
+        EXPECT_THAT(actual.elementFromWorld(), TransformEq(expected.elementFromWorld()));
+      }
+    }
+    // getBBox() prepares a frame, so it comes after all other queries.
+    for (const char* group : {"#g1", "#g2", "#g3"}) {
+      SCOPED_TRACE(group);
+      const Box2d box = GraphicsElement(loaded, group).getBBox();
+      EXPECT_THAT(GraphicsElement(edited, group).getBBox(),
+                  BoxEq(Vector2Near(box.topLeft.x, box.topLeft.y),
+                        Vector2Near(box.bottomRight.x, box.bottomRight.y)));
+    }
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(Edits, TransformReferenceBoxEditTest, testing::ValuesIn(BoxEdits()),
+                         [](const testing::TestParamInfo<BoxEdit>& info) {
+                           std::string name(info.param.name);
+                           std::replace(name.begin(), name.end(), ' ', '_');
+                           return name;
+                         });
 
 }  // namespace donner::svg::components
