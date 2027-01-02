@@ -76,8 +76,12 @@ const std::vector<uint8_t>& CffLetterFont() {
     const std::string path =
         Runfiles::instance().Rlocation("donner/base/fonts/tests/sfnt_utils_corpus/cff-letter.otf");
     std::ifstream file(path, std::ios::binary);
-    return std::vector<uint8_t>(std::istreambuf_iterator<char>(file),
-                                std::istreambuf_iterator<char>());
+    std::vector<uint8_t> font((std::istreambuf_iterator<char>(file)),
+                              std::istreambuf_iterator<char>());
+    if (font.empty()) {
+      std::abort();  // Without the font, the check of its letter would never run.
+    }
+    return font;
   }();
   return bytes;
 }
@@ -538,7 +542,7 @@ bool ExerciseNamedVariableSeed(std::span<const uint8_t> input) {
 /// letter.
 void CheckCffLetter(std::span<const uint8_t> input, FontManager& fontManager, Registry& registry,
                     FontHandle font) {
-  if (input.empty() || !std::ranges::equal(input, CffLetterFont())) {
+  if (!std::ranges::equal(input, CffLetterFont())) {
     return;
   }
   if (!font || FuzzTextBackend(fontManager, registry).glyphOutline(font, 1, 1.0f).empty()) {
