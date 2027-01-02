@@ -60,6 +60,7 @@
 #include "donner/svg/graph/RecursionGuard.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/BoundingBoxQuery.h"
+#include "donner/svg/renderer/ExternalUseStyleRetention.h"
 #include "donner/svg/renderer/RenderedElements.h"
 #include "donner/svg/renderer/tests/ComputedStyleSnapshot.h"
 #include "donner/svg/resources/FontManager.h"
@@ -5221,5 +5222,239 @@ INSTANTIATE_TEST_SUITE_P(Edits, TransformReferenceBoxEditTest, testing::ValuesIn
                            std::replace(name.begin(), name.end(), ' ', '_');
                            return name;
                          });
+
+namespace {
+
+/// Nesting depth used in visit-limit tests (never more than 16 levels).
+constexpr int kTransformBoxVisitTestLevels = 16;
+/// Empty group siblings inside the innermost group: 14 levels need 63,119 visits (below the
+/// 65,536 visit limit), 15 levels need 67,635 (above), and 16 levels need 72,152 (above).
+constexpr int kTransformBoxVisitTestFillers = 4500;
+constexpr std::uint64_t kTransformBoxVisitLimit = 65536;
+
+/// \p levels nested groups around \p content, each translating by 100% of its own fill-box width.
+std::string NestedMovingGroups(int levels, std::string_view content) {
+  std::string source;
+  source.reserve(content.size() + static_cast<std::size_t>(levels) * 96 + 128);
+  source += R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="100">)svg";
+  for (int level = 1; level <= levels; ++level) {
+    source += "<g id=\"g" + std::to_string(level) +
+              R"svg(" style="transform-box: fill-box; transform: translate(100%, 0)">)svg";
+  }
+  source += content;
+  for (int level = 1; level <= levels; ++level) {
+    source += "</g>";
+  }
+  source += "</svg>";
+  return source;
+}
+
+/// A 10x10 rectangle followed by \p fillers empty groups.
+std::string FillerGroupsWithRect(int fillers) {
+  std::string content;
+  content.reserve(static_cast<std::size_t>(fillers) * 4 + 48);
+  content += R"svg(<rect id="rect" width="10" height="10"/>)svg";
+  for (int i = 0; i < fillers; ++i) {
+    content += "<g/>";
+  }
+  return content;
+}
+
+/// How many elements \p work visits while measuring bounds.
+std::uint64_t CountBoundsVisits(SVGDocument& document, const std::function<void()>& work) {
+  const auto count = [&document]() -> std::uint64_t {
+    const auto* state = document.registry().ctx().find<RenderTreeState>();
+    return state != nullptr ? state->counters.boundsVisits : 0;
+  };
+  const std::uint64_t before = count();
+  work();
+  return count() - before;
+}
+
+/// Drawn world-space x translation of \p selector from the last prepared frame.
+double DrawnTransformBoxX(SVGDocument& document, const std::string& selector) {
+  return document.registry()
+      .get<RenderingInstanceComponent>(GraphicsElement(document, selector).unsafeEntityHandle())
+      .worldFromEntityTransform.data[4];
+}
+
+}  // namespace
+
+TEST_F(RenderingContextTest, TransformReferenceBoxVisitsAreLimitedInFrameAndQuery) {
+  constexpr std::uint64_t kMaxVisitsPerPass =
+      kTransformBoxVisitLimit + static_cast<std::uint64_t>(kTransformBoxVisitTestLevels);
+  SVGDocument document = ParseSVG(NestedMovingGroups(
+      kTransformBoxVisitTestLevels, FillerGroupsWithRect(kTransformBoxVisitTestFillers)));
+  RenderingContext context(document.registry());
+  ParseWarningSink warnings;
+
+  EXPECT_THAT(CountBoundsVisits(document, [&] { context.instantiateRenderTree(false, warnings); }),
+              testing::AllOf(Gt(0u), testing::Le(kPassesPerFrame * kMaxVisitsPerPass)))
+      << "full frame bounds visits should stay within the per-pass visit limit";
+
+  EXPECT_THAT(DrawnTransformBoxX(document, "#g1"), testing::DoubleEq(0.0));
+  EXPECT_THAT(DrawnTransformBoxX(document, "#g2"), testing::DoubleEq(0.0));
+  EXPECT_THAT(DrawnTransformBoxX(document, "#g3"), testing::DoubleEq(10.0));
+  EXPECT_THAT(DrawnTransformBoxX(document, "#g16"), testing::DoubleEq(140.0));
+
+  const SVGGraphicsElement outermost = GraphicsElement(document, "#g1");
+  const SVGGraphicsElement innermost = GraphicsElement(document, "#g16");
+  const std::array<std::pair<std::string_view, std::function<void()>>, 5> queries = {{
+      {"getCTM", [&] { (void)innermost.getCTM(); }},
+      {"getScreenCTM", [&] { (void)innermost.getScreenCTM(); }},
+      {"transform", [&] { (void)outermost.transform(); }},
+      {"getBBox", [&] { QueryBoundingBox(outermost); }},
+      {"elementFromWorld",
+       [&] {
+         GraphicsElement(document, "#rect").setTransform(Transform2d::Translate({5, 0}));
+         (void)innermost.elementFromWorld();
+       }},
+  }};
+  for (const auto& [name, query] : queries) {
+    SCOPED_TRACE(name);
+    EXPECT_THAT(CountBoundsVisits(document, query),
+                testing::AllOf(Gt(0u), testing::Le(kMaxVisitsPerPass)))
+        << "query bounds visits should stay within the visit limit";
+  }
+}
+
+TEST_F(RenderingContextTest, TransformReferenceBoxLimitDoesNotDependOnQueryOrder) {
+  const std::string source = NestedMovingGroups(
+      kTransformBoxVisitTestLevels, FillerGroupsWithRect(kTransformBoxVisitTestFillers));
+  const std::array<std::pair<std::string, double>, 4> expected = {
+      {{"#g1", 0.0}, {"#g2", 0.0}, {"#g3", 10.0}, {"#g16", 140.0}}};
+  for (const bool outermostFirst : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "outermostFirst: " << outermostFirst);
+    SVGDocument document = ParseSVG(source);
+    RenderingContext(document.registry()).instantiateRenderTree(false, warningSink_);
+    const ScopedTransformReferenceBoxPass pass(document.registry());
+    (void)GraphicsElement(document, outermostFirst ? "#g1" : "#g16").getCTM();
+    for (const auto& [selector, x] : expected) {
+      EXPECT_THAT(GraphicsElement(document, selector).getCTM(),
+                  Optional(TransformIs(1, 0, 0, 1, x, 0)))
+          << selector;
+    }
+  }
+}
+
+TEST_F(RenderingContextTest, TransformReferenceBoxLimitWarnsOncePerDocument) {
+  const std::string fillers = FillerGroupsWithRect(kTransformBoxVisitTestFillers);
+
+  {
+    SCOPED_TRACE("below limit warns nothing");
+    SVGDocument document = ParseSVG(NestedMovingGroups(14, fillers));
+    ParseWarningSink warnings;
+    RenderingContext(document.registry()).instantiateRenderTree(false, warnings);
+    EXPECT_THAT(warnings.warnings(), testing::IsEmpty());
+    EXPECT_THAT(DrawnTransformBoxX(document, "#g1"), testing::DoubleEq(10.0));
+    EXPECT_THAT(DrawnTransformBoxX(document, "#g14"), testing::DoubleEq(140.0));
+  }
+
+  {
+    SCOPED_TRACE("above limit warns once even after disabled draw and edits");
+    SVGDocument document = ParseSVG(NestedMovingGroups(kTransformBoxVisitTestLevels, fillers));
+    RenderingContext context(document.registry());
+    ParseWarningSink disabled = ParseWarningSink::Disabled();
+    context.instantiateRenderTree(false, disabled);
+
+    ParseWarningSink warnings;
+    context.instantiateRenderTree(false, warnings);
+    GraphicsElement(document, "#rect").setAttribute("width", "20");
+    context.instantiateRenderTree(false, warnings);
+    EXPECT_THAT(warnings.warnings(),
+                ElementsAre(ParseErrorIs("Transform reference box visit limit exceeded")));
+  }
+
+  {
+    SCOPED_TRACE("query over limit before first draw warns once on draw");
+    SVGDocument document = ParseSVG(NestedMovingGroups(kTransformBoxVisitTestLevels, fillers));
+    (void)GraphicsElement(document, "#g1").getCTM();
+    ParseWarningSink warnings;
+    RenderingContext(document.registry()).instantiateRenderTree(false, warnings);
+    EXPECT_THAT(warnings.warnings(),
+                ElementsAre(ParseErrorIs("Transform reference box visit limit exceeded")));
+  }
+
+  {
+    SCOPED_TRACE("edit below limit clears warning from earlier query");
+    SVGDocument document = ParseSVG(NestedMovingGroups(15, fillers));
+    (void)GraphicsElement(document, "#g1").getCTM();
+    GraphicsElement(document, "#g1").setAttribute("style", "");
+    ParseWarningSink warnings;
+    RenderingContext(document.registry()).instantiateRenderTree(false, warnings);
+    EXPECT_THAT(warnings.warnings(), testing::IsEmpty());
+    EXPECT_THAT(DrawnTransformBoxX(document, "#g2"), testing::DoubleEq(10.0));
+  }
+}
+
+TEST_F(RenderingContextTest, FeImageFragmentPatternMeasuresEachTransformReferenceBoxOnce) {
+  constexpr int kLevels = 16;
+  std::string nested;
+  for (int i = 1; i <= kLevels; ++i) {
+    nested +=
+        R"svg(<g transform="rotate(10)" style="transform-box: fill-box; transform-origin: 50% 50%">)svg";
+  }
+  nested += R"svg(<rect x="2" y="2" width="10" height="10" fill="red"/>)svg";
+  for (int i = 1; i <= kLevels; ++i) {
+    nested += "</g>";
+  }
+  SVGDocument document = ParseSVG(
+      std::string(kSvgPrefix) +
+      R"svg(<defs><pattern id="pat" width="20" height="20" patternUnits="userSpaceOnUse">)svg" +
+      nested + R"svg(</pattern><rect id="target" width="20" height="20"/></defs>)svg" +
+      R"svg(<g id="host" fill="url(#pat)"/></svg>)svg");
+  RenderingContext context(document.registry());
+  context.instantiateRenderTree(false, warningSink_);
+  const Entity host = GraphicsElement(document, "#host").unsafeEntityHandle().entity();
+  const Entity target = GraphicsElement(document, "#target").unsafeEntityHandle().entity();
+
+  std::optional<RenderingContext::FeImageSubtreeResult> fragment;
+  EXPECT_THAT(
+      CountTransformReferenceBoxes(
+          document, [&] { fragment = context.createFeImageShadowTree(host, target, false); }),
+      testing::AllOf(Gt(0u), testing::Le(static_cast<std::uint64_t>(kLevels))))
+      << "feImage fragment pattern should measure each nested transform reference box once";
+  EXPECT_THAT(fragment, Optional(testing::_));
+}
+
+TEST_F(RenderingContextTest, ExternalUsePatternAndMaskMeasureEachTransformReferenceBoxOnce) {
+  constexpr int kLevels = 16;
+  std::string nested;
+  for (int i = 1; i <= kLevels; ++i) {
+    nested +=
+        R"svg(<g transform="rotate(10)" style="transform-box: fill-box; transform-origin: 50% 50%">)svg";
+  }
+  nested += R"svg(<rect x="2" y="2" width="10" height="10" fill="white"/>)svg";
+  for (int i = 1; i <= kLevels; ++i) {
+    nested += "</g>";
+  }
+  for (const bool useMask : {false, true}) {
+    SCOPED_TRACE(useMask ? "mask" : "pattern");
+    const std::string resource =
+        useMask
+            ? "<mask id=\"res\">" + nested + "</mask>"
+            : "<pattern id=\"res\" width=\"20\" height=\"20\" patternUnits=\"userSpaceOnUse\">" +
+                  nested + "</pattern>";
+    const std::string attr = useMask ? R"(mask="url(#res)") " : R"(fill = "url(#res)") ";
+        SVGDocument document =
+            ParseSVG(std::string(kSvgPrefix) + "<defs>" + resource +
+                     R"(</defs><rect id="target" width="20" height="20" )" + attr + "/></svg>");
+    Registry& registry = document.registry();
+    const Entity target = GraphicsElement(document, "#target").unsafeEntityHandle().entity();
+    const auto inherited = std::make_shared<const ComputedStyle>();
+    registry.ctx().emplace<ExternalUseStyleContext>(target, inherited, PaintServer::None(),
+                                                    PaintServer::None(), nullptr);
+    ExternalUseStyleRetention::PrepareOccurrence(registry);
+    RenderingContext context(registry);
+    const std::uint64_t boxes = CountTransformReferenceBoxes(
+        document, [&] { context.instantiateRenderTree(false, warningSink_); });
+    ExternalUseStyleRetention::FinishOccurrence(registry);
+    registry.ctx().erase<ExternalUseStyleContext>();
+    EXPECT_THAT(boxes,
+                testing::AllOf(Gt(0u), testing::Le(4u * static_cast<std::uint64_t>(kLevels))))
+        << "external use pattern/mask should measure each nested transform reference box once per "
+           "pass";
+  }
+}
 
 }  // namespace donner::svg::components
