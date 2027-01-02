@@ -10959,9 +10959,10 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return variant.tileVariants[lru];
   }
 
-  /// Stores \p tiles in \p target's stroke variant, charging its retained bytes to the document
-  /// geometry cache budget. Returns the stored tiles, or null if the budget refused them (leaving
-  /// \p tiles intact for transient drawing).
+  /// Stores \p tiles in \p target's stroke variant when its retained bytes fit while leaving at
+  /// least half of both the document's cache limit and the document family's cache share free.
+  /// Returns the stored tiles, or null if refused without latching document cache rejection
+  /// (leaving \p tiles intact for transient drawing).
   const geode::OutlineTiles* storeOutlineTiles(const OutlineTileCacheTarget& target,
                                                const Transform2d& deviceFromOutline,
                                                const Vector2d& drawTargetSize,
@@ -10980,10 +10981,14 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     std::unique_ptr<geode::GeodePathCacheComponent::CachedOutlineTiles>& slot =
         tileSlotToReplace(*target.variant);
     // INVARIANT: A replaced tile entry hands its charge over so the budget never holds both sets.
+    // INVARIANT: Check whether the tiles fit while keeping at least half of both the document's
+    // cache limit and the document family's cache share free for outlines, and never latch
+    // cacheRejected_ on refusal, so large tile sets cannot disable caching for later paths.
     geode::GeodeGeometryCacheReservation& reservation =
         slot ? slot->reservation : candidate->reservation;
     if (!retainedBytes.has_value() ||
-        !reservation.replace(documentGeometryBudget(*target.source.registry()), *retainedBytes)) {
+        !reservation.tryReplaceLeavingHalfFree(documentGeometryBudget(*target.source.registry()),
+                                               *retainedBytes)) {
       tiles = std::move(candidate->tiles);
       return nullptr;
     }
