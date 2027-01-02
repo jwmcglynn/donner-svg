@@ -298,10 +298,10 @@ Attached live-DOM writes enter through two explicit, guarded paths:
   coalesces on flush: `ReplaceDocument` is exclusive and drops earlier commands; repeated
   `SetTransform` on the same entity collapse to the latest (a 60 fps drag flushes as a single
   `setTransform`); repeated `SetAttribute` on the same element and attribute collapses to the
-  latest value until a `RemoveAttribute` of that attribute; structural `Insert`/`Delete` never
-  coalesce; commands are never reordered across entities. When a command is built,
-  `pendingStyleAttribute()` lets a new style edit start from the latest queued style for that
-  element, so consecutive edits compose.
+  latest value until a `RemoveAttribute` of that attribute, and does so as soon as it is pushed;
+  structural `Insert`/`Delete` never coalesce; commands are never reordered across entities. When
+  a command is built, `pendingStyleAttribute()` lets a new style edit start from the latest queued
+  style for that element, so consecutive edits compose.
 - **An edit never replaces the document.** `AsyncSVGDocument::setDocument` installs a new document
   when a file is opened or reverted to its saved state, and only then `documentGeneration` changes
   and the compositor starts without cached layers.

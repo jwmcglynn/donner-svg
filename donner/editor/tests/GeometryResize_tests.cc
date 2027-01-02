@@ -339,13 +339,13 @@ TEST(GeometryResizeTest, PaintOnTheBoundingBoxFollowsOnlyAPositiveScale) {
 
 TEST(GeometryResizeTest, StretchedRotatedRectNeedsItsTransform) {
   constexpr std::string_view kRect = R"svg(<rect class="target" width="10" height="20"/>)svg";
-  const Transform2d localFromTurned = Transform2d::Rotate(0.5);
-  EXPECT_THAT(Resize(kRect, localFromTurned * Transform2d::Scale(2, 1) * localFromTurned.inverse()),
+  const Transform2d turnedFromLocal = Transform2d::Rotate(0.5);
+  EXPECT_THAT(Resize(kRect, turnedFromLocal * Transform2d::Scale(2, 1) * turnedFromLocal.inverse()),
               Eq(std::nullopt));
-  const Transform2d localFromQuarterTurned = Transform2d::Rotate(MathConstants<double>::kPi / 2);
+  const Transform2d quarterTurnedFromLocal = Transform2d::Rotate(MathConstants<double>::kPi / 2);
   EXPECT_THAT(
       Resize(kRect,
-             localFromQuarterTurned * Transform2d::Scale(2, 1) * localFromQuarterTurned.inverse()),
+             quarterTurnedFromLocal * Transform2d::Scale(2, 1) * quarterTurnedFromLocal.inverse()),
       Optional(ElementsAre(IsAbsent("x"), IsAbsent("y"), Is("width", "10"), Is("height", "40"))));
 }
 
