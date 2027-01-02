@@ -123,6 +123,42 @@ struct ScopedDecoder {
   }
 };
 
+uint32_t ReadU32Le(std::span<const uint8_t> bytes, size_t offset) {
+  return static_cast<uint32_t>(bytes[offset]) | (static_cast<uint32_t>(bytes[offset + 1]) << 8) |
+         (static_cast<uint32_t>(bytes[offset + 2]) << 16) |
+         (static_cast<uint32_t>(bytes[offset + 3]) << 24);
+}
+
+Expected<void, AudioError> ValidateWavContainer(std::span<const uint8_t> bytes) {
+  if (bytes.size() < 44 || !HasMagic(bytes, 0, "RIFF", 4) || !HasMagic(bytes, 8, "WAVE", 4)) {
+    return Unexpected(AudioError{AudioErrorCode::DecodeFailed, "Malformed WAV header"});
+  }
+  const uint64_t riffEnd = 8ull + static_cast<uint64_t>(ReadU32Le(bytes, 4));
+  // INVARIANT: Refuse truncated or lying RIFF/chunk sizes rather than clamping silently.
+  if (riffEnd > bytes.size()) {
+    return Unexpected(
+        AudioError{AudioErrorCode::DecodeFailed, "WAV RIFF chunk size exceeds input buffer"});
+  }
+  size_t offset = 12;
+  bool foundData = false;
+  while (offset + 8 <= riffEnd) {
+    const uint64_t chunkSize = static_cast<uint64_t>(ReadU32Le(bytes, offset + 4));
+    const uint64_t chunkEnd = static_cast<uint64_t>(offset) + 8ull + chunkSize;
+    if (chunkEnd > riffEnd) {
+      return Unexpected(
+          AudioError{AudioErrorCode::DecodeFailed, "WAV subchunk size exceeds RIFF bounds"});
+    }
+    if (HasMagic(bytes, offset, "data", 4)) {
+      foundData = true;
+    }
+    offset = static_cast<size_t>(chunkEnd + (chunkSize & 1ull));
+  }
+  if (!foundData) {
+    return Unexpected(AudioError{AudioErrorCode::DecodeFailed, "WAV stream missing data chunk"});
+  }
+  return {};
+}
+
 Expected<AudioFormatHint, AudioError> ResolveAndValidateInput(std::span<const uint8_t> bytes,
                                                               const AudioLoadLimits& limits,
                                                               AudioFormatHint hint) {
@@ -142,6 +178,11 @@ Expected<AudioFormatHint, AudioError> ResolveAndValidateInput(std::span<const ui
   if (effectiveHint == AudioFormatHint::Auto) {
     return Unexpected(
         AudioError{AudioErrorCode::UnsupportedFormat, "Unrecognized audio container header"});
+  }
+  if (effectiveHint == AudioFormatHint::Wav) {
+    if (Expected<void, AudioError> wavValid = ValidateWavContainer(bytes); !wavValid.has_value()) {
+      return Unexpected(std::move(wavValid).error());
+    }
   }
   return effectiveHint;
 }

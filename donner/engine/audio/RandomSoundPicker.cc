@@ -24,6 +24,9 @@ RandomSoundPicker::RandomSoundPicker(std::span<const SoundId> sounds, uint64_t s
   setSounds(sounds);
 }
 
+RandomSoundPicker::RandomSoundPicker(std::initializer_list<SoundId> sounds, uint64_t seed)
+    : RandomSoundPicker(std::span<const SoundId>(sounds.begin(), sounds.size()), seed) {}
+
 void RandomSoundPicker::setSounds(std::span<const SoundId> sounds) {
   sounds_.assign(sounds.begin(), sounds.end());
   bag_.clear();

@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <optional>
 #include <span>
 #include <vector>
@@ -29,6 +30,14 @@ public:
    * @param seed Deterministic PRNG seed.
    */
   explicit RandomSoundPicker(std::span<const SoundId> sounds = {}, uint64_t seed = 1);
+
+  /**
+   * Constructs a picker from an initializer list of candidate handles and a PRNG seed.
+   *
+   * @param sounds Candidate sound handles.
+   * @param seed Deterministic PRNG seed.
+   */
+  RandomSoundPicker(std::initializer_list<SoundId> sounds, uint64_t seed = 1);
 
   /**
    * Replaces the candidate list and reshuffles the bag.

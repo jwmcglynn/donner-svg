@@ -53,19 +53,22 @@ void ComputePanGains(float pan, float& leftGain, float& rightGain) noexcept {
   rightGain = clamped >= 0.0f ? 1.0f : 1.0f + clamped;
 }
 
-bool AdvanceFadeEnvelope(float& fadeGain, float fadeTarget, float& fadeStepPerFrame,
+bool AdvanceFadeEnvelope(float& fadeGain, float fadeStartGain, float fadeTarget,
+                         uint64_t& fadeElapsedFrames, uint64_t& fadeTotalFrames,
                          bool stopOnFadeComplete) noexcept {
-  if (fadeStepPerFrame == 0.0f) {
+  if (fadeTotalFrames == 0) {
     return false;
   }
-  fadeGain += fadeStepPerFrame;
-  const bool reached =
-      (fadeStepPerFrame > 0.0f) ? (fadeGain >= fadeTarget) : (fadeGain <= fadeTarget);
-  if (reached) {
+  ++fadeElapsedFrames;
+  if (fadeElapsedFrames >= fadeTotalFrames) {
     fadeGain = fadeTarget;
-    fadeStepPerFrame = 0.0f;
+    fadeElapsedFrames = 0;
+    fadeTotalFrames = 0;
     return stopOnFadeComplete;
   }
+  const double t = static_cast<double>(fadeElapsedFrames) / static_cast<double>(fadeTotalFrames);
+  fadeGain = static_cast<float>(static_cast<double>(fadeStartGain) +
+                                (static_cast<double>(fadeTarget) - fadeStartGain) * t);
   return false;
 }
 
@@ -270,11 +273,13 @@ void AudioMixer::applyStartVoice(const AudioCommand& cmd) noexcept {
   slot.loop = loop;
 
   if (cmd.fadeSeconds > 0.0f) {
-    const double fadeFrames =
-        std::max(1.0, std::round(static_cast<double>(cmd.fadeSeconds) * sampleRateHz_));
+    const uint64_t fadeFrames = static_cast<uint64_t>(
+        std::max(1.0, std::round(static_cast<double>(cmd.fadeSeconds) * sampleRateHz_)));
     slot.fadeGain = 0.0f;
+    slot.fadeStartGain = 0.0f;
     slot.fadeTarget = 1.0f;
-    slot.fadeStepPerFrame = static_cast<float>(1.0 / fadeFrames);
+    slot.fadeElapsedFrames = 0;
+    slot.fadeTotalFrames = fadeFrames;
     slot.stopOnFadeComplete = false;
   }
 
@@ -393,10 +398,12 @@ void AudioMixer::beginFadeOut(VoiceSlot& slot, uint32_t slotIndex, float fadeOut
     deactivateSlot(slotIndex);
     return;
   }
-  const double fadeFrames =
-      std::max(1.0, std::round(static_cast<double>(fadeOutSeconds) * sampleRateHz_));
+  const uint64_t fadeFrames = static_cast<uint64_t>(
+      std::max(1.0, std::round(static_cast<double>(fadeOutSeconds) * sampleRateHz_)));
+  slot.fadeStartGain = slot.fadeGain;
   slot.fadeTarget = 0.0f;
-  slot.fadeStepPerFrame = static_cast<float>(-static_cast<double>(slot.fadeGain) / fadeFrames);
+  slot.fadeElapsedFrames = 0;
+  slot.fadeTotalFrames = fadeFrames;
   slot.stopOnFadeComplete = true;
 }
 
@@ -445,8 +452,9 @@ void AudioMixer::mixVoice(uint32_t slotIndex, std::span<float> interleavedStereo
           sample.right * frameGain * rightPan;
     }
 
-    const bool fadeEnded = AdvanceFadeEnvelope(slot.fadeGain, slot.fadeTarget,
-                                               slot.fadeStepPerFrame, slot.stopOnFadeComplete);
+    const bool fadeEnded =
+        AdvanceFadeEnvelope(slot.fadeGain, slot.fadeStartGain, slot.fadeTarget,
+                            slot.fadeElapsedFrames, slot.fadeTotalFrames, slot.stopOnFadeComplete);
     if (fadeEnded || !advanceVoicePosition(slot, step)) {
       deactivateSlot(slotIndex);
       return;

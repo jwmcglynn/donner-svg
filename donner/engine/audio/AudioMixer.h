@@ -152,8 +152,10 @@ private:
     float pitch = 1.0f;
     bool loop = false;
     float fadeGain = 1.0f;
+    float fadeStartGain = 1.0f;
     float fadeTarget = 1.0f;
-    float fadeStepPerFrame = 0.0f;
+    uint64_t fadeElapsedFrames = 0;
+    uint64_t fadeTotalFrames = 0;
     bool stopOnFadeComplete = false;
   };
 
