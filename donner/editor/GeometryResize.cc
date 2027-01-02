@@ -117,6 +117,25 @@ Follows FollowsOf(const svg::SVGDocument& document, const std::optional<svg::Pai
   }
 }
 
+/// Whether \p element has a clip path or a mask of its own. It can be in the user space of the
+/// shape, also if \p element is on the bounding box.
+bool IsClippedOrMasked(const svg::SVGElement& element) {
+  const svg::PropertyRegistry& style = element.getComputedStyle();
+  return style.clipPath.get().has_value() ||
+         !style.maskImage.get().value_or(std::vector<svg::MaskImageSource>()).empty();
+}
+
+/// Whether \p predicate is true for a child of \p element.
+bool AnyChild(const svg::SVGElement& element, bool (*predicate)(const svg::SVGElement&)) {
+  for (std::optional<svg::SVGElement> child = element.firstChild(); child.has_value();
+       child = child->nextSibling()) {
+    if (predicate(*child)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 Follows FollowsOf(const svg::SVGDocument& document, const std::optional<svg::ClipPath>& clip) {
   if (!clip.has_value()) {
     return Follows::Always;
@@ -127,7 +146,9 @@ Follows FollowsOf(const svg::SVGDocument& document, const std::optional<svg::Cli
   const bool onBoundingBox = element.has_value() && element->isa<svg::SVGClipPathElement>() &&
                              element->cast<svg::SVGClipPathElement>().clipPathUnits() ==
                                  svg::ClipPathUnits::ObjectBoundingBox;
-  return onBoundingBox ? Follows::PositiveScale : Follows::Never;
+  return onBoundingBox && !IsClippedOrMasked(*element) && !AnyChild(*element, IsClippedOrMasked)
+             ? Follows::PositiveScale
+             : Follows::Never;
 }
 
 Follows FollowsOf(const svg::SVGDocument& document, const svg::MaskImageSource& mask) {
@@ -141,13 +162,20 @@ Follows FollowsOf(const svg::SVGDocument& document, const svg::MaskImageSource& 
   const bool onBoundingBox =
       maskElement.maskUnits() == svg::MaskUnits::ObjectBoundingBox &&
       maskElement.maskContentUnits() == svg::MaskContentUnits::ObjectBoundingBox;
-  return onBoundingBox ? Follows::PositiveScale : Follows::Never;
+  return onBoundingBox && !IsClippedOrMasked(*element) ? Follows::PositiveScale : Follows::Never;
 }
 
-/// Whether \p primitive has a region of its own.
-bool HasPrimitiveRegion(const svg::SVGElement& primitive) {
+/// Whether \p light has a position in user space.
+bool IsPositionedLight(const svg::SVGElement& light) {
+  return light.isa<svg::SVGFEPointLightElement>() || light.isa<svg::SVGFESpotLightElement>();
+}
+
+/// Whether \p primitive has a region of its own, or draws something at a place in user space.
+bool HasPlaceInUserSpace(const svg::SVGElement& primitive) {
   constexpr std::array<std::string_view, 4> kRegion = {"x", "y", "width", "height"};
-  return std::ranges::any_of(kRegion,
+  return primitive.isa<svg::SVGFEImageElement>() || primitive.isa<svg::SVGFETurbulenceElement>() ||
+         AnyChild(primitive, IsPositionedLight) ||
+         std::ranges::any_of(kRegion,
                              [&](std::string_view name) { return primitive.hasAttribute(name); });
 }
 
@@ -164,13 +192,7 @@ Follows FollowsOf(const svg::SVGDocument& document, const svg::FilterEffect& eff
       element->cast<svg::SVGFilterElement>().filterUnits() != svg::FilterUnits::ObjectBoundingBox) {
     return Follows::Never;
   }
-  for (std::optional<svg::SVGElement> child = element->firstChild(); child.has_value();
-       child = child->nextSibling()) {
-    if (HasPrimitiveRegion(*child)) {
-      return Follows::Never;
-    }
-  }
-  return Follows::Always;
+  return AnyChild(*element, HasPlaceInUserSpace) ? Follows::Never : Follows::PositiveScale;
 }
 
 template <typename T>
