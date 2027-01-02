@@ -29,6 +29,7 @@
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/RendererUtils.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
+#include "donner/svg/tests/ParserTestUtils.h"
 #include "donner/svg/text/tests/TextTierTestUtils.h"
 
 namespace donner::svg {
@@ -1149,7 +1150,7 @@ TEST(SVGBoundingBoxTests, DetachedUseWithExternalReference) {
   SVGDocument::Settings settings;
   settings.resourceLoader = std::make_unique<SingleResourceLoader>();
   int parsedFiles = 0;
-  settings.svgParseCallback =
+  const SvgFileParser parseFile =
       [&parsedFiles](const std::vector<uint8_t>& bytes,
                      ParseWarningSink& /*warnings*/) -> std::optional<SVGDocumentHandle> {
     ++parsedFiles;
@@ -1158,11 +1159,11 @@ TEST(SVGBoundingBoxTests, DetachedUseWithExternalReference) {
         .handle();
   };
   ParseWarningSink warnings;
-  auto parsed = parser::SVGParser::ParseSVG(
+  auto parsed = ParseSvgWithFileParser(
       R"svg(<svg xmlns="http://www.w3.org/2000/svg">
         <g id="g"><use id="u" href="other.svg#r" x="3" y="4" />
           <rect x="1" y="2" width="9" height="5" /></g></svg>)svg",
-      warnings, parser::SVGParser::Options(), std::move(settings));
+      warnings, std::move(settings), parseFile);
   ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed).result();
   SVGGraphicsElement group = Graphics(document, "#g");

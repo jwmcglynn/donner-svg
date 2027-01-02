@@ -650,24 +650,27 @@ ExternalUseRenderResult RenderExternalUse(std::string_view hostSource,
   const ExternalUseResourceLoader* observedLoader = loader.get();
   SVGDocument::Settings settings;
   settings.resourceLoader = std::move(loader);
-  if (childMode != ProcessingMode::SecureStatic) {
+  ParseWarningSink warnings;
+  auto parsed = [&] {
+    if (childMode == ProcessingMode::SecureStatic) {
+      return parser::SVGParser::ParseSVG(hostSource, warnings, parser::SVGParser::Options(),
+                                         std::move(settings));
+    }
     auto family = std::make_shared<components::DocumentResourceFamilyBudget>();
     settings.resourceFamilyBudget = family;
-    settings.svgParseCallback =
+    return ParseSvgWithFileParser(
+        hostSource, warnings, std::move(settings),
         [childMode, family](const std::vector<uint8_t>& bytes,
-                            ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
-      SVGDocument::Settings childSettings;
-      childSettings.processingMode = childMode;
-      childSettings.resourceFamilyBudget = family;
-      auto child = parser::SVGParser::ParseSVG(
-          std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()), warnings,
-          parser::SVGParser::Options(), std::move(childSettings));
-      return child.hasError() ? std::nullopt : std::optional(child.result().handle());
-    };
-  }
-  ParseWarningSink warnings;
-  auto parsed = parser::SVGParser::ParseSVG(hostSource, warnings, parser::SVGParser::Options(),
-                                            std::move(settings));
+                            ParseWarningSink& childWarnings) -> std::optional<SVGDocumentHandle> {
+          SVGDocument::Settings childSettings;
+          childSettings.processingMode = childMode;
+          childSettings.resourceFamilyBudget = family;
+          auto child = parser::SVGParser::ParseSVG(
+              std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()),
+              childWarnings, parser::SVGParser::Options(), std::move(childSettings));
+          return child.hasError() ? std::nullopt : std::optional(child.result().handle());
+        });
+  }();
   if (parsed.hasError()) {
     ADD_FAILURE() << "External-use host parse failed: " << parsed.error();
     return {};
@@ -1786,9 +1789,9 @@ ExternalUseFixture MakeExternalUseFixture(
   SVGDocument::Settings settings;
   settings.resourceFamilyBudget = family;
   settings.resourceLoader = std::make_unique<ExternalUseResourceLoader>(resource, requests);
-  settings.svgParseCallback = [child, family, childMode](
-                                  const std::vector<uint8_t>& bytes,
-                                  ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
+  const SvgFileParser parseFile =
+      [child, family, childMode](const std::vector<uint8_t>& bytes,
+                                 ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
     SVGDocument::Settings childSettings;
     childSettings.processingMode = childMode;
     childSettings.resourceFamilyBudget = family;
@@ -1802,8 +1805,7 @@ ExternalUseFixture MakeExternalUseFixture(
     return *child;
   };
   ParseWarningSink warnings;
-  auto parsed = parser::SVGParser::ParseSVG(host, warnings, parser::SVGParser::Options(),
-                                            std::move(settings));
+  auto parsed = ParseSvgWithFileParser(host, warnings, std::move(settings), parseFile);
   if (parsed.hasError()) {
     ADD_FAILURE() << parsed.error();
     return {SVGDocument(), child, requests, family};
@@ -3221,9 +3223,9 @@ TEST(RendererPublicApiTest, ExternalUseOfTargetContainingExternalUse) {
           {"b.svg",
            "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><defs><g id='t'>"
            "<use href='c.svg#s'/></g></defs></svg>"}});
-  settings.svgParseCallback = [leaf](
-                                  const std::vector<uint8_t>& bytes,
-                                  ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
+  const SvgFileParser parseFile =
+      [leaf](const std::vector<uint8_t>& bytes,
+             ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
     SVGDocument::Settings nested;
     nested.resourceLoader = std::make_unique<MultiResourceLoader>(
         std::map<std::string, std::string>{{"c.svg", std::string(leaf)}});
@@ -3233,10 +3235,10 @@ TEST(RendererPublicApiTest, ExternalUseOfTargetContainingExternalUse) {
     return parsed.hasError() ? std::nullopt : std::optional(parsed.result().handle());
   };
   ParseWarningSink warnings;
-  auto parsed = parser::SVGParser::ParseSVG(
+  auto parsed = ParseSvgWithFileParser(
       "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>"
       "<use href='b.svg#t' x='4' y='4'/></svg>",
-      warnings, parser::SVGParser::Options(), std::move(settings));
+      warnings, std::move(settings), parseFile);
   ASSERT_THAT(parsed.hasError(), testing::IsFalse()) << parsed.error();
   const RendererBitmap actual = RenderPublicDocument(parsed.result());
 
@@ -3455,9 +3457,10 @@ ExternalUseFixture MakeFilteredExternalUseFixture(std::string_view host,
   SVGDocument::Settings settings;
   settings.resourceFamilyBudget = family;
   settings.resourceLoader = std::make_unique<ExternalUseResourceLoader>("unused", requests);
-  settings.svgParseCallback = [child, requests, family, color = std::string(color)](
-                                  const std::vector<uint8_t>&,
-                                  ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
+  const SvgFileParser parseFile =
+      [child, requests, family, color = std::string(color)](
+          const std::vector<uint8_t>&,
+          ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
     SVGDocument::Settings nested;
     nested.resourceFamilyBudget = family;
     nested.resourceLoader = std::make_unique<ExternalUseResourceLoader>(
@@ -3478,8 +3481,7 @@ ExternalUseFixture MakeFilteredExternalUseFixture(std::string_view host,
     return *child;
   };
   ParseWarningSink warnings;
-  auto parsed = parser::SVGParser::ParseSVG(host, warnings, parser::SVGParser::Options(),
-                                            std::move(settings));
+  auto parsed = ParseSvgWithFileParser(host, warnings, std::move(settings), parseFile);
   if (parsed.hasError()) {
     ADD_FAILURE() << parsed.error();
     return {SVGDocument(), child, requests, family};
@@ -3754,18 +3756,18 @@ TEST(RendererPublicApiTest, ExternalUseCallerSelfHandlePreservesHostAndSiblings)
   auto requests = std::make_shared<std::vector<std::string>>();
   SVGDocument::Settings settings;
   settings.resourceLoader = std::make_unique<ExternalUseResourceLoader>("unused", requests);
-  settings.svgParseCallback = [alias](const std::vector<uint8_t>&,
-                                      ParseWarningSink&) -> std::optional<SVGDocumentHandle> {
+  const SvgFileParser parseFile = [alias](const std::vector<uint8_t>&,
+                                          ParseWarningSink&) -> std::optional<SVGDocumentHandle> {
     return alias->lock();
   };
   ParseWarningSink warnings;
-  auto parsed = parser::SVGParser::ParseSVG(
+  auto parsed = ParseSvgWithFileParser(
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="4">
         <rect id="tile" width="4" height="4" fill="red"/>
         <use href="external.svg#tile" fill="green"/>
         <rect x="4" width="4" height="4" fill="blue"/>
       </svg>)svg",
-      warnings, parser::SVGParser::Options(), std::move(settings));
+      warnings, std::move(settings), parseFile);
   ASSERT_FALSE(parsed.hasError());
   SVGDocument document = std::move(parsed.result());
   *alias = document.handle();
@@ -3789,22 +3791,22 @@ TEST(RendererPublicApiTest, ExternalUseCallerAncestorHandlePreservesHostAndSibli
   SVGDocument::Settings settings;
   settings.resourceFamilyBudget = family;
   settings.resourceLoader = std::make_unique<ExternalUseResourceLoader>("unused", requests);
-  settings.svgParseCallback = [root, child, requests, family](
-                                  const std::vector<uint8_t>&,
-                                  ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
+  const SvgFileParser parseFile =
+      [root, child, requests, family](
+          const std::vector<uint8_t>&,
+          ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
     SVGDocument::Settings nested;
     nested.resourceFamilyBudget = family;
     nested.resourceLoader = std::make_unique<ExternalUseResourceLoader>("unused", requests);
-    nested.svgParseCallback = [root](const std::vector<uint8_t>&,
-                                     ParseWarningSink&) -> std::optional<SVGDocumentHandle> {
-      return root->lock();
-    };
-    auto parsed = parser::SVGParser::ParseSVG(
+    auto parsed = ParseSvgWithFileParser(
         R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4">
           <g id="fragment"><use href="external.svg#tile" fill="green"/>
             <rect width="4" height="4" fill="lime"/></g>
         </svg>)svg",
-        warnings, parser::SVGParser::Options(), std::move(nested));
+        warnings, std::move(nested),
+        [root](const std::vector<uint8_t>&, ParseWarningSink&) -> std::optional<SVGDocumentHandle> {
+          return root->lock();
+        });
     if (parsed.hasError()) {
       return std::nullopt;
     }
@@ -3812,13 +3814,13 @@ TEST(RendererPublicApiTest, ExternalUseCallerAncestorHandlePreservesHostAndSibli
     return child->lock();
   };
   ParseWarningSink warnings;
-  auto parsed = parser::SVGParser::ParseSVG(
+  auto parsed = ParseSvgWithFileParser(
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="12" height="4">
         <rect id="tile" width="4" height="4" fill="red"/>
         <use href="external.svg" x="4"/>
         <rect x="8" width="4" height="4" fill="blue"/>
       </svg>)svg",
-      warnings, parser::SVGParser::Options(), std::move(settings));
+      warnings, std::move(settings), parseFile);
   ASSERT_FALSE(parsed.hasError());
   SVGDocument document = std::move(parsed.result());
   *root = document.handle();
@@ -4394,6 +4396,25 @@ constexpr std::string_view kRedImageSvg =
     "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>"
     "<rect width='8' height='8' fill='red'/></svg>";
 
+/// This is how to build a document from nothing that can show SVG files, see the release notes of
+/// v0.9. A document from the constructor cannot.
+TEST(RendererPublicApiTest, ElementAddedToAParsedEmptyDocumentShowsAnSvgFile) {
+  SVGDocument document = ParseDocument(R"(<svg xmlns="http://www.w3.org/2000/svg"/>)");
+  document.svgElement().setAttribute("width", "8");
+  document.svgElement().setAttribute("height", "8");
+  SVGImageElement image = SVGImageElement::Create(document);
+  image.setAttribute("width", "8");
+  image.setAttribute("height", "8");
+  image.setAttribute("href", SvgDataUrl(kRedImageSvg));
+  document.svgElement().appendChild(image);
+
+  Renderer renderer;
+  renderer.draw(document);
+  const RendererBitmap actual = NormalizeSnapshot(renderer.takeSnapshot());
+  editor::tests::CompareBitmapToBitmap(actual, AnalyticRedImage(), "svg-image-in-a-new-document",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 TEST(RendererPublicApiTest, ConcurrentDomDrawParsesInlineSvgImage) {
   if (!kThreadingEnabled) {
     GTEST_SKIP() << "Documents have no locks without threading";
@@ -4618,8 +4639,9 @@ TEST(RendererPublicApiTest, TwoDocumentsShareImageDocumentsInOppositeOrder) {
   auto shared = std::make_shared<std::map<std::vector<uint8_t>, SVGDocumentHandle>>();
   const auto makeHost = [&](const std::string& first, const std::string& second) {
     SVGDocument::Settings settings;
-    settings.svgParseCallback = [shared](const std::vector<uint8_t>& bytes,
-                                         ParseWarningSink&) -> std::optional<SVGDocumentHandle> {
+    const SvgFileParser parseFile = [shared](
+                                        const std::vector<uint8_t>& bytes,
+                                        ParseWarningSink&) -> std::optional<SVGDocumentHandle> {
       SVGDocumentHandle& handle = (*shared)[bytes];
       if (!handle) {
         SVGDocument image = ParseDocument(std::string(bytes.begin(), bytes.end()));
@@ -4629,11 +4651,11 @@ TEST(RendererPublicApiTest, TwoDocumentsShareImageDocumentsInOppositeOrder) {
       return handle;
     };
     ParseWarningSink warnings;
-    auto parsed = parser::SVGParser::ParseSVG(
+    auto parsed = ParseSvgWithFileParser(
         "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>"
         "<image id='a' width='8' height='8' href='" +
             first + "'/><image id='b' width='8' height='8' href='" + second + "'/></svg>",
-        warnings, parser::SVGParser::Options(), std::move(settings));
+        warnings, std::move(settings), parseFile);
     EXPECT_THAT(parsed, NoParseError());
     SVGDocument document = std::move(parsed.result());
     LoadImagesBeforeTheModeChange(document);
@@ -4675,26 +4697,6 @@ TEST(RendererPublicApiTest, TwoDocumentsShareImageDocumentsInOppositeOrder) {
 /// function that checks, release builds the message.
 constexpr const char* kCallbackWithWriteAccess =
     "PrepareForUserCallback|must not run while document write access is held";
-
-TEST(RendererPublicApiDeathTest, ConcurrentDomRejectsAnApplicationParseCallbackDuringADraw) {
-  if (!kThreadingEnabled) {
-    GTEST_SKIP() << "Documents have no locks without threading";
-  }
-  GTEST_FLAG_SET(death_test_style, "threadsafe");
-  SVGDocument::Settings settings;
-  settings.svgParseCallback = [](const std::vector<uint8_t>&,
-                                 ParseWarningSink&) -> std::optional<SVGDocumentHandle> {
-    return std::nullopt;
-  };
-  ParseWarningSink warnings;
-  auto parsed = parser::SVGParser::ParseSVG(SvgImageDocument(SvgDataUrl(kRedImageSvg)), warnings,
-                                            parser::SVGParser::Options(), std::move(settings));
-  ASSERT_THAT(parsed, NoParseError());
-  SVGDocument document = std::move(parsed.result());
-  document.setThreadingMode(ThreadingMode::ConcurrentDom);
-  const DocumentWriteAccess access = document.writeAccess();
-  EXPECT_DEATH(Renderer().draw(document), kCallbackWithWriteAccess);
-}
 
 TEST(RendererPublicApiDeathTest, ConcurrentDomRejectsAnApplicationLoaderDuringADraw) {
   if (!kThreadingEnabled) {
@@ -5627,8 +5629,7 @@ public:
   /// Parse a host whose external references resolve to the shared documents.
   SVGDocument parse(std::string_view source) const {
     ParseWarningSink warnings;
-    auto parsed = parser::SVGParser::ParseSVG(source, warnings, parser::SVGParser::Options(),
-                                              Settings(state_));
+    auto parsed = Parse(state_, source, warnings);
     EXPECT_FALSE(parsed.hasError());
     return std::move(parsed.result());
   }
@@ -5672,33 +5673,33 @@ private:
     std::weak_ptr<State> state_;
   };
 
-  // The parsed documents keep these settings, so they refer to the state weakly.
-  static SVGDocument::Settings Settings(const std::shared_ptr<State>& state) {
+  // The parsed documents keep the loader and the parser, so they refer to the state weakly.
+  static ParseResult<SVGDocument> Parse(const std::shared_ptr<State>& state,
+                                        std::string_view source, ParseWarningSink& warnings) {
     SVGDocument::Settings settings;
     settings.resourceLoader = std::make_unique<Loader>(state);
     settings.resourceFamilyBudget = state->family;
-    settings.svgParseCallback =
+    return ParseSvgWithFileParser(
+        source, warnings, std::move(settings),
         [weak = std::weak_ptr<State>(state)](
             const std::vector<uint8_t>& bytes,
-            ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
-      const auto state = weak.lock();
-      if (!state) {
-        return std::nullopt;
-      }
-      std::string source(bytes.begin(), bytes.end());
-      if (const auto it = state->parsed.find(source); it != state->parsed.end()) {
-        return it->second;
-      }
-      auto child = parser::SVGParser::ParseSVG(source, warnings, parser::SVGParser::Options(),
-                                               Settings(state));
-      if (child.hasError()) {
-        return std::nullopt;
-      }
-      SVGDocumentHandle handle = child.result().handle();
-      state->parsed.emplace(std::move(source), handle);
-      return handle;
-    };
-    return settings;
+            ParseWarningSink& childWarnings) -> std::optional<SVGDocumentHandle> {
+          const auto state = weak.lock();
+          if (!state) {
+            return std::nullopt;
+          }
+          std::string childSource(bytes.begin(), bytes.end());
+          if (const auto it = state->parsed.find(childSource); it != state->parsed.end()) {
+            return it->second;
+          }
+          auto child = Parse(state, childSource, childWarnings);
+          if (child.hasError()) {
+            return std::nullopt;
+          }
+          SVGDocumentHandle handle = child.result().handle();
+          state->parsed.emplace(std::move(childSource), handle);
+          return handle;
+        });
   }
 
   std::shared_ptr<State> state_;
