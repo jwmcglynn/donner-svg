@@ -317,7 +317,13 @@ async function waitForCompletedCamera(page: Page) {
   await expect.poll(
     () => page.evaluate(() => (window as SelectionWindow).__donnerInteractionStats),
     { timeout: 15000 },
-  ).toEqual(expect.objectContaining({ pendingClick: false, workerBusy: false }));
+  ).toEqual(expect.objectContaining({
+    pendingClick: false,
+    workerBusy: false,
+    renderRequestPending: false,
+    // The render for a new zoom level starts only after the zoom has stopped.
+    viewportSettlePending: false,
+  }));
 }
 
 async function redrawDocument(page: Page, probe: GpuAccountingProbe, priorPresents: number) {
