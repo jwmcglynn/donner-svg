@@ -10,6 +10,9 @@ EDITOR_TEXT = "true"
 EDITOR_TEXT_FULL = "true"
 
 _FULL_TEXT_GUARD = "//donner/editor:requires_text_true_and_text_full_true"
+
+_VARIANT_BACKENDS = {"geode": "geode", "text_full": "geode"}
+
 _TEST_FORWARDED_ATTRS = ["size", "timeout", "shard_count", "flaky", "local", "target_compatible_with", "visibility"]
 
 def editor_full_text_compatible_with():
@@ -54,8 +57,40 @@ def editor_cc_binary(name, deps = [], tags = [], renderer_backend = EDITOR_RENDE
         **{key: kwargs[key] for key in ["target_compatible_with", "visibility", "testonly"] if key in kwargs}
     )
 
+def editor_test_variants_error(name, renderer_backend, variants):
+    """Check the variants of an editor test. Its targets differ only in the renderer backend.
+
+    Args:
+      name: Name of the test.
+      renderer_backend: Renderer backend of the target without a variant.
+      variants: Names of the variants.
+
+    Returns:
+      Why `editor_cc_test` refuses the variants, or None if it accepts them.
+    """
+    target_by_backend = {renderer_backend: name}
+    for variant in variants:
+        if variant not in _VARIANT_BACKENDS:
+            return "Editor tests require full text; unsupported variant '{}'".format(variant)
+        backend = _VARIANT_BACKENDS[variant]
+        if backend in target_by_backend:
+            return ("Editor test '{name}': variant '{variant}' runs the same tests in the same " +
+                    "configuration as '{other}' (renderer_backend = \"{backend}\"). Remove the variant, " +
+                    "or give the test another renderer_backend").format(
+                backend = backend,
+                name = name,
+                other = target_by_backend[backend],
+                variant = variant,
+            )
+        target_by_backend[backend] = name + "_" + variant
+    return None
+
 def editor_cc_test(name, deps = [], tags = [], variants = None, renderer_backend = EDITOR_RENDERER_BACKEND, opens_gpu_device = False, remote_parallel_ci = False, **kwargs):
     """Keep each editor test and backend variant on the full-text product configuration and Geode by default."""
+    variants = variants or []
+    variants_error = editor_test_variants_error(name, renderer_backend, variants)
+    if variants_error:
+        fail(variants_error)
     implementation_kwargs = dict(kwargs)
     implementation_kwargs["visibility"] = ["//visibility:private"]
     # Editor tests outside //donner/editor still require the full text tier, so default to
@@ -83,13 +118,11 @@ def editor_cc_test(name, deps = [], tags = [], variants = None, renderer_backend
         tags = tags,
         **forwarded
     )
-    for variant in variants or []:
-        if variant not in ["geode", "text_full"]:
-            fail("Editor tests require full text; unsupported variant '{}'".format(variant))
+    for variant in variants:
         donner_multi_transitioned_test(
             name = name + "_" + variant,
             dep = ":" + name + "_impl",
-            renderer_backend = "geode",
+            renderer_backend = _VARIANT_BACKENDS[variant],
             full_text_only = True,
             scripting = EDITOR_SCRIPTING,
             text = EDITOR_TEXT,

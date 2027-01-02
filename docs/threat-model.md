@@ -91,8 +91,7 @@ retained-memory limits.
 ### Scripts {#ThreatModelScripts}
 
 The `scripting` setting is on by default in Bazel modules that depend on Donner, and off in the CMake
-build and in Donner Tiny. It has no effect in WebAssembly, where the engine cannot limit the stack that
-the browser keeps for calls. Without it, a program that uses Donner contains no script engine. With
+build and in Donner Tiny. Without it, a program that uses Donner contains no script engine. With
 it, parsing a document runs the document's scripts, unless the application sets
 `SVGParser::Options::runScripts` to false. Scripts never run in the secure processing modes, in SVG
 images, or in the document that the user edits in the editor, whose Preview runs them in a copy. An
@@ -119,6 +118,12 @@ These risks remain:
 - A script can set an address, for example of an image. The application's resource loader, if there is
   one, gets it like an address in the file, so it can carry data of the document. The same is true for
   a link that the user clicks, also in the editor's Preview.
+- In WebAssembly, browsers keep a second stack for calls, and the engine can only estimate its use from
+  the active calls. If a script overflows it, the browser stops the module. A larger
+  `scriptLimits.stackBytes` makes that possible. Nothing detects an overflow of the stack in linear
+  memory, so scripts do not run on a thread that has less than 256 KiB of it left. This does not
+  protect Donner's own work, such as parsing. Give a module the stack that the
+  [getting started page](getting_started.md) asks for.
 - A script controls the text of its errors. Escape it like any other text of the document.
 
 ### References and nested documents {#ThreatModelReferences}

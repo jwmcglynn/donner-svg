@@ -87,7 +87,6 @@ struct RendererOptions {
     return options.scheduler;
   }
 #endif
-  // With threading compiled out every scheduler runs inline, so prepare serially.
   return {};
 }
 

@@ -19,6 +19,7 @@ load(
 )
 load(
     ":plain_wasm_transition.bzl",
+    "checks_shipped_libraries_test",
     "plain_wasm_cc_binary",
     "plain_wasm_notice_files",
     "plain_wasm_threading_disabled_test",
@@ -149,15 +150,22 @@ plain_wasm_cc_binary(
     target_compatible_with = _WASM_TINY_SKIA_COMPATIBLE_WITH,
 )
 
-# Verifies that the plain software Wasm module compiles Donner's own objects with no threading
-# symbols when threading is compiled out.
+# Verifies that Donner's own objects in the plain software Wasm module have no threading symbols. It
+# reads the libraries of the module itself, which has no debug-only code.
 wasm_threading_symbol_check_test(
     name = "threading_symbol_check_test",
     size = "small",
     allowlist = "//donner:threading_symbol_allowlist.json",
     tags = ["manual"],
-    target = ":donner_wasm_bin",
+    target = ":donner_wasm",
     target_compatible_with = _WASM_TINY_SKIA_COMPATIBLE_WITH,
+)
+
+# Verifies that the check above reads the libraries that the module links, so that it does not
+# compile Donner a second time.
+checks_shipped_libraries_test(
+    name = "threading_symbol_check_shipped_libraries_test",
+    target_under_test = ":threading_symbol_check_test",
 )
 
 # Complete software-renderer test page and its optional text assets.

@@ -171,5 +171,22 @@ TEST_F(AsyncifySuspendProbeTest, CountersAreThreadLocal) {
   EXPECT_EQ(totals.countByKind[kDeviceWait], 0u);
 }
 
+TEST(ScopedNoSuspendDeathTest, SuspendInsideEndsTheProgram) {
+  EXPECT_DEATH(
+      {
+        const ScopedNoSuspend noSuspend;
+        const ScopedSuspendPoint suspend(SuspendKind::DeviceWait);
+      },
+      "must not suspend");
+}
+
+TEST(ScopedNoSuspendTest, SuspendIsAllowedAfterIt) {
+  {
+    const ScopedNoSuspend outer;
+    const ScopedNoSuspend inner;
+  }
+  const ScopedSuspendPoint suspend(SuspendKind::DeviceWait);
+}
+
 }  // namespace
 }  // namespace donner

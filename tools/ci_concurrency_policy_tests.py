@@ -1,12 +1,14 @@
-"""Workflow runs are cancelled only for a superseded pull request head or a closed pull request.
+"""Workflow runs are cancelled only when a newer run or the end of a pull request replaces them.
 
 A cancelled run leaves no verdict for the commit it was testing, so a failure it would have found
-surfaces later, somewhere else. That loss is acceptable for exactly two kinds of run:
+surfaces later, somewhere else. That loss is acceptable for exactly three kinds of run:
 
 - A pull_request run for a commit that is no longer its pull request's head, because the new
   head's run replaces it and the old commit can no longer merge.
 - A pull_request run of a merged or closed pull request, because its verdict can no longer stop a
   merge, and a change merged into main is tested again by the push.
+- A run of a push to main that has not started yet, in a workflow that checks the whole tree. The
+  run of the newer push checks the older change too. A run that has started always finishes.
 
 Two GitHub settings cancel runs:
 
@@ -21,11 +23,15 @@ a shared group is wanted.
 
 The head-commit setting shares one group per workflow and pull request among the events that carry
 a new or restored head commit (opened, synchronize, reopened), and cancels only for them. Every
-other run gets a group keyed on its own run ID and `cancel-in-progress` false: pushes, including
-main, schedules, dispatches, releases, label and edit events, and main.yml called from
-pr_base_change.yml for an `edited` event (a called workflow sees its caller's event). An edit
-therefore never cancels a current-head run. tools/ci_pull_request_events_tests.py evaluates the
-expressions for each of those events.
+other run gets a group keyed on its own run ID and `cancel-in-progress` false: pushes to other
+branches, schedules, dispatches, releases, label and edit events, and main.yml called from
+pr_base_change.yml for an `edited` event (a called workflow sees its caller's event). Pushes to main
+do too in the workflows of EVERY_MAIN_PUSH_WORKFLOWS. An edit therefore never cancels a current-head
+run. tools/ci_pull_request_events_tests.py evaluates the expressions for each of those events.
+
+The continuous main setting adds one more shared group, for pushes to main: one run at a time, and
+the newest push waits. A rerun (attempt 2 or later) keeps a group of its own. In the shared group it
+would replace the waiting run of the newest commit, and a release needs a run of its exact commit.
 
 A group counts as unique only when it contains `github.run_id` and no `&&` or `||`: a conditional
 group can be unique for some events and shared for others, so it must be listed.
@@ -49,6 +55,20 @@ HEAD_COMMIT_GROUP = (
     "${{ %s && format('ci-{0}-pr-{1}', github.workflow, github.event.pull_request.number) || "
     "format('ci-{0}-{1}', github.workflow, github.run_id) }}" % _IS_HEAD_COMMIT_EVENT)
 HEAD_COMMIT_CANCEL = "${{ %s }}" % _IS_HEAD_COMMIT_EVENT
+
+# The same setting for a workflow that also runs on main, with one group for all pushes to main.
+CONTINUOUS_MAIN_GROUP = HEAD_COMMIT_GROUP.replace(
+    " || format('ci-{0}-{1}'",
+    " || github.event_name == 'push' && github.ref == 'refs/heads/main' && "
+    "github.run_attempt == '1' && format('ci-{0}-main', github.workflow) || format('ci-{0}-{1}'")
+CONTINUOUS_MAIN_WORKFLOWS = {"cmake.yml", "codeql.yml", "gcc_consumer.yml", "main.yml"}
+
+# Workflows that run for every push to main, and why none of those runs may be skipped.
+EVERY_MAIN_PUSH_WORKFLOWS = {
+    "badges.yaml": "Takes seconds.",
+    "build_docs.yaml": "Takes two minutes and builds the site that deploy_docs.yaml publishes.",
+    "lint.yml": "Lints only the files that changed since the previous push.",
+}
 
 # Pull request CI workflows that cancel the runs of a superseded head, by file name.
 SUPERSEDED_HEAD_WORKFLOWS = {
@@ -123,6 +143,13 @@ def _settings(workflow):
         yield values.get("group"), values.get("cancel-in-progress")
 
 
+def _standard_group(name):
+    """Return the shared group that this file requires of a workflow, or None."""
+    if name in CONTINUOUS_MAIN_WORKFLOWS:
+        return CONTINUOUS_MAIN_GROUP
+    return HEAD_COMMIT_GROUP if name in SUPERSEDED_HEAD_WORKFLOWS else None
+
+
 def _unique_per_run(group):
     return "github.run_id" in group and "&&" not in group and "||" not in group
 
@@ -192,9 +219,19 @@ class ConcurrencyPolicyTest(unittest.TestCase):
             with self.subTest(workflow=name):
                 workflow = self.workflows[name]
                 self.assertEqual(list(_settings(workflow)),
-                                 [(HEAD_COMMIT_GROUP, HEAD_COMMIT_CANCEL)])
+                                 [(_standard_group(name), HEAD_COMMIT_CANCEL)])
                 self.assertIn("\nconcurrency:\n  group: ", workflow,
                               "the setting must be workflow-level, not job-level")
+
+    def test_every_workflow_on_main_pushes_is_continuous_or_has_a_reason(self):
+        on_main = {name for name, workflow in self.workflows.items()
+                   if re.search(r"(?m)^  push:", _triggers(workflow))}
+        self.assertEqual(on_main, CONTINUOUS_MAIN_WORKFLOWS | set(EVERY_MAIN_PUSH_WORKFLOWS))
+        for name in sorted(CONTINUOUS_MAIN_WORKFLOWS):
+            with self.subTest(workflow=name):
+                cancel = HEAD_COMMIT_CANCEL if name in SUPERSEDED_HEAD_WORKFLOWS else "false"
+                self.assertEqual(list(_settings(self.workflows[name])),
+                                 [(CONTINUOUS_MAIN_GROUP, cancel)])
 
     def test_superseded_head_workflows_run_pull_requests_only_on_head_commits(self):
         # Other activity types already get a group of their own; restricting the triggers keeps
@@ -213,7 +250,7 @@ class ConcurrencyPolicyTest(unittest.TestCase):
         for name, workflow in self.workflows.items():
             for group, _ in _settings(workflow):
                 self.assertTrue(group, f"{name}: a concurrency setting without a group")
-                if name in SUPERSEDED_HEAD_WORKFLOWS and group == HEAD_COMMIT_GROUP:
+                if group == _standard_group(name):
                     continue
                 key = (name, "*") if (name, "*") in SHARED_GROUPS else (name, group)
                 if not _unique_per_run(group) or key in SHARED_GROUPS:

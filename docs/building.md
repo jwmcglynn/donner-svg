@@ -442,7 +442,7 @@ False)`. Without `filters`, neither tiny-skia nor Geode draws them. Inside this 
 
 The GitHub-hosted Bazel lanes can share a [BuildBuddy](https://www.buildbuddy.io/) remote cache:
 the `linux` and `macos` jobs in `main.yml`, the Editor WASM build, the Geode ASan
-pull-request lane, and the scheduled nightly full-tree build and sanitizer lanes. The mixed Linux/Darwin job uses its own execution service and cache. Trusted Linux writers also use cloud remote execution for the
+pull-request lane, and the scheduled nightly full-tree build, sanitizer and coverage lanes. The mixed Linux/Darwin job uses its own execution service and cache. Trusted Linux writers also use cloud remote execution for the
 native build and test-build commands of the `linux` job in `main.yml`. Tests themselves run on
 the GitHub runner, where the display and graphics dependencies are installed. The other lanes,
 including the hosted nightly build that checks the runner's own toolchain, use cache only.
@@ -897,10 +897,13 @@ portable C++ tests and tests tagged `ci-darwin-full-run-only`, which Linux still
 selections leave out what compiles Donner again without threading (tag `threading_disabled`): the
 `ci_no_threads_*` variants, `//donner:threading_symbol_check_test` and
 `//donner/benchmarks/tasks:peer_bench_variant_tests`. The Linux selection also leaves out the
-AddressSanitizer variants (`ci_asan_*`, tag `sanitizer_asan`). ThreadSanitizer variants stay. This
-holds even when the pull request changes one of these tests. Pushes to `main` and pull requests
-with the full selection run all of them; add `ci:full-test` to a pull request that needs them
-before it merges. A Darwin variant runs in at most four shards, because the macOS workers are few.
+AddressSanitizer variants (`ci_asan_*`, tag `sanitizer_asan`) and the ThreadSanitizer variants
+(`ci_tsan_*`, tag `sanitizer_tsan`). This holds even when the pull request changes one of these
+tests. Pushes to `main` and pull requests with the full selection run all of them; add
+`ci:full-test` to a pull request that needs them before it merges, such as one that changes how
+threads share data. The nightly Sanitizers workflow runs the ThreadSanitizer variants five times
+each (`--config=tsan-lane`). A Darwin variant runs in at most four shards, because the macOS
+workers are few.
 
 Affected Metal changes add full validation, preflight, offline compilation and native device
 tests. Metal, the four platform probes and the archive preflight require fresh remote results.
