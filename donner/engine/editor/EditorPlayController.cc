@@ -1,6 +1,7 @@
 #include "donner/engine/editor/EditorPlayController.h"
 
 #include <chrono>
+#include <cstdio>
 #include <unordered_map>
 
 #include "donner/engine/editor/EditorSceneSerializer.h"
@@ -140,9 +141,9 @@ EditorStatus EditorPlayController::start(EditorModel& model, uint64_t seed) {
   const auto endClock = std::chrono::steady_clock::now();
   lastStartDurationMs_ = std::chrono::duration<double, std::milli>(endClock - startClock).count();
 
-  model.logInfo("PlayMode",
-                "Started play mode in " +
-                    std::to_string(static_cast<int>(lastStartDurationMs_ * 10.0) / 10.0) + " ms");
+  char msBuf[32];
+  std::snprintf(msBuf, sizeof(msBuf), "%.1f ms", lastStartDurationMs_);
+  model.logInfo("PlayMode", std::string("Started play mode in ") + msBuf);
   return {};
 }
 

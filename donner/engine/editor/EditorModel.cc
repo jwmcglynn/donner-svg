@@ -19,8 +19,9 @@ EditorStatus EditorModel::openProject(const std::filesystem::path& projectRoot,
     return Unexpected(std::move(opened).error());
   }
   project_ = std::move(*opened);
-  logInfo("Project", "Opened project at " + project_->root().string() + " (" +
-                         std::to_string(project_->allAssets().size()) + " assets)");
+  const std::string projectName = project_->root().filename().string();
+  logInfo("Project", "Opened '" + (projectName.empty() ? project_->root().string() : projectName) +
+                         "' (" + std::to_string(project_->allAssets().size()) + " assets)");
   return {};
 }
 

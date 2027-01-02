@@ -66,12 +66,16 @@ bool ContainsCaseInsensitive(std::string_view haystack, std::string_view needle)
   return false;
 }
 
-bool InputTextStdString(const char* label, std::string& str, ImGuiInputTextFlags flags = 0) {
+bool InputTextStdString(const char* label, std::string& str, ImGuiInputTextFlags flags = 0,
+                        const char* hint = nullptr) {
   std::array<char, 512> buf{};
   const size_t copyLen = std::min(str.size(), buf.size() - 1u);
   std::memcpy(buf.data(), str.data(), copyLen);
   buf[copyLen] = '\0';
-  if (ImGui::InputText(label, buf.data(), buf.size(), flags)) {
+  const bool changed = hint != nullptr
+                           ? ImGui::InputTextWithHint(label, hint, buf.data(), buf.size(), flags)
+                           : ImGui::InputText(label, buf.data(), buf.size(), flags);
+  if (changed) {
     str.assign(buf.data());
     return true;
   }
@@ -292,7 +296,7 @@ void HierarchyPanel::render(EditorModel& model, const HierarchyCallbacks& callba
   ImGui::EndDisabled();
 
   ImGui::SetNextItemWidth(-1.0f);
-  InputTextStdString("##HierarchySearch", searchFilter_);
+  InputTextStdString("##HierarchySearch", searchFilter_, 0, "Filter entities...");
   ImGui::Separator();
 
   ImGui::BeginChild("##HierarchyTree", ImVec2(0.0f, -24.0f), false);
@@ -480,7 +484,7 @@ void InspectorPanel::render(EditorModel& model, const InspectorPlayBridge& playB
   if (playBridge.active) {
     const auto& theme = donner::editor::EditorTheme::Active();
     ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(theme.warning),
-                       "Live Play Values (use Keep to copy back to scene)");
+                       "Live Play Mode (use Keep to save back)");
     ImGui::Separator();
   }
 
@@ -586,6 +590,9 @@ void InspectorPanel::renderTransform3DSection(EditorModel& model, const EditorSc
   float scl[3] = {static_cast<float>(t.scale.x), static_cast<float>(t.scale.y),
                   static_cast<float>(t.scale.z)};
 
+  const float fieldItemWidth = std::max(110.0f, ImGui::GetContentRegionAvail().x * 0.54f);
+  ImGui::PushItemWidth(fieldItemWidth);
+
   bool changed = false;
   if (ImGui::DragFloat3("Position (m)", pos, 0.05f)) {
     t.position = {pos[0], pos[1], pos[2]};
@@ -599,6 +606,7 @@ void InspectorPanel::renderTransform3DSection(EditorModel& model, const EditorSc
     t.scale = {scl[0], scl[1], scl[2]};
     changed = true;
   }
+  ImGui::PopItemWidth();
 
   if (changed && !playBridge.active) {
     (void)model.setTransform3D(entity.id, t);
@@ -645,6 +653,9 @@ void InspectorPanel::renderFieldWidget(EditorModel& model, StableId entityId,
                                        const InspectorPlayBridge& playBridge) {
   ImGui::PushID(field.name.c_str());
   const std::string label = FormatFieldLabel(field);
+  const float widgetW =
+      std::max(100.0f, ImGui::GetContentRegionAvail().x * (playBridge.active ? 0.44f : 0.54f));
+  ImGui::PushItemWidth(widgetW);
 
   switch (field.kind) {
     case ComponentFieldKind::Bool: {
@@ -762,6 +773,7 @@ void InspectorPanel::renderFieldWidget(EditorModel& model, StableId entityId,
     }
   }
 
+  ImGui::PopItemWidth();
   if (playBridge.active && playBridge.onKeepComponentProperty) {
     ImGui::SameLine();
     if (ImGui::SmallButton("Keep")) {
@@ -816,7 +828,7 @@ void AssetsPanel::render(EditorModel& model, const AssetsPanelCallbacks& callbac
   }
   ImGui::SameLine();
   ImGui::SetNextItemWidth(180.0f);
-  InputTextStdString("##AssetSearch", searchQuery_);
+  InputTextStdString("##AssetSearch", searchQuery_, 0, "Search assets...");
   ImGui::SameLine();
 
   const std::array<std::pair<std::optional<EditorAssetType>, const char*>, 5> filterButtons = {{
@@ -1011,7 +1023,7 @@ void ConsolePanel::render(EditorModel& model) {
   ImGui::Checkbox(("Err (" + std::to_string(errCount) + ")").c_str(), &showErrors);
   ImGui::SameLine();
   ImGui::SetNextItemWidth(-1.0f);
-  InputTextStdString("##ConsoleSearch", searchFilter);
+  InputTextStdString("##ConsoleSearch", searchFilter, 0, "Filter logs...");
   ImGui::Separator();
 
   ImGui::BeginChild("##ConsoleScroll", ImVec2(0.0f, 0.0f), false);

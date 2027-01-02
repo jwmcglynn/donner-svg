@@ -299,10 +299,12 @@ EditorStatus EngineEditorApp::runHeadlessDemoScript(const std::filesystem::path&
     return status;
   }
   focusWindowName_ = kEngineSceneViewWindowName;
+  renderFrame(1.0 / 60.0);
   for (int i = 0; i < 45; ++i) {
     renderFrame(1.0 / 60.0);
   }
   focusWindowName_ = kEngineInspectorWindowName;
+  renderFrame(1.0 / 60.0);
   renderFrame(1.0 / 60.0);
   if (EditorStatus status = captureLastFramePng(outputDir / "04_play_mode.png");
       !status.has_value()) {

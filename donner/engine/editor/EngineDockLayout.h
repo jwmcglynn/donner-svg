@@ -34,10 +34,10 @@ struct EngineEditorDockNodes {
 /// Proportions controlling the default engine editor dock layout.
 struct EngineEditorDockParams {
   ImVec2 size = ImVec2(1440.0f, 900.0f);  //!< Root dockspace size in logical pixels.
-  float leftRatio = 0.19f;                //!< Left column width ratio.
-  float rightRatio = 0.25f;               //!< Right column width ratio (of remaining width).
-  float bottomRatio = 0.27f;              //!< Bottom tray height ratio.
-  float consoleRatio = 0.36f;             //!< Console share of the bottom tray width.
+  float leftRatio = 0.18f;                //!< Left column width ratio.
+  float rightRatio = 0.27f;               //!< Right column width ratio (of remaining width).
+  float bottomRatio = 0.26f;              //!< Bottom tray height ratio.
+  float consoleRatio = 0.37f;             //!< Console share of the bottom tray width.
 };
 
 /**

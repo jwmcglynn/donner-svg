@@ -479,12 +479,14 @@ void SoftwareSceneViewport::drawTile(const TileCoord& coord, double cellSize,
                                      uint8_t rotationSteps, const std::array<float, 4>& color,
                                      bool highlighted) {
   (void)tileId;
-  const Vector3d center{coord.x * cellSize, coord.y * cellSize + cellSize * 0.5,
-                        coord.z * cellSize};
+  const bool isSlab = builtinMesh == "slab";
+  const double heightFactor = isSlab ? 0.25 : 0.5;
+  const double centerY =
+      isSlab ? (coord.y * cellSize + cellSize * 0.75) : (coord.y * cellSize + cellSize * 0.5);
+  const Vector3d center{coord.x * cellSize, centerY, coord.z * cellSize};
   const Quaterniond rot =
       Quaterniond::FromAxisAngle({0.0, 1.0, 0.0}, static_cast<double>(rotationSteps) * kPi * 0.5);
   const Matrix4d xform = Matrix4d::FromTrs(center, rot, Vector3d::One());
-  const double heightFactor = builtinMesh == "slab" ? 0.25 : 0.5;
   const Vector3d half{cellSize * 0.5, cellSize * heightFactor, cellSize * 0.5};
   if (builtinMesh == "ramp") {
     addRampFaces(xform, half, color, highlighted);
@@ -837,6 +839,9 @@ void SceneViewController::renderToViewport(const EditorModel& model, ISceneViewp
     }
 
     const auto meshIt = entity.components.find("MeshRenderer");
+    if (meshIt == entity.components.end() && !scene.childrenOf(entity.id).empty()) {
+      continue;
+    }
     std::string meshLabel = entity.name;
     if (meshIt != entity.components.end()) {
       if (const auto it = meshIt->second.find("meshAsset");
