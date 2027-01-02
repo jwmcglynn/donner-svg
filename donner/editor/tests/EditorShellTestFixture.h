@@ -204,6 +204,29 @@ public:
     return shell.animationFramePresented() && !shell.animationResetPending_ &&
            !shell.renderCoordinator_.renderWorker().isBusy();
   }
+  /// Raster pixels per document unit, or zero for an empty raster.
+  static Vector2d RasterScale(const Box2d& documentRect, const Vector2i& outputSizePx) {
+    const Vector2d size = documentRect.size();
+    return size.x > 0.0 && size.y > 0.0 ? Vector2d(outputSizePx.x / size.x, outputSizePx.y / size.y)
+                                        : Vector2d::Zero();
+  }
+  /// Raster pixels per document unit that the current viewport asks for.
+  static Vector2d ViewportRasterScale(const EditorShell& shell) {
+    const EditorRasterViewport raster = shell.viewportForReadback().rasterViewport();
+    return RasterScale(raster.documentRect, raster.outputSizePx);
+  }
+  /// Raster pixels per document unit of the picture on screen, or zero before the first one.
+  static Vector2d PresentedRasterScale(const EditorShell& shell) {
+    const auto frame = shell.renderCoordinator_.framePresentation();
+    return frame ? RasterScale(frame->rasterDocumentRect(), frame->rasterOutputSizePx())
+                 : Vector2d::Zero();
+  }
+  /// Whether the picture on screen was drawn for the current zoom, not scaled to it.
+  static bool PresentedAtViewportZoom(const EditorShell& shell) {
+    constexpr double kTolerance = 1e-3;
+    const Vector2d difference = PresentedRasterScale(shell) - ViewportRasterScale(shell);
+    return std::abs(difference.x) <= kTolerance && std::abs(difference.y) <= kTolerance;
+  }
   static void SetPreviewStart(EditorShell& shell, double seconds) {
     shell.animationPreviewStartSeconds_ = seconds;
   }
