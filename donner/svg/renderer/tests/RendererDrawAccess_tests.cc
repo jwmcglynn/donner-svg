@@ -1223,28 +1223,84 @@ TEST(RendererDrawAccessConcurrentTest, FilesOfAnimatedHrefCountForTheLimit) {
   EXPECT_EQ(requests.back(), std::to_string(kLimit - 1) + ".png");
 }
 
+namespace {
+
+/// Five motion animations that exceed the per-frame geometry-work limit during preparation while
+/// still letting reference prefetch resolve the timeline and load the animated file first.
+std::string TooMuchAnimationWork() {
+  constexpr std::size_t kPathBytes = 60000;
+  static_assert(kPathBytes < components::AnimationResourceBudget::kMaximumPathValueBytes);
+  const std::string path = "M0 0" + std::string(kPathBytes - 8, ' ') + "L1 1";
+  std::string result;
+  for (std::size_t i = 0; i <= components::AnimationResourceBudget::kMaximumGeometryWork;
+       i += kPathBytes) {
+    result += "<g><animateMotion dur=\"9s\" path=\"" + path + "\"/></g>";
+  }
+  return result;
+}
+
+bool WasAnimationBudgetRejected(const SVGDocument& document) {
+  const DocumentReadAccess access = document.readAccess();
+  const auto* budget = document.registry().ctx().find<components::AnimationResourceBudget>();
+  return budget != nullptr && budget->rejected();
+}
+
+}  // namespace
+
 /// The preparation refuses all animations here, after the files of the animated references loaded.
-/// The mask has its authored picture then, and has lost nothing.
-TEST(RendererDrawAccessConcurrentTest, MaskKeepsAuthoredPictureIfAnimationsExceedTheLimit) {
-  std::string fragment =
+/// Outside a mask, the image falls back to its authored picture in both threading modes.
+TEST(RendererDrawAccessConcurrentTest, ImageKeepsAuthoredPictureIfAnimationsExceedTheLimit) {
+  constexpr std::string_view kAuthoredFragment =
+      R"(<image href="green.svg" width="20" height="20"/>)";
+  const std::string animatedFragment =
+      R"(<image href="green.svg" width="20" height="20">
+           <set attributeName="href" to="blue.svg"/></image>)" +
+      TooMuchAnimationWork();
+
+  SVGDocument authoredDoc =
+      ParseAnimatedHref(kAuthoredFragment, ThreadingMode::SingleThreaded, [](std::string_view) {});
+  Renderer authoredRenderer;
+  authoredRenderer.draw(authoredDoc);
+  const RendererBitmap expected = authoredRenderer.takeSnapshot();
+  ASSERT_TRUE(DrawsAnything(expected)) << "authored green.svg image must draw";
+
+  for (const ThreadingMode mode : {ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom}) {
+    const std::string_view modeName =
+        mode == ThreadingMode::ConcurrentDom ? "ConcurrentDom" : "SingleThreaded";
+    SCOPED_TRACE(modeName);
+    SVGDocument document = ParseAnimatedHref(animatedFragment, mode, [](std::string_view) {});
+    Renderer renderer;
+    renderer.draw(document);
+    EXPECT_TRUE(WasAnimationBudgetRejected(document))
+        << modeName << ": expected animation budget rejection";
+    editor::tests::CompareBitmapToBitmap(
+        renderer.takeSnapshot(), expected,
+        "animated_href_over_animation_limit_" + std::string(modeName),
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// A mask whose animated image lost its animation to a frame limit hides the masked element in both
+/// threading modes.
+TEST(RendererDrawAccessConcurrentTest, MaskHidesElementIfAnimationsExceedTheLimit) {
+  const std::string fragment =
       R"svg(<mask id="m"><image href="green.svg" width="20" height="20">
              <set attributeName="href" to="blue.svg"/></image></mask>
-           <rect width="20" height="20" fill="red" mask="url(#m)"/><rect>)svg";
-  for (std::size_t i = 0; i < components::AnimationResourceBudget::kMaximumAnimations; ++i) {
-    fragment += R"(<set attributeName="x" to="1"/>)";
-  }
-  fragment += "</rect>";
-  const auto draw = [&](ThreadingMode mode) {
+           <rect width="20" height="20" fill="red" mask="url(#m)"/>)svg" +
+      TooMuchAnimationWork();
+
+  for (const ThreadingMode mode : {ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom}) {
+    const std::string_view modeName =
+        mode == ThreadingMode::ConcurrentDom ? "ConcurrentDom" : "SingleThreaded";
+    SCOPED_TRACE(modeName);
     SVGDocument document = ParseAnimatedHref(fragment, mode, [](std::string_view) {});
     Renderer renderer;
     renderer.draw(document);
-    return renderer.takeSnapshot();
-  };
-  const RendererBitmap expected = draw(ThreadingMode::SingleThreaded);
-  EXPECT_TRUE(DrawsAnything(expected));
-  editor::tests::CompareBitmapToBitmap(draw(ThreadingMode::ConcurrentDom), expected,
-                                       "animated_href_over_animation_limit",
-                                       editor::tests::PixelmatchIdentityParams());
+    EXPECT_TRUE(WasAnimationBudgetRejected(document))
+        << modeName << ": expected animation budget rejection";
+    EXPECT_FALSE(DrawsAnything(renderer.takeSnapshot()))
+        << modeName << ": masked element must be hidden when mask animations exceed the limit";
+  }
 }
 
 /// A mask loses a part of its content while an animation names a file that a limit refuses, and has
