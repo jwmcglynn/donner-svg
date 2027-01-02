@@ -404,6 +404,9 @@ test("the parts of a divided browser target run each case exactly once", async (
             DONNER_WASM_TEST_SERVER: path.join(testDirectory, "remote-webserver.mjs"),
             DONNER_WASM_PACKAGE_DIR: testDirectory,
             TEST_TMPDIR: scratch,
+            // Playwright keeps its compile cache here, without a lock. Processes that share it can
+            // miss a source map and then report lines of the compiled file.
+            TMPDIR: mkdtempSync(path.join(scratch, "tmp-")),
             TEST_TOTAL_SHARDS: part === undefined ? "" : String(shards),
             TEST_SHARD_INDEX: part === undefined ? "" : String(part),
             TEST_SHARD_STATUS_FILE: part === undefined ? "" : status,
@@ -416,10 +419,10 @@ test("the parts of a divided browser target run each case exactly once", async (
       const line = /^ +(?:\[[^\]]+\] › )?(\S+\.spec\.ts:\d+:\d+ › .+)$/gm;
       return [...listing.matchAll(line)].map(([, title]) => title);
     };
-    // The processes share Playwright's compile cache, which has no lock. The first one fills it alone.
-    // Otherwise a process can miss a source map and then reports lines of the compiled file.
-    const whole = await cases(undefined);
-    const parts = await Promise.all(Array.from({ length: shards }, (_, part) => cases(part)));
+    const [whole, ...parts] = await Promise.all([
+      cases(undefined),
+      ...Array.from({ length: shards }, (_, part) => cases(part)),
+    ]);
     assert.ok(whole.length >= shards, `${name} lists its cases`);
     assert.deepEqual(parts.flat(), whole, `${name}: every case is in exactly one part, in order`);
     const sizes = parts.map((part) => part.length);
