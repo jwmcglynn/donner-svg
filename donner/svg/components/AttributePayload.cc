@@ -125,8 +125,10 @@ bool HasLostStylesheet(Registry& registry) {
     return type != nullptr && type->type() == ElementType::Style &&
            IsEntityAttachedToDocument(registry, entity);
   };
+  const auto* renderState = registry.ctx().find<RenderTreeState>();
   const auto* budget = registry.ctx().find<ParsedPayloadResourceBudget>();
-  return AnyLostElement(registry, registry.view<AttachedWithoutAttributesTag>(), isAttachedStyle) ||
+  return (renderState != nullptr && renderState->lacksStylesheetRules) ||
+         AnyLostElement(registry, registry.view<AttachedWithoutAttributesTag>(), isAttachedStyle) ||
          (budget != nullptr &&
           AnyLostElement(registry, budget->refusedContents(), isAttachedStyle));
 }

@@ -57,9 +57,6 @@ GeodePipeline::GeodePipeline(gpu::Device& device, gpu::TextureFormat colorFormat
 
   shaderModule_ = UnwrapOrAbort(createSlugFillShader(device), "SlugFill shader module");
 
-  // The default entry points take the draw's paint and geometry from the uniform, which serves
-  // every draw whose instances share one paint and one encoded path. `batchedPipeline` builds the
-  // record-reading variant.
   pipeline_ =
       buildPipeline("GeodeSlugFill", shader.entryPoints[0].nativeName(device.shaderSourceKind()),
                     shader.entryPoints[2].nativeName(device.shaderSourceKind()));
@@ -80,10 +77,6 @@ gpu::RenderPipeline GeodePipeline::buildPipeline(const char* label,
 
 const gpu::RenderPipeline& GeodePipeline::batchedPipeline() const {
   if (!batchedPipeline_.isValid()) {
-    // Identical state to the default pipeline - same layout, same shader
-    // module, same blending - differing only in the entry points that read
-    // paint and geometry from each instance's record. Built on first use
-    // because only a cross-entity batch needs it.
     const auto& shader = DONNER_LINKED_SHADER_ARTIFACT(SlugFill);
     batchedPipeline_ = buildPipeline("GeodeSlugFillBatched",
                                      shader.entryPoints[1].nativeName(device_->shaderSourceKind()),
@@ -91,10 +84,6 @@ const gpu::RenderPipeline& GeodePipeline::batchedPipeline() const {
   }
   return batchedPipeline_;
 }
-
-// ============================================================================
-// GeodeGradientPipeline
-// ============================================================================
 
 GeodeGradientPipeline::GeodeGradientPipeline(gpu::Device& device, gpu::TextureFormat colorFormat)
     : colorFormat_(colorFormat) {
@@ -123,10 +112,6 @@ GeodeGradientPipeline::GeodeGradientPipeline(gpu::Device& device, gpu::TextureFo
       "GeodeSlugGradient createRenderPipeline");
 }
 
-// ============================================================================
-// GeodeMaskPipeline
-// ============================================================================
-
 GeodeMaskPipeline::GeodeMaskPipeline(gpu::Device& device) {
   const auto& shader = DONNER_LINKED_SHADER_ARTIFACT(SlugMask);
   const auto entries = gpu::shader::MakeBindingLayout(shader);
@@ -140,7 +125,6 @@ GeodeMaskPipeline::GeodeMaskPipeline(gpu::Device& device) {
 
   shaderModule_ = UnwrapOrAbort(createSlugMaskShader(device), "SlugMask shader module");
 
-  // Max-blend unions scalar analytic coverage from multiple clip paths.
   const gpu::BlendState maxBlend{
       gpu::BlendComponent{gpu::BlendFactor::One, gpu::BlendFactor::One, gpu::BlendOperation::Max},
       gpu::BlendComponent{gpu::BlendFactor::One, gpu::BlendFactor::One, gpu::BlendOperation::Max}};
@@ -157,10 +141,6 @@ GeodeMaskPipeline::GeodeMaskPipeline(gpu::Device& device) {
           gpu::PrimitiveTopology::TriangleList, gpu::CullMode::None}),
       "GeodeSlugMask createRenderPipeline");
 }
-
-// ============================================================================
-// GeodeSnapshotReadbackPipeline
-// ============================================================================
 
 GeodeSnapshotReadbackPipeline::GeodeSnapshotReadbackPipeline(gpu::Device& device) {
   const gpu::shader::CompiledShaderView& shader =
@@ -184,8 +164,6 @@ GeodeSnapshotReadbackPipeline::GeodeSnapshotReadbackPipeline(gpu::Device& device
   }
   shaderModule_ = std::move(shaderModule).result();
 
-  // The reflected layout holds the premultiplied render target read with textureLoad and the
-  // straight-alpha RGBA8 staging storage texture.
   gpu::Result<gpu::BindGroupLayout> bindGroupLayout =
       device.createBindGroupLayout(gpu::BindGroupLayoutDescriptor{
           "GeodeSnapshotReadbackBGL", gpu::shader::MakeBindingLayout(shader)});

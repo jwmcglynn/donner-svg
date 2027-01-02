@@ -4,6 +4,7 @@ WASM_OPTION_INPUTS = ["//command_line_option:" + flag for flag in ["compilation_
 WASM_OPTION_OUTPUTS = WASM_OPTION_INPUTS + [
     "//build_defs:disable_perf_opt_transition",
     "//donner/editor/wasm:enable_wasm",
+    "//donner/script:scripting",
     "//donner/svg/renderer/wasm:enable_wasm",
     "//donner/svg/renderer:renderer_backend",
     "//donner/svg/renderer:text",
@@ -25,6 +26,7 @@ def wasm_profile_options(settings, profile, browser_backend = True):
         "//command_line_option:compilation_mode": "opt",
         "//build_defs:disable_perf_opt_transition": True,
         "//donner/editor/wasm:enable_wasm": editor,
+        "//donner/script:scripting": editor,
         "//donner/svg/renderer/wasm:enable_wasm": True,
         "//donner/svg/renderer:renderer_backend": "geode" if geode else "tiny_skia",
         "//donner/svg/renderer:text": editor,

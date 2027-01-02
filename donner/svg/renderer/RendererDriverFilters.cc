@@ -1160,6 +1160,21 @@ bool FilterResolvesAgainstObjectBounds(Registry& registry,
   });
 }
 
+/// Whether a filter that \p entity refers to lacks an animation because of a limit.
+bool LacksFilterAnimation(Registry& registry, Entity entity) {
+  const auto* instance = registry.try_get<components::RenderingInstanceComponent>(entity);
+  if (!instance || !instance->resolvedFilter.has_value()) {
+    return false;
+  }
+  return std::ranges::any_of(
+      collectFilterStages(registry, *instance->resolvedFilter).stages, [&](const auto& stage) {
+        const auto* reference = std::get_if<ResolvedReference>(&stage);
+        const auto* computed =
+            reference ? registry.try_get<components::ComputedFilterComponent>(*reference) : nullptr;
+        return computed != nullptr && computed->lacksAnimation;
+      });
+}
+
 /// Populate per-node font metrics for a resolved filter stage.
 void AssignStageFontMetrics(Registry& registry, components::FilterGraph& graph,
                             const Box2d& viewBox, const FontMetrics& fontMetrics) {
@@ -2113,7 +2128,8 @@ void RendererDriver::prepareFilterGraphs(Registry& registry, std::span<const Ent
   for (const Entity entity : filtered) {
     const std::uint64_t refusalsBefore = cssMaskWorkBudget_->refusals;
     const bool prepared = prepareFilterGraph(registry, entity);
-    if (!prepared || cssMaskWorkBudget_->refusals != refusalsBefore) {
+    if (!prepared || cssMaskWorkBudget_->refusals != refusalsBefore ||
+        LacksFilterAnimation(registry, entity)) {
       filters_->withLostContent.insert(entity);
     } else {
       filters_->withLostContent.erase(entity);
@@ -2222,6 +2238,7 @@ void RendererDriver::materializeSvgFeImage(SVGDocument& subDocument,
 
   RendererDriver subDriver(*offscreen, verbose_, nullptr, externalUseStyleWork_, warningSink_);
   subDriver.renderingSize_ = targetSize;
+  subDriver.openOffscreenReferences_ = openOffscreenReferences_;
   subDriver.filters_->budget = filters_->budget;
   subDriver.filters_->cacheWrites = filters_->cacheWrites;
   subDriver.filters_->observations = filters_->observations;
@@ -2315,6 +2332,7 @@ void RendererDriver::preRenderSvgFeImages(components::FilterGraph& filterGraph, 
         .preserveAspectRatio = imageNode->preserveAspectRatio,
         .media = {components::DocumentMediaEnvironment(registry).settings, *userSize},
         .activeDocuments = ActiveFilterImageDocumentRevisions(activeFontSubDocuments_),
+        .openOffscreenReferences = openOffscreenReferences_,
     };
     materializeSvgFeImage(subDoc, *imageNode, std::move(cacheKey), targetSize, *imageBytes,
                           registry, hostEntity);
@@ -2475,6 +2493,7 @@ void RendererDriver::renderFeImageFragmentNode(
       .media = components::DocumentMediaEnvironment(registry),
       .activeDocuments = ActiveFilterImageDocumentRevisions(activeFontSubDocuments_),
       .activeFragments = std::move(activeFragments),
+      .openOffscreenReferences = openOffscreenReferences_,
   };
   // INVARIANT: External <use> lends its inherited paints to this document without changing its
   // revision. The same target can have a different fill even in the next occurrence of this frame.
@@ -2521,6 +2540,7 @@ void RendererDriver::renderFeImageFragmentNode(
 
   RendererDriver subDriver(*offscreen, verbose_, nullptr, externalUseStyleWork_, warningSink_);
   subDriver.renderingSize_ = renderingSize_;
+  subDriver.openOffscreenReferences_ = openOffscreenReferences_;
   subDriver.filters_->fragmentGuard = filters_->fragmentGuard;
   subDriver.filters_->fragmentDepth = filters_->fragmentDepth + 1;
   subDriver.filters_->budget = filters_->budget;

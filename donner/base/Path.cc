@@ -953,25 +953,40 @@ Vector2d Path::normalAt(size_t index, double t) const {
 namespace {
 
 /**
- * Expand a bounding box to account for miter join extensions at a path vertex.
+ * Expand a bounding box to include the tip of a miter join at a path vertex.
+ *
+ * Adds nothing if one of the directions is zero, or if the join has no tip: because it is straight,
+ * because the path turns back on itself, or because the miter exceeds the limit.
  *
  * @param box Bounding box to expand.
  * @param currentPoint The join vertex.
- * @param tangent0 Tangent vector at the end of the incoming segment (un-normalized).
- * @param tangent1 Tangent vector at the start of the outgoing segment (un-normalized).
+ * @param incoming Unit direction at the end of the incoming segment, or zero if there is none.
+ * @param outgoing Unit direction at the start of the outgoing segment, or zero if there is none.
  * @param strokeWidth Width of the stroke.
- * @param miterLimit Miter limit.
+ * @param miterLimit Largest ratio of miter length to stroke width that still gets a tip.
  */
-void ComputeMiter(Box2d& box, const Vector2d& currentPoint, const Vector2d& tangent0,
-                  const Vector2d& tangent1, double strokeWidth, double miterLimit) {
-  const double intersectionAngle = tangent0.angleWith(-tangent1);
+void ComputeMiter(Box2d& box, const Vector2d& currentPoint, const Vector2d& incoming,
+                  const Vector2d& outgoing, double strokeWidth, double miterLimit) {
+  if (incoming == Vector2d::Zero() || outgoing == Vector2d::Zero()) {
+    return;
+  }
 
-  // INVARIANT: Colinear tangents add no miter. Their difference points forwards or backwards
-  // depending on their lengths, so the point would have no consistent direction.
-  const double miterLength = strokeWidth / std::sin(intersectionAngle * 0.5);
-  if (miterLength < miterLimit && !NearEquals(intersectionAngle, MathConstants<double>::kPi)) {
-    const double jointAngle = (tangent0 - tangent1).angle();
-    box.addPoint(currentPoint + miterLength * Vector2d(std::cos(jointAngle), std::sin(jointAngle)));
+  // INVARIANT: A straight join and a reversal add no tip. One of these lengths is only rounding
+  // noise then, so the tip would have no consistent direction or would be infinitely far away.
+  constexpr double kDirectionTolerance = 1e-10;
+  const Vector2d outward = incoming - outgoing;
+  const double sinHalfAngle = (incoming + outgoing).length() * 0.5;
+  if (NearZero(outward.length(), kDirectionTolerance) ||
+      NearZero(sinHalfAngle, kDirectionTolerance)) {
+    return;
+  }
+
+  // SPEC: SVG 2, section 13.5.5 (Controlling line joins): the miter length divided by the stroke
+  // width is 1 / sin(theta / 2), and only a larger ratio than the limit turns the join into a
+  // bevel.
+  const double miterRatio = 1.0 / sinHalfAngle;
+  if (miterRatio <= miterLimit) {
+    box.addPoint(currentPoint + outward.normalize() * (strokeWidth * 0.5 * miterRatio));
   }
 }
 
@@ -984,77 +999,30 @@ Box2d Path::strokeMiterBounds(double strokeWidth, double miterLimit) const {
 
   Box2d box = Box2d::CreateEmpty(points_.front());
   Vector2d current;
-
-  constexpr size_t kNPos = ~size_t(0);
-  size_t lastIndex = kNPos;
-  size_t lastMoveToIndex = kNPos;
+  Vector2d firstDirection;
+  Vector2d lastDirection;
 
   for (size_t i = 0; i < commands_.size(); ++i) {
-    const Command& cmd = commands_[i];
+    const Verb verb = commands_[i].verb;
+    const Vector2d end = endPointOfCommand(commands_, points_, i);
 
-    switch (cmd.verb) {
-      case Verb::MoveTo: {
-        current = points_[cmd.pointIndex];
-        box.addPoint(current);
-
-        lastIndex = kNPos;
-        lastMoveToIndex = i;
-        break;
+    if (verb == Verb::MoveTo) {
+      firstDirection = Vector2d::Zero();
+      lastDirection = Vector2d::Zero();
+    } else if (const Vector2d startDirection = tangentAt(i, 0.0).normalize();
+               startDirection != Vector2d::Zero()) {
+      ComputeMiter(box, current, lastDirection, startDirection, strokeWidth, miterLimit);
+      lastDirection = tangentAt(i, 1.0).normalize();
+      if (firstDirection == Vector2d::Zero()) {
+        firstDirection = startDirection;
       }
-      case Verb::ClosePath: {
-        if (lastIndex != kNPos) {
-          const Vector2d lastTangent = tangentAt(lastIndex, 1.0);
-          const Vector2d tangent = tangentAt(i, 0.0);
+    }
 
-          ComputeMiter(box, current, lastTangent, tangent, strokeWidth, miterLimit);
-          current = points_[cmd.pointIndex];
+    current = end;
+    box.addPoint(current);
 
-          const Vector2d joinTangent = tangentAt(lastMoveToIndex, 0.0);
-          ComputeMiter(box, current, tangent, joinTangent, strokeWidth, miterLimit);
-        }
-
-        lastIndex = kNPos;
-        break;
-      }
-      case Verb::LineTo: {
-        if (lastIndex != kNPos) {
-          const Vector2d lastTangent = tangentAt(lastIndex, 1.0);
-          const Vector2d tangent = tangentAt(i, 0.0);
-
-          ComputeMiter(box, current, lastTangent, tangent, strokeWidth, miterLimit);
-        }
-
-        current = points_[cmd.pointIndex];
-        box.addPoint(current);
-        lastIndex = i;
-        break;
-      }
-      case Verb::QuadTo: {
-        if (lastIndex != kNPos) {
-          const Vector2d lastTangent = tangentAt(lastIndex, 1.0);
-          const Vector2d tangent = tangentAt(i, 0.0);
-
-          ComputeMiter(box, current, lastTangent, tangent, strokeWidth, miterLimit);
-        }
-
-        current = points_[cmd.pointIndex + 1];
-        box.addPoint(current);
-        lastIndex = i;
-        break;
-      }
-      case Verb::CurveTo: {
-        if (lastIndex != kNPos) {
-          const Vector2d lastTangent = tangentAt(lastIndex, 1.0);
-          const Vector2d tangent = tangentAt(i, 0.0);
-
-          ComputeMiter(box, current, lastTangent, tangent, strokeWidth, miterLimit);
-        }
-
-        current = points_[cmd.pointIndex + 2];
-        box.addPoint(current);
-        lastIndex = i;
-        break;
-      }
+    if (verb == Verb::ClosePath) {
+      ComputeMiter(box, current, lastDirection, firstDirection, strokeWidth, miterLimit);
     }
   }
 

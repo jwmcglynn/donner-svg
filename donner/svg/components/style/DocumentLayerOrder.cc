@@ -66,6 +66,8 @@ Entity TopmostTreeAncestor(const Registry& registry, Entity entity) {
   return current;
 }
 
+/// The stylesheets in document order, without those detached from the document. If there is no
+/// document tree, all of them in storage order.
 std::vector<Entity> SheetOrder(const Registry& registry) {
   const auto view = registry.view<const StylesheetComponent>();
   const auto* context = registry.ctx().find<SVGDocumentContext>();
@@ -168,8 +170,10 @@ struct ImportLinks {
   bool addLink(std::size_t i, std::span<std::uint8_t> depths, std::size_t count) {
     const auto& origin = root.importOrigins[i];
     const auto parent = origin.parentEntry.value_or(count);
+    // INVARIANT: Refuse a parent that does not follow its child. The loader flattens children
+    // before parents, and depths[parent] is uninitialized for any other order.
     if (parent <= i || (origin.parentEntry && parent >= count)) {
-      return false;  // The loader's flattened order is always children before parents.
+      return false;
     }
     const std::size_t depth = parent == count ? 1 : depths[parent] + 1;
     if (depth > StylesheetImportBudget::kMaximumDepth) {
@@ -233,9 +237,9 @@ private:
     return static_cast<std::size_t>(found - begin);
   }
 
-  // Each checked index names an existing flattened import. Sorting the bounded index array
-  // avoids owning a second copy of the provenance and keeps lookup logarithmic.
   static_assert(StylesheetImportBudget::kMaximumImports <= 256);
+  /// Checked indices of the flattened imports, sorted by \ref childKey. The keys stay in \ref root,
+  /// so that lookup is logarithmic without a second copy of them.
   std::array<std::uint8_t, StylesheetImportBudget::kMaximumImports> children;
   std::size_t childCount = 0;
 };
@@ -278,10 +282,11 @@ struct DocumentLayerOrder::Data {
     return id;
   }
 
+  /// Follow the outermost segments of \p path that the document already has. A named segment can
+  /// come from another stylesheet. An anonymous one is always new.
   void adoptExistingPath(const css::StylesheetLayers& syntax, SheetLayers& sheet,
                          std::span<const css::LayerId> path, css::LayerId& parent,
                          std::size_t& length) {
-    // Named segments may have been established by a different sheet occurrence.
     while (length > 0) {
       const auto& name = syntax.nodes[path[length - 1]].name;
       if (name.empty()) {
@@ -332,7 +337,9 @@ struct DocumentLayerOrder::Data {
     const auto local = sheet.imports()[position].layer;
     const auto target = syntax ? declare(*syntax, sheets.begin()[mappingIndex].second, local)
                                : sheets.begin()[mappingIndex].second.base;
-    // An applicable import establishes its layer at this point even if the URL failed to load.
+    // SPEC: CSS Cascade 5, section 2 (Importing Style Sheets: the @import rule): the layer of an
+    // import is added to the layer order even if the stylesheet fails to load, so it is declared
+    // above whether or not there is a child.
     if (const auto child = links.child(occurrence, position)) {
       visit(links, *child, target);
     }
@@ -378,7 +385,8 @@ struct DocumentLayerOrder::Data {
     const ImportLinks links(sheet);
     if (links.valid) {
       for (const auto& imported : sheet.importedStylesheets) {
-        // An unreachable occurrence cannot contribute even its unlayered declarations.
+        // INVARIANT: Refuse every import until visit() reaches it. Without this, one that is never
+        // reached gets the rank of the root layer, and its unlayered declarations apply.
         const std::size_t index = findOrCreateSheet(&imported);
         sheets.begin()[index].second.base = kRefused;
       }
@@ -390,10 +398,11 @@ struct DocumentLayerOrder::Data {
     visit(links, sheet.importedStylesheets.size(), kRoot);
   }
 
+  /// Replace the node ids in \ref sheets by ranks, then release the tree and its name index, which
+  /// only the build needs.
   void freezeRanks() {
     std::uint16_t rank = 0;
     assignRanks(kRoot, rank);
-    // Resolve node identities to ranks once. The tree and its name index are not needed on workers.
     const auto rankOf = [&](css::LayerId node) {
       return node == kRefused ? std::uint16_t(0) : nodes[node].rank;
     };
@@ -495,8 +504,12 @@ std::size_t DocumentLayerOrder::nextAuthorStylesheet(std::size_t index) const {
   return data_->nextAuthorSheet[index];
 }
 
+bool DocumentLayerOrder::isRefused() const {
+  return data_->refused;
+}
+
 void DocumentLayerOrder::reportRefusal(ParseWarningSink& warnings) const {
-  if (data_->refused) {
+  if (isRefused()) {
     warnings.add([] {
       return ParseDiagnostic::Warning("CSS document cascade layer metadata was refused",
                                       FileOffset::Offset(0));

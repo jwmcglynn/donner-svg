@@ -477,6 +477,7 @@ public:
     bool selectSwitchChild = false;
     int layerDepth = 0;
     std::size_t refusedContentsBefore = 0;  ///< Value of \ref refusedContents_ before this node.
+    std::size_t lostAnimationsBefore = 0;   ///< Value of \ref lostAnimations_ before this node.
     std::optional<ContextPaintServers> savedContextPaintServers;
   };
 
@@ -526,6 +527,37 @@ public:
     instance.lacksRefusedContent = isRefused;
     instance.lacksReference = documentLostStylesheet_;
     return std::exchange(refusedContents_, refusedContents_ + static_cast<std::size_t>(isRefused));
+  }
+
+  /// Whether a limit refused an animation of \p text, of an element in it, or of a path that its
+  /// characters are on.
+  bool lacksTextAnimation(EntityHandle text) const {
+    bool isLost = false;
+    donner::components::ForAllChildrenRecursive(text, [&](EntityHandle element) {
+      const auto* path = element.try_get<TextPathLaidOutTargetComponent>();
+      isLost = isLost || HasLostAnimation(registry_, element.entity()) ||
+               (path && path->target != entt::null && HasLostAnimation(registry_, path->target));
+    });
+    return isLost;
+  }
+
+  /// Whether a limit refused an animation of \p element, which can be an instance of the element.
+  bool lacksAnimation(EntityHandle element) const {
+    if (!HasAnyLostAnimation(registry_)) {
+      return false;
+    }
+    const auto* shadow = element.try_get<ShadowEntityComponent>();
+    const EntityHandle data = shadow ? EntityHandle(registry_, shadow->lightEntity) : element;
+    return data.all_of<TextRootComponent>() ? lacksTextAnimation(data)
+                                            : HasLostAnimation(registry_, data.entity());
+  }
+
+  /// Counts \p element if it lacks an animation and \p isDrawn. An animation can change whether the
+  /// element has an instance, so this does not need one.
+  /// @return The count before that.
+  std::size_t countLostAnimation(EntityHandle element, bool isDrawn) {
+    const bool isLost = isDrawn && lacksAnimation(element);
+    return std::exchange(lostAnimations_, lostAnimations_ + static_cast<std::size_t>(isLost));
   }
 
   Box2d localViewportClip(Entity treeEntity, const Box2d& bounds) const {
@@ -660,6 +692,9 @@ public:
         }
       }
     }
+
+    const std::size_t lostAnimationsBefore =
+        countLostAnimation(dataHandle, /*isDrawn=*/!isShadowOnlyInLightTree);
 
     const auto& styleComponent = registry_.get<ComputedStyleComponent>(styleEntity);
     const auto& properties = *styleComponent.properties();
@@ -866,6 +901,7 @@ public:
         .selectSwitchChild = dataHandle.get<ElementTypeComponent>().type() == ElementType::Switch,
         .layerDepth = layerDepth,
         .refusedContentsBefore = refusedContentsBefore,
+        .lostAnimationsBefore = lostAnimationsBefore,
         .savedContextPaintServers = std::move(savedContextPaintServers),
     };
   }
@@ -972,6 +1008,29 @@ public:
     return std::nullopt;
   }
 
+  /// Resolves the pattern \p resolvedRef of a text span and instantiates its content. An active
+  /// pattern closes a cycle and has no content here. Past the nesting limit, the content is
+  /// refused.
+  PaintResolvedReference resolveSpanPattern(Entity styleEntity, Entity dataEntity,
+                                            ShadowBranchType branch,
+                                            const PaintServer::ElementReference& ref,
+                                            const ResolvedReference& resolvedRef) {
+    const Entity pattern = resolvedRef.handle.entity();
+    const bool isCycle = activePatternElements_.contains(pattern);
+    if (isCycle || isAtOffscreenReferenceLimit()) {
+      return PaintResolvedReference{resolvedRef, ref.fallback, std::nullopt, std::nullopt,
+                                    /*contentRefused=*/!isCycle};
+    }
+    activePatternElements_.insert(pattern);
+    auto subtree = instantiateSpanPatternSubtree(styleEntity, dataEntity, branch);
+    activePatternElements_.erase(pattern);
+    const bool refused =
+        !subtree && (isOffscreenTreeRefused(EntityHandle(registry_, styleEntity), branch) ||
+                     isOffscreenTreeRefused(EntityHandle(registry_, dataEntity), branch));
+    return PaintResolvedReference{resolvedRef, ref.fallback, std::move(subtree), std::nullopt,
+                                  refused};
+  }
+
   /// Records a direct `url(#...)` pattern reference on a text span. A gradient in a `data:` URL is
   /// imported here, because spans resolve their paint again while they are drawn.
   void collectDirectSpanPattern(Entity styleEntity, Entity dataEntity, bool forStroke,
@@ -991,13 +1050,8 @@ public:
                            SpanPatternKey(pattern, forStroke, SpanPatternSource::OwnReference))) {
       return;
     }
-    auto subtree = instantiateSpanPatternSubtree(styleEntity, dataEntity, branch);
-    const bool refused =
-        !subtree && (isOffscreenTreeRefused(EntityHandle(registry_, styleEntity), branch) ||
-                     isOffscreenTreeRefused(EntityHandle(registry_, dataEntity), branch));
     walk.patterns.push_back(
-        SpanPatternPaint{PaintResolvedReference{*resolved, elementRef.fallback, std::move(subtree),
-                                                std::nullopt, refused},
+        SpanPatternPaint{resolveSpanPattern(styleEntity, dataEntity, branch, elementRef, *resolved),
                          forStroke, SpanPatternSource::OwnReference});
   }
 
@@ -1541,6 +1595,7 @@ public:
     auto& instance = registry_.get<RenderingInstanceComponent>(prepared.styleEntity);
     instance.subtreeLastEntity = lastRenderedEntity_;
     instance.lacksRefusedContent = refusedContents_ != prepared.refusedContentsBefore;
+    instance.lacksAnimation = lostAnimations_ != prepared.lostAnimationsBefore;
 
     if (prepared.layerDepth > 0) {
       instance.subtreeInfo =
@@ -2129,15 +2184,16 @@ public:
     }
   }
 
-  /// Whether a limit refused the path of the clip path child \p entity, its attributes or its
-  /// style.
+  /// Whether a limit refused the path of the clip path child \p entity, its attributes, its style
+  /// or an animation.
   bool isRefusedClipChild(EntityHandle entity) const {
     if (ShapeSystem::geometryHandle(entity).all_of<RefusedComputedPathComponent>()) {
       return true;
     }
     const auto* shadow = entity.try_get<ShadowEntityComponent>();
     const EntityHandle data = shadow ? EntityHandle(registry_, shadow->lightEntity) : entity;
-    return (documentLostStylesheet_ || LacksRefusedValues(entity, data)) && isClipShape(data);
+    return (documentLostStylesheet_ || LacksRefusedValues(entity, data) || lacksAnimation(data)) &&
+           isClipShape(data);
   }
 
   /// Marks the clip as refused if a limit refused its child \p entity.
@@ -2145,7 +2201,7 @@ public:
                               ClipPathCollection& collection) {
     const auto* style = entity.try_get<ComputedStyleComponent>();
     if (!isRefusedClipChild(entity) || !style ||
-        !clipChildIsVisible(*style->properties(), enforceVisibility)) {
+        !(clipChildIsVisible(*style->properties(), enforceVisibility) || lacksAnimation(entity))) {
       return;
     }
     // INVARIANT: Every clip child has a record, or a clip path that lost its only child has no list
@@ -2342,6 +2398,7 @@ public:
     const Entity savedClipPathRoot = collection.clipPathRoot;
     collection.clipPathRoot = clipPathHandle.entity();
     collection.layer = baseLayer;
+    collection.geometryRefused = collection.geometryRefused || lacksAnimation(clipPathHandle);
     collection.valid = collectNestedClipForEntity(clipPathHandle, nullptr, collection);
     const std::size_t childFlattenedBegin = collection.flattenedCount;
     const bool hasGroupClip = collection.entries.size() != entryBegin;
@@ -2533,12 +2590,14 @@ public:
     const Entity savedOffscreenRoot = std::exchange(offscreenRoot_, firstEntity);
     const bool savedOnIsolatedSpine = std::exchange(onIsolatedSpine_, false);
     const Entity savedLastRenderedEntity = lastRenderedEntity_;
-    // INVARIANT: Restore the count. This content is not a part of the box of the element that uses
-    // it.
+    // INVARIANT: Restore the counts. This content is not a part of the box of the element that uses
+    // it. Only the renderer knows whether the element shows it, and counts its losses when it does.
     const std::size_t savedRefusedContents = refusedContents_;
+    const std::size_t savedLostAnimations = lostAnimations_;
     Entity lastEntity = entt::null;
     traverseTree(firstEntity, &lastEntity);
     refusedContents_ = savedRefusedContents;
+    lostAnimations_ = savedLostAnimations;
     onIsolatedSpine_ = savedOnIsolatedSpine;
     offscreenRoot_ = savedOffscreenRoot;
     // INVARIANT: Restore the last rendered entity. Only the element that uses this content draws
@@ -2602,10 +2661,13 @@ public:
                                               const PaintServer::ElementReference& ref,
                                               const ResolvedReference& resolvedRef) {
     const Entity patternElement = resolvedRef.handle.entity();
-    if (activePatternElements_.contains(patternElement) ||
-        activeOffscreenReferenceDepth() >= kMaximumOffscreenReferenceDepth) {
+    if (activePatternElements_.contains(patternElement)) {
       return ref.fallback ? ResolvedPaintServer(PaintServer::Solid(ref.fallback.value()))
                           : ResolvedPaintServer(PaintServer::None());
+    }
+    if (isAtOffscreenReferenceLimit()) {
+      return PaintResolvedReference{resolvedRef, ref.fallback, std::nullopt, std::nullopt,
+                                    /*contentRefused=*/true};
     }
     activePatternElements_.insert(patternElement);
     const EntityHandle treeHost = patternTreeHost(styleHandle, branchType, patternElement);
@@ -3001,11 +3063,10 @@ public:
   }
 
   /// Whether resolving \p maskHandle would recurse, because it or the mask of its own `mask`
-  /// property is active, or because the reference depth limit is reached.
+  /// property is active.
   bool maskHasDirectCycle(EntityHandle maskHandle) const {
     const Entity maskElement = maskHandle.entity();
-    if (activeMaskElements_.contains(maskElement) ||
-        activeOffscreenReferenceDepth() >= kMaximumOffscreenReferenceDepth) {
+    if (activeMaskElements_.contains(maskElement)) {
       return true;
     }
     // INVARIANT: Look one mask ahead. A mask whose own mask is already active is part of a cycle,
@@ -3071,6 +3132,9 @@ public:
     if (!resolvedRef || !IsValidMask(resolvedRef->handle) ||
         maskHasDirectCycle(resolvedRef->handle)) {
       return MaskElementLayerStatus::InvalidOrAbsent;
+    }
+    if (isAtOffscreenReferenceLimit()) {
+      return MaskElementLayerStatus::BudgetRejected;
     }
     const Entity maskElement = resolvedRef->handle.entity();
     if (computedShadow == nullptr ||
@@ -3309,7 +3373,7 @@ public:
       }
       return true;
     }
-    return activeOffscreenReferenceDepth() >= kMaximumOffscreenReferenceDepth;
+    return false;
   }
 
   ResolvedMarker resolveMarker(EntityHandle dataHandle, EntityHandle styleHandle,
@@ -3325,15 +3389,17 @@ public:
 
     const EntityHandle shadowTreeHost = resolveOffscreenShadowHost(styleHandle);
     const auto* computedShadow = shadowTreeHost.try_get<ComputedShadowTreeComponent>();
-    const bool refused = computedShadow && computedShadow->isRefused(branchType);
-    if (!computedShadow ||
-        (!refused && !computedShadow->findOffscreenShadow(branchType).has_value())) {
+    const bool isTooDeep = isAtOffscreenReferenceLimit();
+    const bool refused = isTooDeep || (computedShadow && computedShadow->isRefused(branchType));
+    if (!refused &&
+        (!computedShadow || !computedShadow->findOffscreenShadow(branchType).has_value())) {
       return ResolvedMarker{ResolvedReference{EntityHandle()}, std::nullopt, MarkerUnits::Default};
     }
 
     activeMarkerElements_.insert(markerElement);
     activeMarkerStack_.push_back(markerElement);
-    auto subtree = instantiateOffscreenSubtree(shadowTreeHost, branchType);
+    auto subtree =
+        isTooDeep ? std::nullopt : instantiateOffscreenSubtree(shadowTreeHost, branchType);
     activeMarkerStack_.pop_back();
     activeMarkerElements_.erase(markerElement);
     return ResolvedMarker{
@@ -3382,6 +3448,8 @@ private:
   std::unordered_map<Entity, std::unordered_set<Entity>> firstLetterSourceCache_;
   /// Number of instances so far that lack content because a limit refused it.
   std::size_t refusedContents_ = 0;
+  /// Number of elements so far that lack an animation because of a limit.
+  std::size_t lostAnimations_ = 0;
   /// Root of the offscreen subtree, such as pattern or marker content, being instantiated.
   Entity offscreenRoot_ = entt::null;
   /// Holds the current paint servers for resolving the `context-fill` and `context-stroke` paint
@@ -3432,11 +3500,15 @@ private:
                                         .supportedExtensions = supportedExtensions_};
   }
 
-  static constexpr std::size_t kMaximumOffscreenReferenceDepth = 64;
-
   std::size_t activeOffscreenReferenceDepth() const {
     return activeMaskElements_.size() + activeMarkerElements_.size() +
            activePatternElements_.size();
+  }
+
+  /// Whether as many masks, markers and patterns are open as can be inside each other. The content
+  /// of one more is refused.
+  bool isAtOffscreenReferenceLimit() const {
+    return activeOffscreenReferenceDepth() >= RenderingContext::kMaximumOffscreenReferenceDepth;
   }
 
   /// Tracks mask elements currently being rendered to detect mutual recursion

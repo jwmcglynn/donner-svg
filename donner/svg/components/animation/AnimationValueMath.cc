@@ -164,6 +164,33 @@ std::optional<std::vector<Lengthd>> ParseAnimationOperandLengths(
 
 namespace {
 
+/// Record in \p context that \p length needs the metrics of a font, if there are only fallbacks.
+void RecordFontMetricUse(const Lengthd& length, const AnimationValueContext& context) {
+  if (length.usesFontMetricUnit() && context.usedFallbackFontMetrics != nullptr) {
+    *context.usedFallbackFontMetrics = true;
+  }
+}
+
+}  // namespace
+
+std::optional<Vector2d> ParseAnimationCoordinatePair(std::string_view input,
+                                                     const AnimationValueContext& context) {
+  const auto lengths =
+      ParseLengthList(input, /*maximumCount=*/2, /*keepLeading=*/false, /*clampNumbers=*/false);
+  if (!lengths || lengths->size() != 2) {
+    return std::nullopt;
+  }
+  const Lengthd& x = lengths->front();
+  const Lengthd& y = lengths->back();
+  RecordFontMetricUse(x, context);
+  RecordFontMetricUse(y, context);
+  const Vector2d point(x.toPixels(context.viewBox, context.fontMetrics, Lengthd::Extent::X),
+                       y.toPixels(context.viewBox, context.fontMetrics, Lengthd::Extent::Y));
+  return std::isfinite(point.x) && std::isfinite(point.y) ? std::optional(point) : std::nullopt;
+}
+
+namespace {
+
 std::optional<double> ParseAnimationAngle(std::string_view input) {
   if (input.size() > AnimationResourceBudget::kMaximumPathValueBytes) {
     return std::nullopt;
@@ -274,9 +301,7 @@ std::optional<std::string> CombineColors(css::RGBA first, css::RGBA second, doub
 
 double ResolveAnimationLength(const Lengthd& length, const AnimationValueContext& context,
                               bool offset) {
-  if (length.usesFontMetricUnit() && context.usedFallbackFontMetrics != nullptr) {
-    *context.usedFallbackFontMetrics = true;
-  }
+  RecordFontMetricUse(length, context);
   if (context.percentageNumbers && length.unit == Lengthd::Unit::Percent) {
     return length.value / 100;
   }

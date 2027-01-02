@@ -55,7 +55,9 @@ enum class ScriptErrorType : std::uint8_t {
   NodeLimit,        ///< \ref ScriptLimits::nodes was reached. Ends the engine.
   ListenerLimit,    ///< \ref ScriptLimits::listeners was reached. Ends the engine.
   TimerLimit,       ///< \ref ScriptLimits::timers was reached. Ends the engine.
-  Stopped,          ///< A limit was reached that another call reports.
+  StackTooSmall,  ///< The thread has too little free stack, see \ref ScriptEngine::CheckStack. Ends
+                  ///< the engine.
+  Stopped,        ///< A limit was reached that another call reports.
 };
 
 /// Outputs the name of the error type.
@@ -91,6 +93,18 @@ struct ScriptError {
  */
 class ScriptEngine {
 public:
+  /**
+   * Check that the calling thread has enough free stack for an outermost call. Each outermost call
+   * does this too, but creating an engine needs stack as well, so check it before.
+   *
+   * Only WebAssembly has this check. Emscripten gives a module 64 KiB of stack by default, and
+   * nothing there stops a program that needs more.
+   *
+   * @return An error of the type \ref ScriptErrorType::StackTooSmall that says how to get more
+   *     stack, or `std::nullopt` if there is enough.
+   */
+  [[nodiscard]] static std::optional<ScriptError> CheckStack();
+
   /**
    * Create an engine.
    *

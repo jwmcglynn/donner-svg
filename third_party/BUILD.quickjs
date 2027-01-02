@@ -5,6 +5,11 @@ config_setting(
     values = {"compilation_mode": "opt"},
 )
 
+config_setting(
+    name = "wasm",
+    constraint_values = ["@platforms//cpu:wasm32"],
+)
+
 # The JavaScript engine for //donner/script:script_engine. Not compiled: quickjs-libc.c, which gives
 # scripts access to files, processes and the network.
 cc_library(
@@ -39,6 +44,16 @@ cc_library(
         # Without optimization, each call in a script needs so much stack that ordinary scripts reach
         # the limit.
         "//conditions:default": ["-O2"],
+    }) + select({
+        # Counts the active calls, because the engine cannot measure the browser's stack. The count
+        # leaves out inlined functions, so the optimization level is always the one that is tested.
+        ":wasm": [
+            "-Oz",
+            "-finstrument-functions-after-inlining",
+            "-include",
+            "donner/script/QuickJsCallStack.h",
+        ],
+        "//conditions:default": [],
     }),
     includes = ["."],
     local_defines = [
@@ -50,5 +65,8 @@ cc_library(
         "QJS_ENABLE_REF_COUNT_SATURATION",
     ],
     visibility = ["@donner//donner/script:__pkg__"],
-    deps = ["@donner//donner/script:quickjs_symbols"],
+    deps = ["@donner//donner/script:quickjs_symbols"] + select({
+        ":wasm": ["@donner//donner/script:quickjs_call_stack"],
+        "//conditions:default": [],
+    }),
 )
