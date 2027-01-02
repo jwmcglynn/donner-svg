@@ -119,8 +119,8 @@ public:
 
   /// Return the local object bounding box (`includeStroke == false`) or stroke bounding box
   /// (`includeStroke == true`) in \p handle's own coordinate space without evaluating \p handle's
-  /// own `transform`, or `std::nullopt` when nothing contributes or when measuring it exceeds
-  /// \ref TransformReferenceBoxes::kMaximumVisits. Inside a \ref ScopedTransformReferenceBoxPass,
+  /// own `transform`, or `std::nullopt` when nothing contributes or when measuring it exceeds the
+  /// visit limits in \ref TransformReferenceBoxes. Inside a \ref ScopedTransformReferenceBoxPass,
   /// each box is measured once.
   /// @param handle Element whose transform reference box is required.
   /// @param includeStroke Whether to include stroke outlines in the returned box.

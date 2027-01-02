@@ -29,12 +29,14 @@ struct TransformReferenceBoxProvider {
 
 /// The reference box of an element, measured from its content.
 struct TransformReferenceBox {
-  /// The box, or none if nothing contributes to it or if measuring it exceeded the visit limit.
+  /// The box, or none if nothing contributes to it or if measuring it exceeded a visit limit.
   std::optional<Box2d> box;
+  /// Elements visited by this box's own walk.
+  std::size_t ownVisits = 0;
   /// Elements visited to measure this box and every transform reference box inside its content.
   std::size_t visits = 0;
-  /// Whether this box or one inside its content exceeded
-  /// \ref TransformReferenceBoxes::kMaximumVisits.
+  /// Whether this box or one inside its content exceeded the per-box visit limit, or was cut off
+  /// by the per-pass visit limit during this pass.
   bool limitExceeded = false;
 };
 
@@ -43,12 +45,17 @@ struct TransformReferenceBox {
  * has measured. There are none while no pass is open.
  */
 struct TransformReferenceBoxes {
-  // INVARIANT: Each measured box records the cumulative visits of its subtree so the cutoff
-  // depends on the content alone, not on which element is queried first. The per-pass ceiling
-  // also bounds disjoint nested subtrees within a single frame or query.
-  /// Maximum element visits allowed for one transform reference box and its nested boxes.
+  // INVARIANT: Each measured box records its own walk and cumulative descendant visits so the
+  // per-box cutoff depends on the content alone, not on which element is queried first. The
+  // per-pass limit is the exception: once a pass exhausts its visit allowance across disjoint
+  // subtrees, later boxes in that pass fail and are remembered as failed for the rest of the pass.
+  /// Repeated visits allowed per element of a box's own walk or of the document.
+  static constexpr std::size_t kRepeatedVisitMultiplier = 4;
+  /// Base repeated-visit allowance for nested boxes inside one transform reference box, added to
+  /// \ref kRepeatedVisitMultiplier times the box's own walk.
   static constexpr std::size_t kMaximumVisits = 65'536;
-  /// Maximum total element visits across one pass, bounding disjoint nested subtrees.
+  /// Base visit allowance across one pass, added to \ref kRepeatedVisitMultiplier times the
+  /// document's element count, bounding disjoint nested subtrees.
   static constexpr std::size_t kMaximumPassVisits = 4 * kMaximumVisits;
 
   /// Boxes by element, without the stroke and with it. An element has an entry only for the box
@@ -56,9 +63,9 @@ struct TransformReferenceBoxes {
   std::array<std::unordered_map<Entity, TransformReferenceBox>, 2> byElement;
   int openPasses = 0;          ///< Passes that are open, one inside the other.
   std::size_t passVisits = 0;  ///< Element visits performed during the open pass.
-  /// Per-box visit limit used for this document; tests may lower it.
+  /// Base per-box visit limit used for this document; tests may lower it.
   std::size_t maximumVisits = kMaximumVisits;
-  /// Per-pass visit limit used for this document; tests may lower it.
+  /// Base per-pass visit limit used for this document; tests may lower it.
   std::size_t maximumPassVisits = kMaximumPassVisits;
   /// Times a box was not available because it was just being measured.
   std::uint64_t refusals = 0;
@@ -112,6 +119,7 @@ public:
         if (!result) {
           result = it->second;
         } else {
+          result->ownVisits = std::min(result->ownVisits, it->second.ownVisits);
           result->visits = std::max(result->visits, it->second.visits);
           result->limitExceeded = result->limitExceeded || it->second.limitExceeded;
         }
