@@ -12241,7 +12241,8 @@ private:
       }
       discardTextPathRuns();
       for (size_t runIndex = *firstPathRun_; runIndex < runs_.size(); ++runIndex) {
-        runs_[runIndex].refused = true;
+        const TextSpan& span = text_.spans[runIndex];
+        runs_[runIndex].refused = span.start != span.end;
       }
     }
   }
