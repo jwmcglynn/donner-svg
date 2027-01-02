@@ -556,11 +556,13 @@ TEST(TextDecorationStyle, RotatedSegmentsTellWhenTheAllowanceRefusesOne) {
   }
 }
 
-/// The points of the lines of the `<text>` in \p body, one list for each path that they draw.
-std::vector<std::vector<Vector2d>> LinePoints(std::string_view body, TextDecoration line,
-                                              TextDecorationStyle style, double thickness = 2) {
-  auto document = DecorationDocument(body);
-  (void)RenderDocumentWithBackend(document, ActiveRendererBackend());
+/// The points of the lines of the element \p selector of \p document, which has been drawn. One
+/// list for each path that the lines draw.
+std::vector<std::vector<Vector2d>> LinePointsOfElement(SVGDocument& document,
+                                                       std::string_view selector,
+                                                       TextDecoration line,
+                                                       TextDecorationStyle style,
+                                                       double thickness) {
   const auto& engine = document.registry().ctx().get<TextEngine>();
   components::TextDecorationOrigin origin;
   origin.lines = line;
@@ -570,13 +572,21 @@ std::vector<std::vector<Vector2d>> LinePoints(std::string_view body, TextDecorat
   std::vector<std::vector<Vector2d>> points;
   for (const TextRun& run : engine
                                 .ensureComputedTextGeometryComponent(
-                                    document.querySelector("text")->unsafeEntityHandle())
+                                    document.querySelector(selector)->unsafeEntityHandle())
                                 .runs) {
     EmitTextDecorationPaths(
         run, origin, origin.lines, 1, 20, engine, Transform2d(), remaining,
         [&](const Path& path) { points.emplace_back(path.points().begin(), path.points().end()); });
   }
   return points;
+}
+
+/// The points of the lines of the `<text>` in \p body, one list for each path that they draw.
+std::vector<std::vector<Vector2d>> LinePoints(std::string_view body, TextDecoration line,
+                                              TextDecorationStyle style, double thickness = 2) {
+  auto document = DecorationDocument(body);
+  (void)RenderDocumentWithBackend(document, ActiveRendererBackend());
+  return LinePointsOfElement(document, "text", line, style, thickness);
 }
 
 /// The path element `#line` from the origin, 200 units long, at an angle of \p degrees.
@@ -611,36 +621,49 @@ TEST(TextDecorationStyle, LineOnASlopedPathIsTheTurnedLineOfTheText) {
       {"parts_of_a_span_apart", "",
        "<tspan>XX &#x5d0;&#x5d1;</tspan><tspan>&#x5d2;&#x5d3;</tspan>"},
   };
-  for (const Case& c : kCases) {
-    const auto text = [&](std::string_view before, std::string_view after) {
-      return "<text font-size='20' " + std::string(c.attributes) + ">" + std::string(before) +
-             std::string(c.content) + std::string(after) + "</text>";
-    };
+  // Drawing takes most of the time, and it does not depend on the line. So each document has the
+  // texts of all cases.
+  const auto drawnTexts = [&](std::string_view start, std::string_view before,
+                              std::string_view after) {
+    std::string body(start);
+    for (const Case& c : kCases) {
+      body += "<text id='" + std::string(c.label) + "' font-size='20' " +
+              std::string(c.attributes) + ">" + std::string(before) + std::string(c.content) +
+              std::string(after) + "</text>";
+    }
+    auto document = DecorationDocument(body);
+    (void)RenderDocumentWithBackend(document, ActiveRendererBackend());
+    return document;
+  };
+  const auto allPoints = [](SVGDocument& document, const Case& c, TextDecoration line,
+                            TextDecorationStyle style) {
     // With this thickness, no text here ends where a dash or a wave begins. There, rounding decides
     // if a dash of no length follows.
     constexpr double kThickness = 1.9;
     // The number of paths is not compared, because text without a path puts separate lines in one.
-    const auto allPoints = [](std::string_view body, TextDecoration line,
-                              TextDecorationStyle style) {
-      std::vector<Vector2d> points;
-      for (const std::vector<Vector2d>& path : LinePoints(body, line, style, kThickness)) {
-        points.insert(points.end(), path.begin(), path.end());
-      }
-      return points;
-    };
-    for (const TextDecoration line :
-         {TextDecoration::Underline, TextDecoration::Overline, TextDecoration::LineThrough}) {
-      for (const TextDecorationStyle style :
-           {TextDecorationStyle::Solid, TextDecorationStyle::Dashed, TextDecorationStyle::Wavy}) {
-        const auto flat = allPoints(text("", ""), line, style);
-        ASSERT_THAT(flat, testing::Not(testing::IsEmpty())) << c.label;
-        for (const double degrees : {0.0, 20.0, 45.0, 90.0, 135.0, 180.0, -60.0}) {
+    std::vector<Vector2d> points;
+    for (const std::vector<Vector2d>& path :
+         LinePointsOfElement(document, "#" + std::string(c.label), line, style, kThickness)) {
+      points.insert(points.end(), path.begin(), path.end());
+    }
+    return points;
+  };
+
+  auto flatDocument = drawnTexts("", "", "");
+  for (const double degrees : {0.0, 20.0, 45.0, 90.0, 135.0, 180.0, -60.0}) {
+    auto slopedDocument = drawnTexts(SlopedPath(degrees), "<textPath href='#line'>", "</textPath>");
+    const Transform2d turn = Transform2d::Rotate(degrees * MathConstants<double>::kDegToRad);
+    for (const Case& c : kCases) {
+      for (const TextDecoration line :
+           {TextDecoration::Underline, TextDecoration::Overline, TextDecoration::LineThrough}) {
+        for (const TextDecorationStyle style :
+             {TextDecorationStyle::Solid, TextDecorationStyle::Dashed, TextDecorationStyle::Wavy}) {
           SCOPED_TRACE(testing::Message()
                        << c.label << ", line " << static_cast<int>(line) << ", style "
                        << static_cast<int>(style) << ", " << degrees << " degrees");
-          const auto sloped = allPoints(
-              SlopedPath(degrees) + text("<textPath href='#line'>", "</textPath>"), line, style);
-          const Transform2d turn = Transform2d::Rotate(degrees * MathConstants<double>::kDegToRad);
+          const auto flat = allPoints(flatDocument, c, line, style);
+          ASSERT_THAT(flat, testing::Not(testing::IsEmpty()));
+          const auto sloped = allPoints(slopedDocument, c, line, style);
           ASSERT_THAT(sloped, testing::SizeIs(flat.size()));
           for (std::size_t i = 0; i < flat.size(); ++i) {
             EXPECT_THAT((sloped[i] - turn.transformPosition(flat[i])).length(), testing::Lt(1e-4))
