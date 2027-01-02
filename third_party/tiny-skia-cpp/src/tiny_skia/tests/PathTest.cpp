@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "tiny_skia/Path.h"
@@ -148,6 +149,99 @@ TEST(PathTest, StrokeDashBug26DashingRegressionProducesValidPath) {
 
   auto dashed = path->dash(*strokeDash, 1.0f);
   EXPECT_TRUE(dashed.has_value()) << "dashing a polyline with a valid dash should succeed";
+}
+
+// Each dash has the direction of the path where the dash starts, also if the dash has no length.
+TEST(PathTest, DashReturnsTheDirectionOfEachDash) {
+  using tiny_skia::Point;
+  const auto directions = [](const tiny_skia::PathBuilder& builder, std::vector<float> dashes,
+                             float offset = 0.0f) {
+    tiny_skia::PathBuilder copy = builder;
+    const auto path = copy.finish();
+    const auto dash = tiny_skia::StrokeDash::create(std::move(dashes), offset);
+    EXPECT_THAT(path, Optional(::testing::_));
+    EXPECT_THAT(dash, Optional(::testing::_));
+    std::vector<Point> result;
+    if (path.has_value() && dash.has_value()) {
+      (void)path->dash(*dash, 1.0f, nullptr, &result);
+    }
+    return result;
+  };
+  const auto isDirection = [](float x, float y) {
+    return ::testing::AllOf(::testing::Field(&Point::x, ::testing::FloatNear(x, 1e-3f)),
+                            ::testing::Field(&Point::y, ::testing::FloatNear(y, 1e-3f)));
+  };
+  const auto slope = isDirection(0.6f, 0.8f);
+  const auto right = isDirection(1.0f, 0.0f);
+  const auto down = isDirection(0.0f, 1.0f);
+  const auto left = isDirection(-1.0f, 0.0f);
+  const auto up = isDirection(0.0f, -1.0f);
+
+  tiny_skia::PathBuilder line;
+  line.moveTo(0.0f, 0.0f);
+  line.lineTo(36.0f, 48.0f);
+  EXPECT_THAT(directions(line, {0.0f, 20.0f}), ::testing::ElementsAre(slope, slope, slope));
+  EXPECT_THAT(directions(line, {5.0f, 30.0f}), ::testing::ElementsAre(slope, slope));
+
+  // A dash on a corner has the direction of the segment that starts there.
+  tiny_skia::PathBuilder corner;
+  corner.moveTo(0.0f, 0.0f);
+  corner.lineTo(40.0f, 0.0f);
+  corner.lineTo(40.0f, 30.0f);
+  EXPECT_THAT(directions(corner, {0.0f, 20.0f}), ::testing::ElementsAre(right, right, down, down));
+
+  tiny_skia::PathBuilder quad;
+  quad.moveTo(0.0f, 0.0f);
+  quad.quadTo(36.0f, 48.0f, 72.0f, 0.0f);
+  EXPECT_THAT(directions(quad, {0.0f, 1000.0f}), ::testing::ElementsAre(slope));
+
+  tiny_skia::PathBuilder cubic;
+  cubic.moveTo(0.0f, 0.0f);
+  cubic.cubicTo(0.0f, 0.0f, 36.0f, 48.0f, 72.0f, 0.0f);
+  EXPECT_THAT(directions(cubic, {0.0f, 1000.0f}), ::testing::ElementsAre(slope))
+      << "a cubic that starts with its control point";
+
+  // The last dash of a closed contour goes on after the start, and is one contour.
+  tiny_skia::PathBuilder square;
+  square.moveTo(0.0f, 0.0f);
+  square.lineTo(10.0f, 0.0f);
+  square.lineTo(10.0f, 10.0f);
+  square.lineTo(0.0f, 10.0f);
+  square.close();
+  EXPECT_THAT(directions(square, {20.0f, 5.0f}, 15.0f), ::testing::ElementsAre(down, up));
+  EXPECT_THAT(directions(square, {0.0f, 25.0f}), ::testing::ElementsAre(left, right));
+}
+
+// A contour without a length takes the direction of the contour before it, or else of the one after
+// it, also if that contour has no dash.
+TEST(PathTest, DashedPointsTakeTheDirectionOfANeighbor) {
+  using tiny_skia::Point;
+  tiny_skia::PathBuilder builder;
+  builder.moveTo(5.0f, 5.0f);
+  builder.close();
+  builder.moveTo(0.0f, 0.0f);
+  builder.lineTo(0.0f, 10.0f);
+  builder.lineTo(10.0f, 10.0f);
+  builder.moveTo(5.0f, 5.0f);
+  builder.lineTo(5.0f, 5.0f);
+  const auto path = builder.finish();
+  const auto dash = tiny_skia::StrokeDash::create({0.0f, 1000.0f}, 0.0f);
+  ASSERT_THAT(path, Optional(::testing::_));
+  ASSERT_THAT(dash, Optional(::testing::_));
+  std::vector<Point> directions;
+  EXPECT_THAT(path->dash(*dash, 1.0f, nullptr, &directions), Optional(::testing::_));
+  EXPECT_THAT(directions,
+              ::testing::ElementsAre(Point::fromXY(0.0f, 1.0f), Point::fromXY(0.0f, 1.0f),
+                                     Point::fromXY(1.0f, 0.0f)));
+
+  tiny_skia::PathBuilder onlyPoint;
+  onlyPoint.moveTo(5.0f, 5.0f);
+  onlyPoint.close();
+  const auto point = onlyPoint.finish();
+  ASSERT_THAT(point, Optional(::testing::_));
+  directions.clear();
+  EXPECT_THAT(point->dash(*dash, 1.0f, nullptr, &directions), Optional(::testing::_));
+  EXPECT_THAT(directions, ::testing::ElementsAre(Point::zero()));
 }
 
 // ---- Stroker tests (ported from Rust stroker.rs) ----

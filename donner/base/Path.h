@@ -79,6 +79,10 @@ struct StrokeStyle {
   /// Zero (the default) means use the actual path length unchanged.
   double pathLength = 0.0;
 
+  /// Only for a solid stroke in place of dashes: the \ref GapAtStart of the dashes. A subpath that
+  /// is not longer lies in this gap, so it is not stroked.
+  std::optional<double> gapAtStart;
+
   /// Whether \ref Path::strokeToFill strokes \ref dashArray as dashes: the array
   /// \ref DescribesDashes, its sum is finite, and it has at most \ref kMaxDashEntries entries, a
   /// guardrail against pathological allocations: real arrays are rarely longer than ~16 entries.
@@ -87,6 +91,12 @@ struct StrokeStyle {
   /// Whether \p dashArray stands for a dashed stroke. Any negative value or an all-zero pattern
   /// disables dashing per SVG, as if stroke-dasharray were none.
   [[nodiscard]] static bool DescribesDashes(std::span<const double> dashArray);
+
+  /// Length of the gap that each subpath starts in, from \p dashOffset to the next dash. It is zero
+  /// at the exact end of a gap, which belongs to the gap. Nullopt if the offset is in a dash, or if
+  /// \p dashArray does not describe dashes.
+  [[nodiscard]] static std::optional<double> GapAtStart(std::span<const double> dashArray,
+                                                        double dashOffset);
 
   /// Defaulted memberwise equality. Used as a cache key by the Geode
   /// stroke-encode cache: a cached `Path::strokeToFill` result is reused only
@@ -439,6 +449,10 @@ public:
   /// the path cannot be measured within its numeric, work, and memory limits.
   double pathLength() const;
 
+  /// Copies the path without the subpaths that have at most the arc length \p length. Subpaths that
+  /// cannot be measured stay.
+  [[nodiscard]] Path withoutSubpathsUpTo(double length) const;
+
   /// Sample the path at the given arc length \p distance from the start.
   ///
   /// Returns the position, tangent vector, and tangent angle at that distance. If \p distance
@@ -737,6 +751,13 @@ private:
   /// budget is exhausted.
   [[nodiscard]] bool flattenInto(PathBuilder& builder, double tolerance, double strokeHalfWidth,
                                  std::vector<bool>* endsInsideCurve) const;
+
+  /// Whether the subpath from the MoveTo at command \p begin up to command \p end has more than the
+  /// arc length \p length, or cannot be measured.
+  bool isSubpathLongerThan(size_t begin, size_t end, double length) const;
+
+  /// Copies the commands from the MoveTo at \p begin up to \p end to the end of \p target.
+  void appendSubpathTo(Path& target, size_t begin, size_t end) const;
 
   /// Whether the path has a curve whose control polygon is shorter than \p length.
   bool hasCurveShorterThan(double length) const;

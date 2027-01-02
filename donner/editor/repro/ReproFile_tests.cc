@@ -685,9 +685,14 @@ TEST(ReproFileTest, ReproRecorderReleasesHeldKeysWhenTheFocusIsLost) {
     const std::optional<ReproFile> file =
         RecordKeyHeldDuringFocusLoss(ImGuiKey_LeftArrow, releaseComesWithFocusLoss);
     ASSERT_TRUE(file.has_value());
-    EXPECT_THAT(KeyAndFocusEvents(*file),
-                ElementsAre("1: LeftArrow down", "3: LeftArrow up", "3: focus off", "5: focus on",
-                            "6: LeftArrow down", "7: LeftArrow up"));
+    const std::vector<std::string> events = [&file] {
+      // INVARIANT: ImGui::GetKeyName() reads the current context, and the one of the recording is
+      // gone here.
+      const ImGuiContextGuard imgui;
+      return KeyAndFocusEvents(*file);
+    }();
+    EXPECT_THAT(events, ElementsAre("1: LeftArrow down", "3: LeftArrow up", "3: focus off",
+                                    "5: focus on", "6: LeftArrow down", "7: LeftArrow up"));
     EXPECT_THAT(FramesThatPressKeyInReplay(*file, ImGuiKey_LeftArrow), ElementsAre(1u, 6u))
         << "a replay must do both presses";
   }
@@ -1934,6 +1939,103 @@ TEST(ReproFileTest, ResizeEventsCannotUnderchargeImmutableReplaySurface) {
              "\"e\":[{\"k\":\"resize\",\"w\":1,\"h\":1}]}\n";
   }
   EXPECT_FALSE(ParseReproFile(input).has_value());
+}
+
+/// Returns a recording of \p frameCount frames of \p width x \p height pixels. Frame N is at
+/// N times \p secondsPerFrame.
+std::string RecordingWithFrames(std::size_t frameCount, int width, int height,
+                                double secondsPerFrame) {
+  std::string input = "{\"v\":3,\"wnd\":[" + std::to_string(width) + "," + std::to_string(height) +
+                      "],\"scale\":1,\"exp\":0}\n";
+  for (std::size_t frame = 0; frame < frameCount; ++frame) {
+    input += "{\"f\":" + std::to_string(frame) +
+             ",\"t\":" + std::to_string(static_cast<double>(frame) * secondsPerFrame) +
+             ",\"dt\":0,\"mx\":0,\"my\":0,\"btn\":0,\"mod\":0}\n";
+  }
+  return input;
+}
+
+TEST(ReproFileTest, TooLongRecordingsNameTheLimitAndTheFrame) {
+  const struct {
+    std::string_view label;
+    std::string input;
+    std::string frame;
+    std::string limit;
+  } cases[] = {
+      {"duration", RecordingWithFrames(5, 1, 1, 10.0), "frame 4 ", "30 seconds"},
+      {"pixels", RecordingWithFrames(513, 8192, 2048, 0.0), "frame 512 ",
+       std::to_string(kMaximumParsedReproPixelFrames) + " pixels"},
+  };
+  for (const auto& testCase : cases) {
+    SCOPED_TRACE(testCase.label);
+    testing::internal::CaptureStderr();
+    const bool parsed = ParseReproFile(testCase.input).has_value();
+    const std::string message = testing::internal::GetCapturedStderr();
+    EXPECT_FALSE(parsed);
+    EXPECT_THAT(message, testing::HasSubstr(testCase.frame));
+    EXPECT_THAT(message, testing::HasSubstr(testCase.limit));
+    EXPECT_THAT(message, testing::Not(testing::HasSubstr("malformed")))
+        << "the line is correct, only the recording is too long";
+  }
+}
+
+TEST(ReproFileTest, TooManyFramesOrEventsNameTheLimitAndTheFrame) {
+  // Parsing has the same counter. Files that reach these two limits take about a second to parse.
+  const auto problemOf = [](std::size_t frameCount, std::size_t eventsPerFrame) {
+    ReproFile file;
+    file.metadata.windowWidth = 1;
+    file.metadata.windowHeight = 1;
+    file.frames.resize(frameCount);
+    for (std::size_t frame = 0; frame < frameCount; ++frame) {
+      file.frames[frame].index = frame;
+      file.frames[frame].events.resize(eventsPerFrame);
+    }
+    return DescribeReplayLengthProblem(file);
+  };
+
+  EXPECT_THAT(problemOf(kMaximumReproFrames + 1, 0),
+              testing::Optional(testing::StrEq("it cannot be read, because frame 10000 is over the "
+                                               "limit of 10000 frames for a recording")));
+  EXPECT_THAT(problemOf(98, 1024), testing::Optional(testing::StrEq(
+                                       "it cannot be read, because frame 97 is over the "
+                                       "limit of 100000 actions and events for a recording")));
+  EXPECT_THAT(problemOf(97, 1024), testing::Eq(std::nullopt));
+}
+
+TEST(ReproFileTest, RecorderWarnsWhenTheRecordingIsTooLongToReplay) {
+  ImGuiContextGuard imgui;
+  const auto path = TempFile("recorder_too_long");
+  ReproRecorderOptions options;
+  options.outputPath = path;
+  options.windowWidth = 8192;
+  options.windowHeight = 2048;
+  ReproRecorder recorder(std::move(options));
+  const auto recordFrame = [&] {
+    BeginImGuiFrame(ImVec2(8192.0f, 2048.0f));
+    recorder.snapshotFrame({});
+    ImGui::Render();
+  };
+  const auto flushAndReadMessages = [&] {
+    testing::internal::CaptureStderr();
+    EXPECT_TRUE(recorder.flush());
+    return testing::internal::GetCapturedStderr();
+  };
+
+  constexpr std::size_t kFramesThatFit =
+      kMaximumReproPixelFrames / (static_cast<std::size_t>(8192) * 2048);
+  for (std::size_t frame = 0; frame < kFramesThatFit; ++frame) {
+    recordFrame();
+  }
+  EXPECT_THAT(flushAndReadMessages(), testing::Not(testing::HasSubstr("warning")))
+      << "a recording up to the limit can be replayed";
+
+  recordFrame();
+  EXPECT_THAT(flushAndReadMessages(),
+              AllOf(testing::HasSubstr("warning"), testing::HasSubstr("frame 8 "),
+                    testing::HasSubstr(std::to_string(kMaximumReproPixelFrames) + " pixels")));
+
+  std::error_code ec;
+  std::filesystem::remove(path, ec);
 }
 
 TEST(ReproFileTest, ParsesArchivedFramesBeyondPlaybackLimit) {

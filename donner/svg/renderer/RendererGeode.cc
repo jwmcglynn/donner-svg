@@ -625,6 +625,7 @@ StrokeStyle toStrokeStyle(const StrokeParams& params) {
   style.dashArray = params.dashArray;
   style.dashOffset = params.dashOffset;
   style.pathLength = params.pathLength;
+  style.gapAtStart = params.gapAtStart;
   return style;
 }
 
@@ -13555,13 +13556,14 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
         runStrokeParams.strokeWidth = span.strokeWidth;
         runStrokeParams.lineCap = span.strokeLinecap;
         const DrawnDashes dashes = ReplaceFineDashes(
-            span.strokeDashLengths(), span.strokeWidth, span.strokeLinecap,
+            span.strokeDashLengths(), span.strokeDashOffset, span.strokeWidth, span.strokeLinecap,
             {span.strokeLinejoin, span.strokeMiterLimit}, impl_->deviceFromLocalTransform);
         dashCoverage = dashes.coverage;
         runStrokeParams.lineJoin = dashes.corners.join;
         runStrokeParams.miterLimit = dashes.corners.miterLimit;
         runStrokeParams.dashArray.assign(dashes.lengths.begin(), dashes.lengths.end());
         runStrokeParams.dashOffset = span.strokeDashOffset;
+        runStrokeParams.gapAtStart = dashes.gapAtStart;
         runHasStroke = !std::holds_alternative<PaintServer::None>(span.resolvedStroke);
         if (runHasStroke) {
           spanOverridesStroke = true;

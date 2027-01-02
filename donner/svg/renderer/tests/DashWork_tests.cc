@@ -99,7 +99,8 @@ TEST(DashWork, HasNoEstimateForALengthThatIsNotFinite) {
 DrawnDashes Replace(const std::vector<double>& dashes UTILS_LIFETIME_BOUND, double width = 1.0,
                     StrokeLinecap cap = StrokeLinecap::Butt,
                     const Transform2d& deviceFromStroke = Transform2d()) {
-  return ReplaceFineDashes(dashes, width, cap, StrokeCorners(), deviceFromStroke);
+  return ReplaceFineDashes(dashes, /*dashOffset=*/0.0, width, cap, StrokeCorners(),
+                           deviceFromStroke);
 }
 
 /// Matches dashes that are replaced by \p coverage.
@@ -127,10 +128,15 @@ TEST(ReplaceFineDashes, RepeatsAnOddNumberOfLengths) {
   EXPECT_THAT(Replace({3e-3, 1e-3, 2e-3}), IsReplacedBy(0.5));
 }
 
-TEST(DashPatternLength, RepeatsAnOddNumberOfLengths) {
-  EXPECT_THAT(DashPatternLength(std::vector<double>{3.0, 1.0}), Eq(4.0));
-  EXPECT_THAT(DashPatternLength(std::vector<double>{3.0, 1.0, 2.0}), Eq(12.0));
-  EXPECT_THAT(DashPatternLength({}), Eq(0.0));
+TEST(ReplaceFineDashes, GivesTheGapAtTheStartOfASolidStroke) {
+  const auto gapAtStart = [](const std::vector<double>& dashes, double dashOffset) {
+    return ReplaceFineDashes(dashes, dashOffset, 1.0, StrokeLinecap::Butt, StrokeCorners(),
+                             Transform2d())
+        .gapAtStart;
+  };
+  EXPECT_THAT(gapAtStart({1e-3, 3e-3}, 5e-4), Eq(std::nullopt));
+  EXPECT_THAT(gapAtStart({1e-3, 3e-3}, 2e-3), Optional(DoubleNear(2e-3, 1e-12)));
+  EXPECT_THAT(gapAtStart({1.0, 3.0}, 2.0), Eq(std::nullopt)) << "keeps its dashes";
 }
 
 TEST(ReplaceFineDashes, KeepsDashesThatCanBeSeen) {
@@ -223,7 +229,7 @@ TEST(ReplaceFineDashes, CapsShapeTheCorners) {
   };
   for (const CornerCase& cornerCase : cases) {
     SCOPED_TRACE(cornerCase.label);
-    const DrawnDashes drawn = ReplaceFineDashes(cornerCase.dashes, 10.0, cornerCase.cap,
+    const DrawnDashes drawn = ReplaceFineDashes(cornerCase.dashes, 0.0, 10.0, cornerCase.cap,
                                                 cornerCase.corners, Transform2d());
     EXPECT_THAT(drawn.corners.join, Eq(cornerCase.join));
     EXPECT_THAT(drawn.corners.miterLimit, cornerCase.miterLimit);

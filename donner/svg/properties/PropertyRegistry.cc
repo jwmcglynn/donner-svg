@@ -2987,19 +2987,6 @@ constexpr std::pair<std::string_view, LineHeight::Kind> kLineHeightKeywords[] = 
     {"normal", LineHeight::Kind::Normal},
 };
 
-ParseResult<LineHeight> ParseLineHeightMath(const css::ComponentValue& component) {
-  auto asLength = css::parser::ParseMathLength(component, /*allowPercentage=*/true,
-                                               /*allowNumber=*/false, /*minClamp=*/0.0);
-  if (!asLength.hasError()) {
-    return LineHeight::Length(std::move(asLength.result()));
-  }
-  auto asNumber = css::parser::ParseMathNumber(component, /*minClamp=*/0.0);
-  if (!asNumber.hasError()) {
-    return LineHeight::Number(std::move(asNumber.result()));
-  }
-  return std::move(asLength.error());
-}
-
 ParseResult<LineHeight> ParseLineHeightComponent(const css::ComponentValue& component) {
   if (const auto* ident = component.tryGetToken<css::Token::Ident>()) {
     if (ident->value.equalsLowercase("normal")) {
@@ -3008,7 +2995,7 @@ ParseResult<LineHeight> ParseLineHeightComponent(const css::ComponentValue& comp
     return ParseDiagnostic::Error("Invalid line-height keyword", component.sourceOffset());
   }
   if (css::parser::IsMathFunction(component)) {
-    return ParseLineHeightMath(component);
+    return parser::ParseLineHeightMath(component, /*minClamp=*/0.0);
   }
   if (const auto* number = component.tryGetToken<css::Token::Number>()) {
     if (std::isfinite(number->value) && number->value >= 0.0) {
@@ -3016,7 +3003,7 @@ ParseResult<LineHeight> ParseLineHeightComponent(const css::ComponentValue& comp
     }
     return ParseDiagnostic::Error("Negative line-height not allowed", component.sourceOffset());
   }
-  // Never allow bare user units in line-height: bare numbers are always multipliers above.
+  // INVARIANT: Bare user units are never allowed: a bare number is a multiplier, handled above.
   auto length = parser::ParseLengthPercentage(component, /*allowUserUnits=*/false,
                                               /*allowPercentage=*/true, /*minClamp=*/0.0);
   if (!length.hasError() &&
@@ -6319,39 +6306,13 @@ ParseResult<bool> PropertyRegistry::parsePresentationAttribute(std::string_view 
   return false;
 }
 
-namespace {
-
-bool IsAnimatedCssProperty(std::string_view name) {
-  static constexpr std::array<std::string_view, 14> kAnimatedCssProperties = {
-      "mask-image",
-      "mask-mode",
-      "mask-repeat",
-      "mask-position",
-      "mask-clip",
-      "mask-origin",
-      "mask-size",
-      "mask-composite",
-      "text-shadow",
-      "text-underline-offset",
-      "text-underline-position",
-      "text-emphasis-color",
-      "text-emphasis-style",
-      "text-emphasis-position",
-  };
-  return std::ranges::find(kAnimatedCssProperties, name) != kAnimatedCssProperties.end();
-}
-
-}  // namespace
-
 bool PropertyRegistry::parseAnimatedCssProperty(std::string_view name, std::string_view value) {
-  if (!IsAnimatedCssProperty(name)) {
-    return false;
-  }
   const PropertyParseFn* parseFn = kProperties.find(name);
   if (parseFn == nullptr) {
     return false;
   }
-  parser::PropertyParseFnParams params = parser::PropertyParseFnParams::CreateForAttribute(value);
+  parser::PropertyParseFnParams params =
+      parser::PropertyParseFnParams::CreateForAttribute(StringUtils::TrimCssWhitespace(value));
   params.specificity = css::Specificity::Animation();
   params.parseBehavior = parser::PropertyParseBehavior::Default;
   return !(*parseFn)(*this, params).has_value();
