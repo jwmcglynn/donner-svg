@@ -1278,6 +1278,20 @@ private:
   void prepareSubDocument(SVGDocument& document);
   /// Prepare @p document, routing its warnings as described for the constructor's warning sink.
   void prepareDocument(SVGDocument& document);
+  /// Prepare @p document like \ref prepareDocument, without the warnings in @p reported, which
+  /// earlier calls for the same drawing gave. Adds the new ones to it.
+  void prepareDocumentAgain(SVGDocument& document, std::vector<ParseDiagnostic>& reported);
+  /// Write access to a prepared document, and the scope of its style work.
+  struct PreparedDocument;
+  /**
+   * Acquire access like \ref acquireWriteAccessWithPrefetchedResources and prepare @p document,
+   * including the files that only its paint uses.
+   *
+   * @param document Document to prepare.
+   * @param prepared Receives the access.
+   * @return False if the access was not acquired.
+   */
+  bool prepareWithPrefetchedResources(SVGDocument& document, PreparedDocument& prepared);
   /// Prepare @p document while polling @p shouldCancel between preparation phases and nodes.
   [[nodiscard]] bool prepareDocumentInterruptibly(SVGDocument& document,
                                                   const std::function<bool()>& shouldCancel);

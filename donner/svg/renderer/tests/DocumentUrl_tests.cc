@@ -290,7 +290,7 @@ TEST_F(DocumentUrlTest, OtherDocumentsAreStillLoaded) {
     requests_.clear();
     EXPECT_THAT(PixelAt(render(WithUrl(kFill, testCase.reference), testCase.documentUrl), 5, 5),
                 IsTransparent());
-    EXPECT_THAT(requests_, IsEmpty());
+    EXPECT_THAT(requests_, ElementsAre(testCase.reference));
   }
 }
 
@@ -402,10 +402,11 @@ TEST_F(DocumentUrlTest, UrlsInImportedStyleSheetsAreRelativeToTheSheet) {
                                          kDocumentUrl);
     if (testCase.isDocument) {
       EXPECT_THAT(PixelAt(bitmap, 5, 5), IsLime());
+      EXPECT_THAT(requests_, ElementsAre("css/theme.css"));
     } else {
       EXPECT_THAT(PixelAt(bitmap, 5, 5), IsBlue());
+      EXPECT_THAT(requests_, ElementsAre("css/theme.css", "css/drawing.svg"));
     }
-    EXPECT_THAT(requests_, ElementsAre("css/theme.css"));
   }
 }
 
@@ -553,8 +554,11 @@ TEST_F(DocumentUrlTest, ImportedStyleSheetsFollowTheUrlOfAnOpenDocument) {
       {"file",
        R"css(@import "css/theme.css";)css",
        ProcessingMode::DynamicInteractive,
-       {"css/theme.css", "css/more/old.css"}},
-      {"data", dataImport, ProcessingMode::DynamicInteractive, {}},
+       {"css/theme.css", "css/more/old.css", "moved.svg", "css/moved.svg", "drawing.svg"}},
+      {"data",
+       dataImport,
+       ProcessingMode::DynamicInteractive,
+       {std::string(kMovedUrl), std::string(kDocumentUrl)}},
       {"secure",
        R"css(@import "css/theme.css";)css" + dataImport,
        ProcessingMode::SecureStatic,

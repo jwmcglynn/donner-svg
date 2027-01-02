@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -129,7 +130,8 @@ public:
    * For queued `@font-face` rules, scans past `data:` sources and negatively cached external URLs
    * so fallback external sources are prefetched without eagerly fetching behind valid cached bytes.
    *
-   * @param includeImages Include pending `<image>` URLs.
+   * @param includeImages Include pending `<image>` URLs, and files that paint missed, see
+   *   \ref hasMissedPaintServers.
    * @param includeStylesheetImports Include pending CSS `@import` URLs, including nested imports
    *   discoverable from data URLs or already-cached stylesheets without mutating document state.
    * @param includeFonts Include the next uncached external source of each queued `@font-face`.
@@ -222,12 +224,16 @@ public:
   void setProcessingMode(ProcessingMode mode) {
     if (processingMode_ != mode) {
       processingMode_ = mode;
-      cacheGeneration_ = NextCacheGeneration();
+      startCacheGeneration();
     }
   }
 
   /// Identity of the resource loader, processing mode and SVG parse callback for derived caches.
   uint64_t cacheGeneration() const { return cacheGeneration_; }
+
+  /// A number that changes with \ref cacheGeneration, and when a paint server in another document
+  /// was loaded after a pass had left it out.
+  uint64_t contentGeneration() const { return std::max(cacheGeneration_, paintServerGeneration_); }
 
   /// Current processing policy, shared with non-resource document systems.
   ProcessingMode processingMode() const { return processingMode_; }
@@ -313,20 +319,47 @@ public:
 
   /// Start a new pass for \ref loadPaintServerDocument. Call this at the start of each pass that
   /// instantiates the render tree.
-  void beginPaintServerPass() { paintServerCachePrepared_ = false; }
+  void beginPaintServerPass() {
+    paintServerCachePrepared_ = false;
+    paintServerFilesUsed_ = false;
+    missedPaintServers_.clear();
+  }
 
   /**
-   * Parse the document in the `data:` URL of \p reference, for a paint server that it defines.
-   * Nothing is requested, so this works in every processing mode and without a resource loader. The
-   * document counts against the same limits as embedded images, and a URL that failed is not tried
-   * again. An `<image>` of the same URL has its own document, since its viewport is another one:
-   * the cache key here is the URL with an empty fragment, which no image or view uses.
+   * Whether the document of a paint server must be loaded after the current pass, because it needs
+   * the resource loader. Records the reference in that case.
+   *
+   * @param reference Reference to a `data:` URL or to another file.
+   */
+  bool deferPaintServerDocument(const Reference& reference);
+
+  /// Whether \ref deferPaintServerDocument recorded anything in the current pass. \ref
+  /// collectPendingExternalFetches collects these files. Committing one invalidates the rendering
+  /// instances.
+  bool hasMissedPaintServers() const { return !missedPaintServers_.empty(); }
+
+  /// Get the references that the current pass recorded, and forget them. Returns none while this
+  /// thread holds write access, because the loader cannot run then.
+  std::vector<Reference> takeMissedPaintServers();
+
+  /// Change \ref contentGeneration, because paint can look different now.
+  void markPaintServersLoaded() { paintServerGeneration_ = NextCacheGeneration(); }
+
+  /**
+   * Parse the document that \p reference names, for a paint server that it defines. The document
+   * counts against the same limits as the files of images and `<use>` elements, and a URL that
+   * failed is not tried again. An `<image>` or `<use>` of the same URL has its own document, since
+   * its viewport is another one: the cache key here is the URL with an empty fragment, which no
+   * image or view uses. The fetched bytes are shared, so the loader gets each URL once.
+   *
+   * Nothing is requested for a `data:` URL, so it works in every processing mode and without a
+   * resource loader. The secure modes refuse a file, also one that was fetched before.
    *
    * Loading a document again does not repeat its admission while \ref
    * SubDocumentCache::admissionFingerprint is unchanged. All calls in one pass share one \ref
    * SubDocumentCache::bindFamily, and a URL that already failed needs none.
    *
-   * @param reference Reference whose \ref Reference::dataUrl is not empty.
+   * @param reference Reference to a `data:` URL or to another file.
    * @param warningSink Receives a warning for each URL that cannot be used, and a single one for
    *   all URLs past the limits.
    * @return Parsed document handle, or `std::nullopt` on failure.
@@ -334,8 +367,9 @@ public:
   std::optional<SVGDocumentHandle> loadPaintServerDocument(const Reference& reference,
                                                            ParseWarningSink& warningSink);
 
-  /// Whether a limit is the reason that \ref loadPaintServerDocument gave no document. Data that
-  /// cannot be decoded or parsed is not a limit. Ask directly after the request.
+  /// Whether a limit is the reason that \ref loadPaintServerDocument gave no document. A missing
+  /// file, and data that cannot be decoded or parsed, are not limits. Ask directly after the
+  /// request.
   /// @param reference Reference whose last request failed.
   bool isPaintServerDocumentRefused(const Reference& reference) const;
 
@@ -432,20 +466,41 @@ public:
 private:
   friend class ResourceManagerContextTestPeer;
 
+  /// Get the content of the SVG file at \p url from the loader or from the cache of fetched files.
+  /// @param url URL of the file.
+  std::variant<std::vector<uint8_t>, UrlLoaderError> fetchSvgFile(std::string_view url);
+
+  /// Whether the processing mode and the loader allow other SVG files.
+  bool canLoadExternalSvgFiles() const;
+
+  /// Whether a paint server may come from \p url, which can be a file or a `data:` URL. If not,
+  /// warns once for each \ref cacheGeneration.
+  bool mayUsePaintServerUrl(const RcString& url, ParseWarningSink& warningSink);
+
+  /// Whether the loader has to be asked for the file at \p url, and may be.
+  bool needsPaintServerRequest(const RcString& url) const;
+
   /// Parse the document in \p url and cache it as \p key, see \ref loadPaintServerDocument.
   std::optional<SVGDocumentHandle> parsePaintServerDocument(const RcString& url,
                                                             const RcString& key,
                                                             ParseWarningSink& warningSink);
 
+  /// Make the next pass update everything that was drawn with the fallback of a paint server.
+  void invalidatePaintServerInstances();
+
   /// Call \ref warnAboutPaintServerLimit if a limit of \p cache or the limit on resource bytes is
   /// reached. Returns whether one is.
   bool warnIfPaintServerLimitReached(const SubDocumentCache& cache, ParseWarningSink& warningSink);
 
-  /// Warn, once for this document, that paint servers in `data:` URLs exceed a resource limit.
+  /// Warn, once for this document, that paint servers in other documents exceed a resource limit.
   void warnAboutPaintServerLimit(ParseWarningSink& warningSink);
 
   static uint64_t NextCacheGeneration();
   uint64_t cacheGeneration_ = NextCacheGeneration();
+
+  /// Change \ref cacheGeneration, and let the next pass compute everything again if paint refers to
+  /// other files.
+  void startCacheGeneration();
 
   void onStylesheetDestroy(Registry& registry, Entity entity);
 
@@ -567,7 +622,7 @@ private:
   /// External SVG documents admitted in the current admission pass, keyed by URL.
   VectorMap<RcString, AdmittedDocument> admittedExternalSvgs_;
 
-  /// Documents of \ref loadPaintServerDocument, keyed by `data:` URL.
+  /// Documents of \ref loadPaintServerDocument, keyed by URL.
   VectorMap<RcString, AdmittedDocument> admittedPaintServerDocuments_;
 
   /// The document of \p url in \p admitted, or `std::nullopt` if it must be admitted again.
@@ -587,6 +642,21 @@ private:
 
   /// Whether \ref warnAboutPaintServerLimit has warned.
   bool paintServerLimitReported_ = false;
+
+  /// The \ref cacheGeneration for which \ref mayUsePaintServerUrl has warned.
+  uint64_t blockedPaintServersReported_ = 0;
+
+  /// Whether paint referred to another file in this pass.
+  bool paintServerFilesUsed_ = false;
+
+  /// Whether \ref fetchSvgFile is running. Its loader can draw this document.
+  bool isFetchingSvgFile_ = false;
+
+  /// See \ref hasMissedPaintServers. The authored references by the URL of their document.
+  VectorMap<RcString, RcString> missedPaintServers_;
+
+  /// The generation in which a missed paint server was loaded last, see \ref contentGeneration.
+  uint64_t paintServerGeneration_ = 0;
 
   /// External fetch resource-limit accounting.
   mutable FetchSecurityStats fetchSecurityStats_;

@@ -317,6 +317,10 @@ public:
     return activeRegistries_.contains(&registry);
   }
 
+  /// The budget of the \ref ActiveRegistryScope or \ref ScopedOccurrenceWork that is open for
+  /// \p registry, or null if none is.
+  static StyleResourceBudget* ActiveBudget(Registry& registry);
+
   /// Admit bounded entity work for one external-use preparation against the frame allowance.
   bool reserveExternalInstanceWork(std::size_t entities) {
     if (rejected_ || entities > limits_.ruleElementMatches - externalInstanceWork_) {

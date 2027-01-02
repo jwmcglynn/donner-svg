@@ -12,9 +12,10 @@ Donner supports loading and rendering external `.svg` files referenced by `<imag
 - **`<use href="file.svg#id">`**: Renders only the element with the given ID from the external
   document, positioned at the `<use>` element's location.
 - **`<feImage href="file.svg">`**: Renders the external SVG into the filter primitive subregion.
-- **`fill="url(data:...#id)"`** and **`stroke`**: Paint with a gradient of the SVG document in the
-  `data:` URL. The gradient has the styles of its own document. Gradients in files, and patterns in
-  either, are not supported; these references use the fallback color.
+- **`fill="url(file.svg#id)"`**, **`fill="url(data:...#id)"`** and **`stroke`**: Paint with a
+  gradient of another SVG file or of the SVG document in the `data:` URL. The gradient has the
+  styles of its own document. Patterns in other documents are not supported; these references use
+  the fallback color.
 
 Sub-documents are parsed in `ProcessingMode::SecureStatic` mode (SVG2 §2.7.1), which prevents
 them from loading their own external resources or executing scripts. This enforces a strict
@@ -76,17 +77,43 @@ and routes SVG content to `SubDocumentCache` instead of raster image decoding.
 
 **`ImportedGradients`** (`donner/svg/renderer/ImportedGradients.h`)
 
-Holds a copy of the computed gradient for each `data:` URL and fragment ID that the document paints
-with. Shapes and text resolve their paint to the copy, so the renderers do not know that it comes
-from another document. Each pass that instantiates the render tree updates the copies that it needs
-and removes the others. The copy is used instead of a reference into the other document because
-drawing would otherwise need the access of that document, and another use of it could restyle the
-gradient. The document in the URL is separate from an `<image>` of the same URL, whose viewport
-differs. `userSpaceOnUse` percentages refer to the viewport around the gradient in its own document.
+Holds a copy of the computed gradient for each URL and fragment ID in another document that the
+document paints with. Shapes and text resolve their paint to the copy, so the renderers do not know
+that it comes from another document. Each pass that instantiates the render tree updates the copies
+that it needs and removes the others. The copy is used instead of a reference into the other
+document because drawing would otherwise need the access of that document, and another use of it
+could restyle the gradient. The document in the URL is separate from an `<image>` or `<use>` of the
+same URL, whose viewport differs. `userSpaceOnUse` percentages refer to the viewport around the
+gradient in its own document.
 
 If a limit refuses the document, the copy is an empty gradient that says so. It paints the fallback,
 or nothing without one, but a `<mask>` that uses it shows nothing, because the gradient could have
 hidden something. A URL that cannot be read is not a refusal: it uses the fallback in a mask, too.
+
+A file is requested only if the render tree needs it, so nothing is requested for an element with
+`display: none`. The request goes through the same fetch cache, attempt limit and byte limit as the
+files of `<image>` and `<use>`, and each URL is requested once for all of them. The secure modes
+refuse a file, also one that was loaded before the mode changed.
+
+Referenced files are loaded before the final render tree is built. The resource loader runs outside
+the pass, because it can read styles or edit the document. A pass that needs it records the
+reference and uses the fallback. After the pass,
+`RenderingContext::instantiateRenderTreeInterruptibly` loads what is missing and repeats the pass
+once. If the loader changed the document so that it needs another file, that one is loaded for the
+next frame. Elements that an `<feImage>` draws get their instances only during the drawing, so the
+pass looks up their paint in advance, for the filters that drawn elements use, and also in the
+targets of each `<use>`, the masks, the patterns and the markers among them.
+
+In `ThreadingMode::ConcurrentDom`, the loader must also not run while the document is locked, so the
+references stay recorded. `RendererDriver::acquireWriteAccessWithPrefetchedResources` fetches the
+files before the next pass, and each of them invalidates the rendering instances and the stored
+filter images.
+`RendererDriver::draw` and `captureRenderSnapshot` repeat the pass at once, so their first frame is
+complete. A caller that holds the lock itself, `drawInterruptibly` and `Renderer::renderElement`
+paint the fallback until the next frame.
+
+A `url()` in `fill` or `stroke` of an imported style sheet is resolved against the URL of that
+sheet.
 
 **`RendererDriver`** (`donner/svg/renderer/RendererDriver.cc`)
 
@@ -191,8 +218,8 @@ flowchart TB
 
 - **`SubDocumentCache_tests.cc`** (`donner/svg/components/resources/tests/`): cache hit/miss,
   recursion detection, secure mode enforcement, parse failure handling.
-- **`ExternalPaintServer_tests.cc`** (`donner/svg/renderer/tests/`): gradients in `data:` URLs,
-  their updates, fallbacks and limits.
+- **`ExternalPaintServer_tests.cc`** (`donner/svg/renderer/tests/`): gradients in other files and in
+  `data:` URLs, the requests for them, their updates, fallbacks and limits.
 - **`Reference_tests.cc`** (`donner/svg/graph/tests/`): URL and fragment parsing for
   same-document, external, and data URL references.
 - **`UrlLoader_tests.cc`** (`donner/svg/resources/tests/`): MIME type detection for SVG and raster
