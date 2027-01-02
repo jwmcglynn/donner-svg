@@ -405,11 +405,11 @@ bool QueueAuthoredTransform(EditorApp& app, const svg::SVGElement& target,
     *error = "transform result is not finite";
     return false;
   }
-  using svg::internal::CssTransformCascade;
-  const CssTransformCascade cascade = svg::internal::ClassifyCssCascadedTransform(target);
-  if (cascade != CssTransformCascade::None) {
+  using svg::internal::CssCascade;
+  const CssCascade cascade = svg::internal::ClassifyCssCascadedTransform(target);
+  if (cascade != CssCascade::None) {
     std::string value(serializeTransformForCssStyle(parentFromElement));
-    if (cascade == CssTransformCascade::Important) {
+    if (cascade == CssCascade::Important) {
       value += " !important";
     }
     const std::array<std::pair<std::string_view, std::string_view>, 1> properties{
