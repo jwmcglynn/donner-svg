@@ -14,6 +14,7 @@ donner_cc_library(
         "InputRecording.cc",
         "Math3d.cc",
         "Rng.cc",
+        "Scene.cc",
         "System.cc",
         "World.cc",
     ],
@@ -23,14 +24,22 @@ donner_cc_library(
         "InputRecording.h",
         "Math3d.h",
         "Rng.h",
+        "Scene.h",
         "StateHash.h",
         "System.h",
         "Transforms.h",
         "World.h",
     ],
     copts = _DETERMINISTIC_COPTS,
+    implementation_deps = [
+        "//donner/base/parser",
+        "//donner/base/parser:line_offsets",
+        "//donner/base/xml",
+        "//donner/base/xml:xml_escape",
+    ],
     deps = [
         "//donner/base",
+        "//donner/base/json",
         "@entt",
     ],
 )
@@ -43,6 +52,18 @@ donner_cc_test(
         "tests/Rng_tests.cc",
         "tests/System_tests.cc",
         "tests/World_tests.cc",
+    ],
+    copts = _DETERMINISTIC_COPTS,
+    deps = [
+        ":core",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "scene_tests",
+    srcs = [
+        "tests/Scene_tests.cc",
     ],
     copts = _DETERMINISTIC_COPTS,
     deps = [
