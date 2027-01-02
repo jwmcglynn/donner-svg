@@ -1053,8 +1053,7 @@ void ConfigureNumericContext(Registry& registry, Entity target, std::string_view
 }
 
 template <typename Value>
-std::optional<std::string> UnsetStylePropertyFallback(
-    [[maybe_unused]] std::string_view name, [[maybe_unused]] const AnimationValueContext& context) {
+std::optional<std::string> UnsetStylePropertyFallback([[maybe_unused]] std::string_view name) {
   if constexpr (std::is_same_v<Value, StrokeDasharray> || std::is_same_v<Value, Reference> ||
                 std::is_same_v<Value, std::vector<TextShadow>>) {
     return "none";
@@ -1063,10 +1062,6 @@ std::optional<std::string> UnsetStylePropertyFallback(
       return "auto";
     }
     return name == "path-length" ? std::optional<std::string>("none") : std::nullopt;
-  } else if constexpr (std::is_same_v<Value, css::Color>) {
-    return (name == "text-decoration-color" || name == "text-emphasis-color")
-               ? std::optional<std::string>(context.currentColor.toHexString())
-               : std::nullopt;
   }
   return std::nullopt;
 }
@@ -1083,7 +1078,7 @@ template <typename PropertyType>
     result = SerializeValue(*value, context, &budget);
   } else {
     using Value = std::remove_cvref_t<decltype(*property.getStoredValue())>;
-    result = UnsetStylePropertyFallback<Value>(property.name, context);
+    result = UnsetStylePropertyFallback<Value>(property.name);
   }
 }
 
@@ -1188,9 +1183,15 @@ std::string_view VerticalAlignBaselineKeyword(DominantBaseline baseline) {
   }
 }
 
+/// @return The value of `vertical-align`, or an empty string if it cannot name the baseline, such
+/// as `hanging`. The longhands then keep their values.
 std::string SerializeVerticalAlignShorthand(const PropertyRegistry& properties) {
-  const std::string_view alignment = VerticalAlignBaselineKeyword(
-      properties.alignmentBaseline.get().value_or(DominantBaseline::Auto));
+  const DominantBaseline baseline =
+      properties.alignmentBaseline.get().value_or(DominantBaseline::Auto);
+  const std::string_view alignment = VerticalAlignBaselineKeyword(baseline);
+  if (alignment.empty() && baseline != DominantBaseline::Auto) {
+    return {};
+  }
   const BaselineShift shift = properties.baselineShift.get().value_or(BaselineShift());
   const bool shiftIsZero = shift.keyword == BaselineShiftKeyword::Length &&
                            !shift.length.hasMathExpr() && shift.length.value == 0.0;
@@ -1204,6 +1205,7 @@ std::string SerializeVerticalAlignShorthand(const PropertyRegistry& properties) 
   return alignment.empty() ? shiftText : std::string(alignment) + " " + shiftText;
 }
 
+/// Keeps `currentColor` as a keyword, because each `<use>` of the element has its own.
 std::optional<std::string> SerializeTextEmphasisShorthand(const PropertyRegistry& properties,
                                                           const AnimationValueContext& context,
                                                           AnimationResourceBudget* budget) {
@@ -1214,7 +1216,8 @@ std::optional<std::string> SerializeTextEmphasisShorthand(const PropertyRegistry
   }
   if (const auto color = properties.textEmphasisColor.get()) {
     *style += " ";
-    *style += color->resolve(context.currentColor, 1).toHexString();
+    *style += color->isCurrentColor() ? "currentColor"
+                                      : color->resolve(context.currentColor, 1).toHexString();
   }
   return style;
 }
