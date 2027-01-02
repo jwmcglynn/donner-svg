@@ -284,8 +284,7 @@ test("graph browser targets declare each project and all imports used by its spe
     const project = /project = "([^"]+)"/.exec(body)[1];
     const specs = [.../specs = \[([^\]]+)\]/.exec(body)[1].matchAll(/"([^"]+)"/g)].map(([, file]) => file);
     if (/^ {4}remote_only = True,/m.test(body)) {
-      remoteOnly.push({ name, project, specs });
-      assert.match(body, /package = "\/\/donner\/editor\/wasm:_wasm_web_package_for_jspi_startup"/);
+      remoteOnly.push({ name, project, specs, package: /package = "([^"]+)"/.exec(body)[1] });
     } else {
       projects.set(project, [...(projects.get(project) || []), ...specs]);
     }
@@ -304,8 +303,20 @@ test("graph browser targets declare each project and all imports used by its spe
     name: "chromium_editor_jspi_startup_test",
     project: "chromium-default",
     specs: ["boot-presentation.spec.ts", "jspi-capability.spec.ts"],
-  }]);
-  assert.ok(require("./playwright.config.js").testIgnore.includes("jspi-capability.spec.ts"));
+    package: "//donner/editor/wasm:_wasm_web_package_for_jspi_startup",
+  }, ...[
+    ["chromium", "chromium-default"],
+    ["firefox", "firefox-geode-resize"],
+    ["webkit", "webkit-geode-carousel"],
+  ].map(([browser, project]) => ({
+    name: `${browser}_script_call_stack_test`,
+    project,
+    specs: ["script-call-stack.spec.ts"],
+    package: "//donner/script/tests/wasm:_script_call_stack_package",
+  }))]);
+  for (const spec of ["jspi-capability.spec.ts", "script-call-stack.spec.ts"]) {
+    assert.ok(require("./playwright.config.js").testIgnore.includes(spec));
+  }
   assert.deepEqual([...projects.keys()].sort(), [
     "chromium-default", "composited-chromium", "firefox-composited-invariants", "firefox-geode-resize", "webkit-geode-carousel",
   ]);
@@ -1099,12 +1110,14 @@ test("CI discovers Firefox, WebKit, and real Safari compatibility regressions", 
   );
   assert.match(String(firefox.grep), /animation preview plays/);
   assert.match(String(firefox.grep), /page screenshots keep the canvas/);
+  assert.match(String(firefox.grep), /Preview ends scripts that call without end/);
 
   const webkit = projects.get("webkit-geode-carousel");
   assert.ok(webkit, "missing WebKit Geode carousel project");
   assert.equal(webkit.use.browserName, "webkit");
   assert.equal(webkit.timeout, 90000);
   assert.match(String(webkit.grep), /default editor runtime selection/);
+  assert.match(String(webkit.grep), /Preview ends scripts that call without end/);
   assert.match(
     String(webkit.grep),
     /carousel loads Basic Shapes on the first interactive frame/,
@@ -1784,8 +1797,8 @@ test("only the hosted macOS Perf job reports latency gates without enforcing the
   const workflow = readFileSync(path.join(repositoryRoot, ".github/workflows/perf.yml"), "utf8");
   assert.deepEqual(
     perfMatrixSetting(workflow, "latency_gates"),
-    [["xcode-27", "report"], ["ubuntu-24.04", "enforce"]],
-    "only the GitHub-hosted macOS entry, which runs the browser lane, may report gate misses",
+    [["xcode-27", "report"], ["xcode-27", "report"], ["ubuntu-24.04", "enforce"]],
+    "only the GitHub-hosted macOS entries, one of which runs the browser tests, may report gate misses",
   );
   assertPerfFlag(
     workflow,
@@ -1794,7 +1807,7 @@ test("only the hosted macOS Perf job reports latency gates without enforcing the
   const summaryStep = perfStep(workflow, "Summarize interaction latency gates");
   assert.ok(
     summaryStep.includes(
-      "if: ${{ !cancelled() && matrix.target_tag == 'perf' && steps.perf.outcome != 'skipped' }}",
+      "if: ${{ !cancelled() && matrix.row == 'browser' && steps.perf.outcome != 'skipped' }}",
     ),
     "the summary must also follow a failed test step",
   );
@@ -2118,7 +2131,7 @@ test("only the hosted macOS Perf job reports the completion checks without enfor
   const workflow = readFileSync(path.join(repositoryRoot, ".github/workflows/perf.yml"), "utf8");
   assert.deepEqual(
     perfMatrixSetting(workflow, "completion_checks"),
-    [["xcode-27", "report"], ["ubuntu-24.04", "enforce"]],
+    [["xcode-27", "report"], ["xcode-27", "report"], ["ubuntu-24.04", "enforce"]],
   );
   assertPerfFlag(
     workflow,

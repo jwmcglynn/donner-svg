@@ -815,8 +815,9 @@ ToolCallResult EditorControlSession::dragSelector(const json& arguments) {
 
   if (selectionMode == "direct") {
     app_.setSelection(*element);
-    std::array<Box2d, 1> selectionBounds{*bounds};
-    if (!selectTool_->tryStartRedragOnSelected(app_, start, MouseModifiers{}, selectionBounds)) {
+    const std::array<Box2d, 1> selectionBounds{*bounds};
+    if (!selectTool_->tryStartRedragOnSelected(app_, start, MouseModifiers{},
+                                               SelectionBoxes{selectionBounds, selectionBounds})) {
       return MakeErrorResult("direct drag setup failed for selector: " + selector);
     }
   } else if (selectionMode == "hit_test") {

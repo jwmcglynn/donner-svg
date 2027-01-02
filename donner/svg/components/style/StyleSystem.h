@@ -158,7 +158,7 @@ public:
   StyleResourceBudget(const StyleResourceBudget& document, Limits share)
       : externalMeasureGeometryExhausted_(document.externalMeasureGeometryExhausted_),
         externalResourceWarning_(document.externalResourceWarning_),
-        variableLimitWarning_(document.variableLimitWarning_),
+        limitWarning_(document.limitWarning_),
         limits_(document.remainingWorkLimits(share)),
         selectorTraversal_(document.selectorTraversal().share(limits_.selectorTraversalSteps)),
         rejected_(document.rejected()),
@@ -211,7 +211,8 @@ public:
         externalMeasureGeometryExhausted_(other.externalMeasureGeometryExhausted_),
         occurrenceTextCopyBytes_(other.occurrenceTextCopyBytes_),
         externalResourceWarning_(other.externalResourceWarning_),
-        variableLimitWarning_(other.variableLimitWarning_),
+        limitWarning_(other.limitWarning_),
+        limitUnreported_(other.limitUnreported_),
         aggregateWork_(other.aggregateWork_),
         limits_(other.limits_),
         selectorTraversal_(std::move(other.selectorTraversal_)),
@@ -404,11 +405,24 @@ public:
   /// Return true once per frame when an unsupported inherited resource needs a diagnostic.
   bool reportExternalResourceWarning() { return !std::exchange(externalResourceWarning_, true); }
 
-  /// Return true for the first variable expansion refusal of the pass.
-  bool reportVariableLimitWarning() {
-    return aggregateWork_ ? aggregateWork_->reportVariableLimitWarning()
-                          : !std::exchange(variableLimitWarning_, true);
+  /// Notes a refusal of style work, and returns whether to warn about it. That is so for the first
+  /// refusal of a draw. If \p sink is disabled, a later draw has to warn.
+  bool reportLimitWarning(const ParseWarningSink& sink) {
+    if (aggregateWork_) {
+      return aggregateWork_->reportLimitWarning(sink);
+    }
+    limitUnreported_ = !sink.isEnabled();
+    return sink.isEnabled() && !std::exchange(limitWarning_, true);
   }
+
+  /// Whether the computed styles lack something that no warning told about.
+  [[nodiscard]] bool isLimitUnreported() const { return limitUnreported_; }
+
+  /// Forget a refusal that had no warning, because the computed styles it belongs to are gone.
+  void forgetUnreportedLimit() { limitUnreported_ = false; }
+
+  /// Let the next refusal warn again.
+  void allowLimitWarning() { limitWarning_ = false; }
 
   /// Work charged in one render operation, and whether any was refused. The bytes that computed
   /// styles retain are not part of it.
@@ -440,8 +454,15 @@ public:
   /// Set a frame-wide aggregate work allowance while an external-use scope is active.
   void setAggregateWorkBudget(StyleResourceBudget* budget) { aggregateWork_ = budget; }
 
-  /// Reset traversal, match/declaration counters and local refusal; retained bytes remain.
+  /// Reset for another render operation; retained bytes remain.
   void reset() {
+    resetWork();
+    allowLimitWarning();
+  }
+
+  /// Reset traversal, match/declaration counters and local refusal for another style pass of the
+  /// same draw.
+  void resetWork() {
     selectorTraversal_.reset();
     ruleElementMatches_ = 0;
     declarationApplications_ = 0;
@@ -455,7 +476,6 @@ public:
     externalMeasureGeometryExhausted_ = false;
     occurrenceTextCopyBytes_ = 0;
     externalResourceWarning_ = false;
-    variableLimitWarning_ = false;
   }
 
   /// Charge one rule-to-element match, or latch rejection when a limit has been reached.
@@ -622,7 +642,8 @@ private:
   bool externalMeasureGeometryExhausted_ = false;
   std::size_t occurrenceTextCopyBytes_ = 0;
   bool externalResourceWarning_ = false;
-  bool variableLimitWarning_ = false;
+  bool limitWarning_ = false;
+  bool limitUnreported_ = false;
   StyleResourceBudget* aggregateWork_ = nullptr;
   Limits limits_;
   css::SelectorTraversalBudget selectorTraversal_;
@@ -1115,6 +1136,16 @@ public:
 
   /** Refresh whole-document styles once for public pre-render queries after a non-local edit. */
   static void preparePendingStylesForPublicQuery(Registry& registry);
+
+  /// Lets the next refusal of style work warn again.
+  /// @param registry Document registry.
+  static void beginDraw(Registry& registry);
+
+  /// Warns about a limit that a style query before this draw reached, unless this draw has warned
+  /// already.
+  /// @param registry Document registry.
+  /// @param warningSink Receives the warning.
+  static void reportUnreportedLimit(Registry& registry, ParseWarningSink& warningSink);
 
   /**
    * Discard every computed style and its retained style budget to restyle the whole document,

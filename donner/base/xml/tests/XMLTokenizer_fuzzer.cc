@@ -2,10 +2,16 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
+#include <fstream>
+#include <iterator>
+#include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
+#include "donner/base/tests/Runfiles.h"
 #include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/XMLTokenizer.h"
 
@@ -34,8 +40,40 @@ private:
   std::size_t bitOffset_ = 0;
 };
 
-[[noreturn]] void FuzzInvariantFailed() {
+/// Prints the \p expectation that does not hold, then aborts.
+[[noreturn]] void FuzzInvariantFailed(const char* expectation) {
+  std::fprintf(stderr, "xml tokenizer fuzzer: expected %s\n", expectation);
   std::abort();
+}
+
+/// Reads `xml_tokenizer_corpus/basic.svg` once so the fuzzer can assert that the corpus seed is
+/// tokenized from its first byte rather than sliced by control-byte parsing.
+const std::string& BasicSvgSeed() {
+  static const std::string bytes = [] {
+    const std::string path =
+        Runfiles::instance().Rlocation("donner/base/xml/tests/xml_tokenizer_corpus/basic.svg");
+    std::ifstream file(path, std::ios::binary);
+    std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    if (content.empty()) {
+      FuzzInvariantFailed("to read xml_tokenizer_corpus/basic.svg");
+    }
+    return content;
+  }();
+  return bytes;
+}
+
+/// Aborts if \p fullInput is `basic.svg` and was not tokenized from byte 0 starting with its XML
+/// declaration.
+void CheckBasicSvgTokenized(std::string_view fullInput, std::string_view source,
+                            const std::optional<XMLToken>& firstToken) {
+  if (fullInput != BasicSvgSeed()) {
+    return;
+  }
+  if (source != fullInput || !firstToken.has_value() ||
+      firstToken->type != XMLTokenType::XmlDeclaration || firstToken->range.start.offset != 0 ||
+      firstToken->text(source) != "<?xml version=\"1.0\"?>") {
+    FuzzInvariantFailed("the first token of basic.svg to be its XML declaration at offset 0");
+  }
 }
 
 std::string_view PickAttributeName(BitStream& bits) {
@@ -45,6 +83,45 @@ std::string_view PickAttributeName(BitStream& bits) {
   return kAttributeNames[bits.consumeBits(3) % kAttributeNames.size()];
 }
 
+/// Validates that \p token advances \p previousEnd without gaps and stays within \p source.
+std::string_view CheckTokenBounds(const XMLToken& token, std::string_view source,
+                                  std::size_t& previousEnd) {
+  if (!token.range.start.offset || !token.range.end.offset) {
+    FuzzInvariantFailed("each token to have a start and an end offset");
+  }
+  const std::size_t start = token.range.start.offset.value();
+  const std::size_t end = token.range.end.offset.value();
+  if (start > end || start != previousEnd || end > source.size()) {
+    FuzzInvariantFailed(
+        "each token to start at the end of the one before and to end in the source");
+  }
+  previousEnd = end;
+  const std::string_view text = token.text(source);
+  if (text.size() != end - start) {
+    FuzzInvariantFailed("the text of a token to be as long as its range");
+  }
+  return text;
+}
+
+struct SplitFuzzerInput {
+  BitStream bits;
+  std::string_view source;
+};
+
+/// Splits raw fuzzer bytes into optional control bits and the XML source to tokenize. Inputs
+/// starting with `<` are real XML/SVG documents and are tokenized from byte 0 with no control
+/// prefix; other inputs use byte 0 as a control-byte count.
+SplitFuzzerInput SplitInput(const uint8_t* data, std::size_t size) {
+  if (data[0] == '<') {
+    return {BitStream(nullptr, 0), std::string_view(reinterpret_cast<const char*>(data), size)};
+  }
+  const std::size_t controlSize = data[0] % size;
+  const std::size_t availableControlSize = std::min<std::size_t>(controlSize, size - 1);
+  const char* sourceData = reinterpret_cast<const char*>(data + 1 + availableControlSize);
+  const std::size_t sourceSize = size - 1 - availableControlSize;
+  return {BitStream(data + 1, availableControlSize), std::string_view(sourceData, sourceSize)};
+}
+
 }  // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
@@ -52,35 +129,21 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     return 0;
   }
 
-  const std::size_t controlSize = data[0] % size;
-  const uint8_t* controlData = data + 1;
-  const std::size_t availableControlSize = std::min<std::size_t>(controlSize, size - 1);
-  BitStream bits(controlData, availableControlSize);
-
-  const char* sourceData = reinterpret_cast<const char*>(data + 1 + availableControlSize);
-  const std::size_t sourceSize = size - 1 - availableControlSize;
-  const std::string_view source(sourceData, sourceSize);
+  const std::string_view fullInput(reinterpret_cast<const char*>(data), size);
+  SplitFuzzerInput split = SplitInput(data, size);
+  BitStream& bits = split.bits;
+  const std::string_view source = split.source;
 
   std::vector<FileOffset> elementStartOffsets;
   std::vector<XMLToken> recordedTokens;
+  std::optional<XMLToken> firstToken;
   std::size_t previousEnd = 0;
 
   Tokenize(source, [&](XMLToken token) {
-    if (!token.range.start.offset || !token.range.end.offset) {
-      FuzzInvariantFailed();
+    if (!firstToken.has_value()) {
+      firstToken = token;
     }
-
-    const std::size_t start = token.range.start.offset.value();
-    const std::size_t end = token.range.end.offset.value();
-    if (start > end || start != previousEnd || end > source.size()) {
-      FuzzInvariantFailed();
-    }
-    previousEnd = end;
-
-    const std::string_view text = token.text(source);
-    if (text.size() != end - start) {
-      FuzzInvariantFailed();
-    }
+    const std::string_view text = CheckTokenBounds(token, source, previousEnd);
 
     if (token.type == XMLTokenType::TagOpen && text == "<") {
       elementStartOffsets.push_back(token.range.start);
@@ -97,8 +160,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     }
   });
   if (previousEnd != source.size()) {
-    FuzzInvariantFailed();
+    FuzzInvariantFailed("the tokens to cover the whole source");
   }
+  CheckBasicSvgTokenized(fullInput, source, firstToken);
 
   (void)recordedTokens;
   return 0;

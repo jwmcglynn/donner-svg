@@ -145,6 +145,10 @@ struct RenderTreeState {
   /// True when stale text-query geometry was retired for the current pre-render styles.
   bool preRenderTextGeometryCurrent = false;
 
+  /// True if a limit dropped rules of an author style sheet that applies, or left out an `@import`
+  /// of one. Each style pass sets this. The rules can have been for any element.
+  bool lacksStylesheetRules = false;
+
   /// True if the render tree has been built at least once.
   bool hasBeenBuilt = false;
 

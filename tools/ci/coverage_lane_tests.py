@@ -81,7 +81,8 @@ class LaneScriptTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         disk = ["df", "-h", "/", "/workspace", "/runner-temp"]
         self.assertEqual(calls, [disk, ["tools/coverage.sh", "--quiet", "--no-html",
-                                        "//donner/...", "//examples/..."], disk])
+                                        "--remote-cache", "//donner/...", "//examples/..."],
+                                 disk])
         self.assertIn("Coverage targets:\n  //donner/...\n  //examples/...\n", result.stdout)
         self.assertEqual(result.stdout.count("::group::"), 2)
 
@@ -90,7 +91,7 @@ class LaneScriptTest(unittest.TestCase):
                                   COVERAGE_TARGETS="//donner/...")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls[1], ["tools/coverage.sh", "--quiet", "--no-html",
-                                    "//donner/base/..."])
+                                    "--remote-cache", "//donner/base/..."])
 
     def test_an_all_skipped_run_fails_the_lane(self):
         result, _ = self._run("coverage_lane.sh", SKIP_MARKER="1", COVERAGE_TARGETS="//donner/...")

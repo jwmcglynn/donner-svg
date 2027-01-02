@@ -161,6 +161,38 @@ TEST(EditorShellTest, SharedDefinitionFocusDimsOtherArtworkAndKeepsInstancesBrig
   }
 }
 
+TEST(EditorShellTest, PressBetweenTheShapeAndItsStrokedBoxKeepsTheSelection) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  // The round join leaves the corner of the stroked box unpainted, so a hit test there finds only
+  // the background.
+  EditorShell shell(window, OptionsWithSource(R"svg(
+<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+  <rect id="background" width="100" height="100" fill="white"/>
+  <rect id="target" x="34" y="34" width="32" height="32" fill="red" stroke="black"
+        stroke-width="32" stroke-linejoin="round"/>
+</svg>)svg"));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const auto target = app.document().document().querySelector("#target");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  app.setSelection(*target);
+  RunFramesUntilDisplayedSelectionBounds(window, shell);
+
+  const Vector2d press = shell.viewportForReadback().documentToScreen(Vector2d(20, 20));
+  const ImVec2 mouse(static_cast<float>(press.x), static_cast<float>(press.y));
+  RunFrameWithMouse(window, shell, mouse, /*mouseDown=*/false);
+  for (const tests::HangGuard guard;
+       !EditorShellTestAccess::SelectToolIsDragging(shell) && guard.active();) {
+    RunFrameWithMouse(window, shell, mouse, /*mouseDown=*/true);
+  }
+  EXPECT_TRUE(EditorShellTestAccess::SelectToolIsDragging(shell));
+  EXPECT_THAT(app.selectedElements(), testing::ElementsAre(*target));
+  RunFrameWithMouse(window, shell, mouse, /*mouseDown=*/false);
+}
+
 TEST(EditorShellTest, GroupIsolationCutoutFollowsEachPresentedDragPose) {
   gui::EditorWindow window(TestWindowOptions({
       .title = "Group isolation moving cutout",

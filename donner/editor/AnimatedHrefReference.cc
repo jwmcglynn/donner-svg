@@ -12,6 +12,7 @@ namespace donner::editor {
 namespace {
 
 constexpr std::string_view kSvgNamespace = "http://www.w3.org/2000/svg";
+constexpr std::string_view kXLinkNamespace = "http://www.w3.org/1999/xlink";
 constexpr std::string_view kWhitespace = " \t\n\r\f";
 
 /// Whether \p name separates its entries with `;`.
@@ -46,6 +47,19 @@ bool HoldsAnimationValue(const xml::XMLQualifiedNameRef& tag,
          (name.name == "values" || name.name == "from" || name.name == "by");
 }
 
+/// Whether \p attributeName of the animation \p element is `href`, or `href` in the XLink namespace
+/// with any prefix. `xlink` needs no declaration.
+bool IsHrefTarget(const xml::XMLNode& element, std::string_view attributeName) {
+  const std::size_t colon = attributeName.find(':');
+  if (colon == std::string_view::npos) {
+    return attributeName == "href";
+  }
+  const std::string_view prefix = attributeName.substr(0, colon);
+  const std::optional<RcString> uri = element.getNamespaceUri(RcString(prefix));
+  return attributeName.substr(colon + 1) == "href" &&
+         (uri ? *uri == kXLinkNamespace : prefix == "xlink");
+}
+
 }  // namespace
 
 bool IsAnimatedHrefAttribute(const xml::XMLNode& element, const xml::XMLQualifiedNameRef& name) {
@@ -57,7 +71,7 @@ bool IsAnimatedHrefAttribute(const xml::XMLNode& element, const xml::XMLQualifie
     return false;
   }
   const std::optional<RcString> target = element.getAttribute("attributeName");
-  return target.has_value() && (*target == "href" || *target == "xlink:href") &&
+  return target.has_value() && IsHrefTarget(element, *target) &&
          element.getNamespaceUri(tag.namespacePrefix) == kSvgNamespace;
 }
 
