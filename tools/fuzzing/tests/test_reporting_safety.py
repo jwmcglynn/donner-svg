@@ -23,6 +23,7 @@ sys.path.insert(0, str(TOOLS))
 
 from manage_corpus import minimize_target
 from run_continuous_fuzz import FuzzerTarget
+from tests.tool_test_case import FAKE_FUZZER_START, HOST_PATH
 
 LABEL = "//donner/test:parser_fuzzer_bin"
 TOKEN = "token-of-the-reporter"
@@ -95,7 +96,7 @@ if github["answer"] == "url":
 """
 
 # Runs the program behind "--" with the environment of --setenv only.
-FAKE_BWRAP = """#!/bin/bash
+FAKE_BWRAP = FAKE_FUZZER_START + """
 environment=()
 while [ "$1" != -- ]; do
     [ "$1" = --setenv ] && environment+=("$2=$3")
@@ -107,7 +108,7 @@ exec env -i "${environment[@]}" "$@"
 
 # Crashes when the input says so: each line of the input is a line of its report.
 # With an artifact prefix it is a fuzzing run, which leaves what the seed file tells it.
-FAKE_FUZZER = """#!/bin/sh
+FAKE_FUZZER = FAKE_FUZZER_START + """
 echo "fuzzer ${GH_TOKEN:-none}" >> "${0%/*}/tokens"
 for argument in "$@"; do
     case "$argument" in
@@ -241,7 +242,7 @@ class FuzzingToolsTest(unittest.TestCase):
         return run
 
     def environment(self, **changes: str) -> dict[str, str]:
-        return {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.home),
+        return {"PATH": f"{self.bin}:{HOST_PATH}", "HOME": str(self.home),
                 "TEST_LOG": str(self.log), "GH_TOKEN": TOKEN,
                 "PYTHONPYCACHEPREFIX": str(self.shared / "pycache"),
                 "FUZZ_SANDBOX": "1", "FUZZ_STATE_DIR": str(self.state),
@@ -408,7 +409,7 @@ class FuzzingToolsTest(unittest.TestCase):
         self.assertEqual(output.count("kept here"), len(inputs), output)
 
     def test_crash_that_differs_between_replays_is_not_filed(self):
-        self.script(self.fuzzer, """#!/bin/sh
+        self.script(self.fuzzer, FAKE_FUZZER_START + """
 count="$(dirname "$0")/count"
 echo >> "$count"
 echo "==1==ERROR: AddressSanitizer: SEGV on unknown address" >&2
@@ -515,7 +516,7 @@ exit 77
         (self.bin / "bwrap").unlink()
         (self.bin / "bwrap").symlink_to(bubblewrap)
         (self.home / "secret").write_text("secret")
-        self.script(self.fuzzer, f"""#!/bin/sh
+        self.script(self.fuzzer, FAKE_FUZZER_START + f"""
 seen=Nothing
 [ -e "{self.home}/secret" ] && seen="$seen"Home
 [ -e "{self.repo}/.git/config" ] && seen="$seen"Git

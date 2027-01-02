@@ -11,7 +11,7 @@ from unittest import mock
 import sys
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from tests.tool_test_case import ToolTestCase
+from tests.tool_test_case import FAKE_FUZZER_START, ToolTestCase
 from run_continuous_fuzz import FuzzerTarget
 from manage_corpus import (
     find_latest_run,
@@ -123,7 +123,7 @@ class TestMinimizeTarget(ToolTestCase):
         # to the first (output) directory
         fake_merge = self.tmp_path / "fake_merge.sh"
         fake_merge.write_text(
-            '#!/bin/bash\n'
+            FAKE_FUZZER_START +
             '# $1 is -merge=1, $2 is output dir, rest are input dirs\n'
             'OUTPUT_DIR="$2"\n'
             'shift 2\n'
@@ -162,7 +162,7 @@ class TestMinimizeTarget(ToolTestCase):
 
         fake_merge = self.tmp_path / "fake_merge.sh"
         fake_merge.write_text(
-            '#!/bin/bash\n'
+            FAKE_FUZZER_START +
             'OUTPUT_DIR="$2"\n'
             'shift 2\n'
             'for dir in "$@"; do\n'
@@ -202,7 +202,7 @@ class TestMinimizeTarget(ToolTestCase):
         # Fake merge that records the command args
         fake_merge = self.tmp_path / "fake_merge.sh"
         fake_merge.write_text(
-            '#!/bin/bash\n'
+            FAKE_FUZZER_START +
             'OUTPUT_DIR="$2"\n'
             'shift 2\n'
             'for dir in "$@"; do\n'
@@ -242,7 +242,7 @@ class TestMinimizeTarget(ToolTestCase):
         (runfiles_dir / "donner").mkdir(parents=True)
         (runfiles_dir / "donner" / "font.ttf").write_bytes(b"font")
         fake_merge.write_text(
-            '#!/bin/bash\n'
+            FAKE_FUZZER_START +
             'if [ -z "${RUNFILES_DIR:-}" ] || [ ! -f "${RUNFILES_DIR}/donner/font.ttf" ]; then\n'
             '    echo "missing runfiles" >&2\n'
             '    exit 1\n'

@@ -3,10 +3,20 @@
 import contextlib
 import functools
 import io
+import os
 from pathlib import Path
+import shlex
 import tempfile
 import unittest
 from unittest import mock
+
+
+# Where the commands of the host are. Not every host has them in /usr/bin and /bin.
+HOST_PATH = os.environ.get("PATH", os.defpath)
+
+# The first lines of a fake fuzzer. The tools start it with a fixed PATH, as a real one, which needs
+# no commands.
+FAKE_FUZZER_START = f"#!/bin/bash\nPATH={shlex.quote(HOST_PATH)}\n"
 
 
 class CapturedOutput:
