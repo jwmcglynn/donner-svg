@@ -154,10 +154,10 @@ EDITOR_BREAKDOWN: tuple[FeatureDefinition, ...] = (
             "donner/editor/ClipboardInterface.h",
             "donner/editor/ImGui*.cc",
             "donner/editor/ImGui*.h",
-            "donner/editor/InMemoryClipboard.h",
             "donner/editor/TracyWrapper.h",
             "donner/editor/tests/ClipboardInterface_tests.cc",
             "donner/editor/tests/EditorWindow_tests.cc",
+            "donner/editor/tests/InMemoryClipboard.h",
         ),
     ),
     FeatureDefinition(
