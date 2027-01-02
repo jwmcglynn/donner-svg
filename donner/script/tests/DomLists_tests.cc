@@ -229,18 +229,21 @@ TEST_F(DomListTest, DetachedItemDoesNotKeepItsElement) {
   EXPECT_THAT(evaluate("item.value"), Eq("2"));
 }
 
-/// Math functions of the items have to fit into the memory limit. `value` takes about 8 KB, so 200
-/// of them are more than the limit, and one is not.
+/// Math functions of the items have to fit into the memory limit. `value` takes about 8 KB, because
+/// it has 257 operations and space for 512. The script keeps 60 of them, so the limit has space for
+/// three more.
 class DomListMemoryTest : public DomBindingsTest, public testing::WithParamInterface<ScriptCase> {
 protected:
   void SetUp() override {
     ScriptOptions options = TestOptions();
-    options.limits.memoryBytes = 1024 * 1024;
+    options.limits.memoryBytes = 512 * 1024;
     load(R"(<text id="text">A</text>)", std::move(options));
     ASSERT_THAT(run("const text = document.getElementById('text');"
                     "const setX = (value) => text.setAttribute('x', value);"
-                    "const value = 'calc(1%' + '*2'.repeat(255) + ')';"
-                    "const readItems = () => Array.from(text.x.baseVal);"),
+                    "const readItems = () => Array.from(text.x.baseVal);"
+                    "const value = 'calc(1%' + '*2'.repeat(128) + ')';"
+                    "setX('0 '.repeat(60)); const kept = readItems(); setX('');"
+                    "for (const item of kept) item.valueAsString = value;"),
                 Eq(std::nullopt));
   }
 };
@@ -253,12 +256,12 @@ TEST_P(DomListTooMuchMemoryTest, EndsTheScript) {
 
 INSTANTIATE_TEST_SUITE_P(
     Limit, DomListTooMuchMemoryTest,
-    testing::Values(ScriptCase{"NewItems", "setX((value + ' ').repeat(200)); readItems();"},
+    testing::Values(ScriptCase{"NewItems", "setX((value + ' ').repeat(5)); readItems();"},
                     ScriptCase{"ItemsWithNewValues",
-                               "setX('0 '.repeat(200)); const items = readItems();"
-                               "setX((value + ' ').repeat(200)); text.x.baseVal.length;"},
+                               "setX('0 '.repeat(5)); const items = readItems();"
+                               "setX((value + ' ').repeat(5)); text.x.baseVal.length;"},
                     ScriptCase{"DetachedItems",
-                               "setX('0 '.repeat(200)); const items = readItems(); setX('');"
+                               "setX('0 '.repeat(5)); const items = readItems(); setX('');"
                                "for (const item of items) item.valueAsString = value;"}),
     [](const auto& info) { return std::string(info.param.name); });
 
@@ -271,10 +274,9 @@ TEST_P(DomListFreedMemoryTest, DoesNotCount) {
 INSTANTIATE_TEST_SUITE_P(
     Limit, DomListFreedMemoryTest,
     testing::Values(ScriptCase{"ReplacedValues",
-                               "setX('0'); const [item] = readItems(); setX('');"
-                               "for (let i = 0; i < 200; ++i) item.valueAsString = value;"},
+                               "for (let i = 0; i < 5; ++i) kept[0].valueAsString = value;"},
                     ScriptCase{"FreedItems",
-                               "for (let i = 0; i < 200; ++i) {"
+                               "for (let i = 0; i < 5; ++i) {"
                                "  setX('0'); const [item] = readItems(); setX('');"
                                "  item.valueAsString = value; }"}),
     [](const auto& info) { return std::string(info.param.name); });
