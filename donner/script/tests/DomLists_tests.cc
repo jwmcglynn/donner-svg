@@ -173,6 +173,16 @@ INSTANTIATE_TEST_SUITE_P(
                        "false,50px"}),
     CaseName);
 
+/// The parser of the attribute refuses a longer list as a whole, so the size of the text does not
+/// decide how much memory the values take.
+TEST_F(DomListTest, ListHasAtMost16384Items) {
+  EXPECT_THAT(evaluate("[16384, 16385].map((count) => {"
+                       "    text.setAttribute('x', '0 '.repeat(count));"
+                       "    text.setAttribute('rotate', '0 '.repeat(count));"
+                       "    return [text.x.baseVal.length, text.rotate.baseVal.length]; })"),
+              Eq("16384,16384,0,0"));
+}
+
 TEST_F(DomListTest, ItemsShowAChangeByTheProgram) {
   svg::SVGElement text = document->getElementById("text").value();
   ASSERT_THAT(text.setAttribute("x", "4 5"), Succeeds());
