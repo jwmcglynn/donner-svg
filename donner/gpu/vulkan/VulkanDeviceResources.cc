@@ -63,7 +63,7 @@ Status VulkanDevice::onCreateTexture(uint32_t slotIndex, const TextureDescriptor
   imageInfo.arrayLayers = 1;
   imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
   imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
-  imageInfo.usage = internal::ToVkImageUsage(descriptor.usage);
+  imageInfo.usage = internal::ToVkImageUsage(descriptor.usage, descriptor.format);
   imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
   imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
   if (const VkResult result =
@@ -191,7 +191,7 @@ Status VulkanDevice::onCreateTextureView(uint32_t slotIndex, uint32_t textureSlo
       VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT |
       VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
       VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
-  if ((internal::ToVkImageUsage(texture->usage) & kViewableImageUsage) == 0) {
+  if ((internal::ToVkImageUsage(texture->usage, texture->format) & kViewableImageUsage) == 0) {
     internal::SetSlot(impl_->textureViews, slotIndex,
                       std::optional<Impl::TextureViewRecord>(
                           Impl::TextureViewRecord{VK_NULL_HANDLE, textureSlotIndex}));
@@ -203,7 +203,7 @@ Status VulkanDevice::onCreateTextureView(uint32_t slotIndex, uint32_t textureSlo
   viewInfo.image = texture->image;
   viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
   viewInfo.format = internal::ToVkFormat(texture->format);
-  viewInfo.subresourceRange = internal::FullColorRange();
+  viewInfo.subresourceRange = internal::FullSubresourceRange(texture->format);
   VkImageView view = VK_NULL_HANDLE;
   if (const VkResult result =
           impl_->api->vkCreateImageView(impl_->device, &viewInfo, nullptr, &view);
@@ -533,12 +533,15 @@ Status VulkanDevice::onCreateRenderPipeline(uint32_t slotIndex,
   // compatible with this one.
   std::vector<VkAttachmentDescription> attachments;
   std::vector<VkAttachmentReference> colorRefs;
-  internal::BuildCompatibilityAttachments(descriptor.fragment, attachments, colorRefs);
+  std::optional<VkAttachmentReference> depthRef;
+  internal::BuildCompatibilityAttachments(descriptor.fragment, descriptor.depthStencil, attachments,
+                                          colorRefs, depthRef);
 
   VkSubpassDescription subpass = {};
   subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
   subpass.colorAttachmentCount = static_cast<uint32_t>(colorRefs.size());
   subpass.pColorAttachments = colorRefs.data();
+  subpass.pDepthStencilAttachment = depthRef ? &(*depthRef) : nullptr;
 
   VkRenderPassCreateInfo renderPassInfo = {};
   renderPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
@@ -615,6 +618,16 @@ Status VulkanDevice::onCreateRenderPipeline(uint32_t slotIndex,
   colorBlend.attachmentCount = static_cast<uint32_t>(blendAttachments.size());
   colorBlend.pAttachments = blendAttachments.data();
 
+  VkPipelineDepthStencilStateCreateInfo depthStencilState = {};
+  depthStencilState.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+  if (descriptor.depthStencil) {
+    depthStencilState.depthTestEnable = VK_TRUE;
+    depthStencilState.depthWriteEnable =
+        descriptor.depthStencil->depthWriteEnabled ? VK_TRUE : VK_FALSE;
+    depthStencilState.depthCompareOp =
+        internal::ToVkCompareOp(descriptor.depthStencil->depthCompare);
+  }
+
   const VkDynamicState dynamicStates[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
   VkPipelineDynamicStateCreateInfo dynamicState = {};
   dynamicState.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
@@ -630,6 +643,7 @@ Status VulkanDevice::onCreateRenderPipeline(uint32_t slotIndex,
   pipelineInfo.pViewportState = &viewportState;
   pipelineInfo.pRasterizationState = &rasterization;
   pipelineInfo.pMultisampleState = &multisample;
+  pipelineInfo.pDepthStencilState = descriptor.depthStencil ? &depthStencilState : nullptr;
   pipelineInfo.pColorBlendState = &colorBlend;
   pipelineInfo.pDynamicState = &dynamicState;
   pipelineInfo.layout = layout->layout;

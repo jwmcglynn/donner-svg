@@ -2989,4 +2989,46 @@ TEST(BrowserDevice, WaitingForMappingAttributesYieldsToGpuReadbackSuspendKind) {
   EXPECT_EQ(totals.countByKind[static_cast<std::size_t>(SuspendKind::TileYield)], 0u);
 }
 
+TEST(BrowserDeviceTests, ForwardsDepthStencilPipelineAndRenderPassAttachment) {
+  BrowserFixture fixture = MakeDevice();
+  const Texture color = GetResultOrFail(fixture.device->createTexture(TextureDescriptor{
+      "color", Extent2d{4, 4}, TextureFormat::RGBA8Unorm, TextureUsage::RenderAttachment}));
+  const TextureView colorView =
+      GetResultOrFail(fixture.device->createTextureView(color, TextureViewDescriptor{"cv"}));
+  const Texture depth = GetResultOrFail(fixture.device->createTexture(TextureDescriptor{
+      "depth", Extent2d{4, 4}, TextureFormat::Depth32Float, TextureUsage::RenderAttachment}));
+  const TextureView depthView =
+      GetResultOrFail(fixture.device->createTextureView(depth, TextureViewDescriptor{"dv"}));
+  const ShaderModule shader = GetResultOrFail(fixture.device->createShaderModule(
+      ShaderModuleDescriptor{"s", "@vertex fn v(){} @fragment fn f(){}", ShaderSourceKind::Wgsl}));
+  const PipelineLayout layout =
+      GetResultOrFail(fixture.device->createPipelineLayout(PipelineLayoutDescriptor{"pl", {}}));
+  RenderPipelineDescriptor pipeDesc;
+  pipeDesc.label = "depth-pipe";
+  pipeDesc.layout = layout;
+  pipeDesc.vertex = VertexState{shader, "v", {}};
+  pipeDesc.fragment = FragmentState{shader, "f", {ColorTargetState{TextureFormat::RGBA8Unorm}}};
+  pipeDesc.depthStencil =
+      DepthStencilState{TextureFormat::Depth32Float, true, CompareFunction::LessEqual};
+  const RenderPipeline pipeline = GetResultOrFail(fixture.device->createRenderPipeline(pipeDesc));
+
+  ASSERT_TRUE(fixture.bridge->lastRenderPipeline.has_value());
+  ASSERT_TRUE(fixture.bridge->lastRenderPipeline->depthStencil.has_value());
+  EXPECT_EQ(fixture.bridge->lastRenderPipeline->depthStencil->formatCode, 5u);
+  EXPECT_TRUE(fixture.bridge->lastRenderPipeline->depthStencil->depthWriteEnabled);
+  EXPECT_EQ(fixture.bridge->lastRenderPipeline->depthStencil->depthCompareCode, 4u);
+
+  auto encoder = GetResultOrFail(fixture.device->createCommandEncoder());
+  RenderPassEncoder* pass = GetResultOrFail(encoder->beginRenderPass(RenderPassDescriptor{
+      "depth-pass",
+      {RenderPassColorAttachment{colorView, LoadOp::Clear, StoreOp::Store, {0, 0, 0, 1}}},
+      RenderPassDepthStencilAttachment{depthView, LoadOp::Clear, StoreOp::Store, 1.0f}}));
+  ASSERT_THAT(pass->setPipeline(pipeline), IsOk());
+  ASSERT_THAT(pass->end(), IsOk());
+  CommandBuffer cmd = GetResultOrFail(encoder->finish());
+  ASSERT_THAT(fixture.device->submit(std::move(cmd)), IsOk());
+
+  EXPECT_THAT(*fixture.bridge->calls, testing::Contains(testing::HasSubstr("depth=(view=")));
+}
+
 }  // namespace donner::gpu::browser

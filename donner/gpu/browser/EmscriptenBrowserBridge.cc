@@ -101,6 +101,9 @@ int donner_gpu_render_pipeline_color_target(
     unsigned int colorSrcFactor, unsigned int colorDstFactor, unsigned int colorOperation,
     unsigned int alphaSrcFactor, unsigned int alphaDstFactor, unsigned int alphaOperation,
     unsigned int writeMaskBits);
+int donner_gpu_render_pipeline_depth_stencil(unsigned int device, unsigned int formatCode,
+                                             unsigned int depthWriteEnabled,
+                                             unsigned int depthCompareCode);
 int donner_gpu_render_pipeline_finish(unsigned int device, unsigned int id);
 
 int donner_gpu_create_compute_pipeline(unsigned int device, unsigned int id, unsigned int layoutId,
@@ -121,6 +124,9 @@ int donner_gpu_render_pass_attachment(unsigned int device, unsigned int viewId,
                                       unsigned int loadOpCode, unsigned int storeOpCode,
                                       double clearRed, double clearGreen, double clearBlue,
                                       double clearAlpha);
+int donner_gpu_render_pass_depth_attachment(unsigned int device, unsigned int viewId,
+                                            unsigned int loadOpCode, unsigned int storeOpCode,
+                                            double clearDepth);
 int donner_gpu_begin_render_pass_finish(unsigned int device);
 int donner_gpu_end_render_pass(unsigned int device);
 int donner_gpu_begin_compute_pass(unsigned int device);
@@ -834,6 +840,18 @@ BridgeStatus EmscriptenBrowserBridge::createRenderPipeline(
     }
   }
 
+  if (request.depthStencil) {
+    if (const BridgeStatus status =
+            StatusFromBrowser(CallBrowserGpu<donner_gpu_render_pipeline_depth_stencil,
+                                             BrowserGpuOperationKind::PipelineConstruction>(
+                logicalDevice_, request.depthStencil->formatCode,
+                request.depthStencil->depthWriteEnabled ? 1u : 0u,
+                request.depthStencil->depthCompareCode));
+        status != BridgeStatus::Success) {
+      return status;
+    }
+  }
+
   return StatusFromBrowser(
       CallBrowserGpu<donner_gpu_render_pipeline_finish,
                      BrowserGpuOperationKind::PipelineConstruction>(logicalDevice_, id));
@@ -944,10 +962,12 @@ BridgeStatus EmscriptenBrowserBridge::beginCommandBuffer(uint64_t submissionSeri
 }
 
 BridgeStatus EmscriptenBrowserBridge::beginRenderPass(
-    std::span<const BrowserColorAttachment> colorAttachments) {
+    std::span<const BrowserColorAttachment> colorAttachments,
+    const std::optional<BrowserDepthStencilAttachment>& depthStencilAttachment) {
   std::vector<BrowserColorAttachment> attachments(colorAttachments.begin(), colorAttachments.end());
   return queueCommand(
-      "beginRenderPass", [this, attachments = std::move(attachments)]() -> BridgeStatus {
+      "beginRenderPass",
+      [this, attachments = std::move(attachments), depthStencilAttachment]() -> BridgeStatus {
         if (const BridgeStatus status =
                 StatusFromBrowser(CallBrowserGpu<donner_gpu_begin_render_pass>(logicalDevice_));
             status != BridgeStatus::Success) {
@@ -959,6 +979,16 @@ BridgeStatus EmscriptenBrowserBridge::beginRenderPass(
                       logicalDevice_, attachment.viewId, attachment.loadOpCode,
                       attachment.storeOpCode, attachment.clearColor[0], attachment.clearColor[1],
                       attachment.clearColor[2], attachment.clearColor[3]));
+              status != BridgeStatus::Success) {
+            return status;
+          }
+        }
+        if (depthStencilAttachment) {
+          if (const BridgeStatus status =
+                  StatusFromBrowser(CallBrowserGpu<donner_gpu_render_pass_depth_attachment>(
+                      logicalDevice_, depthStencilAttachment->viewId,
+                      depthStencilAttachment->loadOpCode, depthStencilAttachment->storeOpCode,
+                      static_cast<double>(depthStencilAttachment->clearDepth)));
               status != BridgeStatus::Success) {
             return status;
           }

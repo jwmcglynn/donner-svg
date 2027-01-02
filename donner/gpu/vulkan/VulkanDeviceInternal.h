@@ -101,6 +101,7 @@ VkFormat ToVkVertexFormat(VertexFormat format);
 VkVertexInputRate ToVkInputRate(VertexStepMode mode);
 VkPrimitiveTopology ToVkTopology(PrimitiveTopology topology);
 VkCullModeFlags ToVkCullMode(CullMode mode);
+VkCompareOp ToVkCompareOp(CompareFunction compare);
 VkBlendFactor ToVkBlendFactor(BlendFactor factor);
 VkBlendOp ToVkBlendOp(BlendOperation operation);
 VkColorComponentFlags ToVkColorWriteMask(ColorWriteMask mask);
@@ -109,11 +110,12 @@ VkAttachmentStoreOp ToVkStoreOp(StoreOp op);
 VkDescriptorType ToVkDescriptorType(BindingType type);
 VkShaderStageFlags ToVkShaderStages(ShaderStage visibility);
 VkBufferUsageFlags ToVkBufferUsage(BufferUsage usage);
-VkImageUsageFlags ToVkImageUsage(TextureUsage usage);
+VkImageUsageFlags ToVkImageUsage(TextureUsage usage, TextureFormat format);
 
 std::optional<uint32_t> FindMemoryType(const VkPhysicalDeviceMemoryProperties& properties,
                                        uint32_t typeBits, VkMemoryPropertyFlags required);
 VkImageSubresourceRange FullColorRange();
+VkImageSubresourceRange FullSubresourceRange(TextureFormat format);
 
 /// Latched first-failure state shared with the debug-utils messenger callback. Vulkan may
 /// invoke the callback from any thread, so the flag is atomic and the message is mutex-guarded;
@@ -140,7 +142,8 @@ struct ErrorState {
 };
 
 void RecordImageBarrier(const VulkanApi& api, VkCommandBuffer commandBuffer, VkImage image,
-                        const ImageBarrierParams& params);
+                        const ImageBarrierParams& params,
+                        VkImageAspectFlags aspectMask = VK_IMAGE_ASPECT_COLOR_BIT);
 
 bool SelectGraphicsPhysicalDevice(const VulkanApi& api, VkInstance instance,
                                   VkPhysicalDevice& selectedDevice, uint32_t& selectedQueueFamily);
@@ -171,8 +174,10 @@ std::vector<VkDescriptorPoolSize> DescriptorPoolSizesFor(
 bool FindDescriptorTypeForBinding(const BindGroupLayoutDescriptor& layoutDescriptor,
                                   uint32_t binding, VkDescriptorType& outType);
 void BuildCompatibilityAttachments(const FragmentState& fragment,
+                                   const std::optional<DepthStencilState>& depthStencil,
                                    std::vector<VkAttachmentDescription>& attachments,
-                                   std::vector<VkAttachmentReference>& colorRefs);
+                                   std::vector<VkAttachmentReference>& colorRefs,
+                                   std::optional<VkAttachmentReference>& depthRef);
 void BuildVertexInputDescriptions(const VertexState& vertex,
                                   std::vector<VkVertexInputBindingDescription>& vertexBindings,
                                   std::vector<VkVertexInputAttributeDescription>& vertexAttributes);

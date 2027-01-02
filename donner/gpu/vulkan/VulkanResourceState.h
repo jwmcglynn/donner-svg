@@ -33,12 +33,13 @@ namespace donner::gpu::vulkan {
 /// host-visibility edge that goes with it, because every buffer this backend allocates is
 /// host-mapped and a kernel write to one would otherwise be invisible to the mapping.
 enum class TextureUsageKind : uint8_t {
-  Undefined,        //!< Never used; contents undefined.
-  ColorAttachment,  //!< Read and written as a render pass color attachment.
-  SampledRead,      //!< Read through a sampled-texture binding.
-  StorageWrite,     //!< Written through a write-only storage-texture binding.
-  TransferRead,     //!< Read as the source of a copy.
-  TransferWrite,    //!< Written as the destination of a copy or an upload.
+  Undefined,               //!< Never used; contents undefined.
+  ColorAttachment,         //!< Read and written as a render pass color attachment.
+  DepthStencilAttachment,  //!< Read and written as a render pass depth attachment.
+  SampledRead,             //!< Read through a sampled-texture binding.
+  StorageWrite,            //!< Written through a write-only storage-texture binding.
+  TransferRead,            //!< Read as the source of a copy.
+  TransferWrite,           //!< Written as the destination of a copy or an upload.
 };
 
 /// Ostream output operator. @param os Output stream. @param value Value to output.

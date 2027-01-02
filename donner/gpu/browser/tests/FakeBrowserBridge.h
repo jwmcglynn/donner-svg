@@ -647,7 +647,9 @@ public:
     return status;
   }
 
-  BridgeStatus beginRenderPass(std::span<const BrowserColorAttachment> colorAttachments) override {
+  BridgeStatus beginRenderPass(std::span<const BrowserColorAttachment> colorAttachments,
+                               const std::optional<BrowserDepthStencilAttachment>&
+                                   depthStencilAttachment = std::nullopt) override {
     if (!encoderOpen_ || passOpen_) {
       return BridgeStatus::Failed;
     }
@@ -663,6 +665,16 @@ public:
                           attachment.clearColor[2], attachment.clearColor[3]);
     }
     line += "]";
+    if (depthStencilAttachment) {
+      if (const BridgeStatus status =
+              require(BrowserObjectKind::TextureView, depthStencilAttachment->viewId);
+          status != BridgeStatus::Success) {
+        return status;
+      }
+      line += std::format(" depth=(view={} load={} store={} clear={:.3f})",
+                          depthStencilAttachment->viewId, depthStencilAttachment->loadOpCode,
+                          depthStencilAttachment->storeOpCode, depthStencilAttachment->clearDepth);
+    }
     const BridgeStatus status = operate(line);
     if (status == BridgeStatus::Success) {
       passOpen_ = true;

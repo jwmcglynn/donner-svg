@@ -1063,7 +1063,26 @@ Status BrowserDevice::buildRenderPipelineRequest(const RenderPipelineDescriptor&
       status.hasError()) {
     return status;
   }
-  return buildColorTargets(descriptor.fragment, request.colorTargets);
+  if (Status status = buildColorTargets(descriptor.fragment, request.colorTargets);
+      status.hasError()) {
+    return status;
+  }
+  if (descriptor.depthStencil) {
+    Result<uint32_t> depthFormat = RequireCode(WireTextureFormat(descriptor.depthStencil->format),
+                                               "DepthStencilState.format", kOperation);
+    if (depthFormat.hasError()) {
+      return std::move(depthFormat).error();
+    }
+    Result<uint32_t> depthCompare =
+        RequireCode(WireCompareFunction(descriptor.depthStencil->depthCompare),
+                    "DepthStencilState.depthCompare", kOperation);
+    if (depthCompare.hasError()) {
+      return std::move(depthCompare).error();
+    }
+    request.depthStencil = BrowserDepthStencilState{
+        depthFormat.result(), descriptor.depthStencil->depthWriteEnabled, depthCompare.result()};
+  }
+  return OkStatus();
 }
 
 Status BrowserDevice::onCreateRenderPipeline(uint32_t slotIndex,
@@ -1226,7 +1245,29 @@ Status BrowserDevice::replay(const BeginRenderPassCommand& command, std::string_
     translated.clearColor = attachment.clearColor;
     attachments.push_back(translated);
   }
-  return StatusForBridge(bridge_->beginRenderPass(attachments), operation);
+  std::optional<BrowserDepthStencilAttachment> depthAttachment;
+  if (command.descriptor.depthStencilAttachment) {
+    const RenderPassDepthStencilAttachment& depth = *command.descriptor.depthStencilAttachment;
+    Result<BrowserObjectId> viewId =
+        objectFor(BrowserObjectKind::TextureView, depth.view.slotIndex(), operation);
+    if (viewId.hasError()) {
+      return std::move(viewId).error();
+    }
+    Result<uint32_t> loadOp = RequireCode(
+        WireLoadOp(depth.depthLoadOp), "RenderPassDepthStencilAttachment.depthLoadOp", operation);
+    if (loadOp.hasError()) {
+      return std::move(loadOp).error();
+    }
+    Result<uint32_t> storeOp =
+        RequireCode(WireStoreOp(depth.depthStoreOp),
+                    "RenderPassDepthStencilAttachment.depthStoreOp", operation);
+    if (storeOp.hasError()) {
+      return std::move(storeOp).error();
+    }
+    depthAttachment = BrowserDepthStencilAttachment{viewId.result(), loadOp.result(),
+                                                    storeOp.result(), depth.depthClearValue};
+  }
+  return StatusForBridge(bridge_->beginRenderPass(attachments, depthAttachment), operation);
 }
 
 Status BrowserDevice::replay(const SetPipelineCommand& command, std::string_view operation) {

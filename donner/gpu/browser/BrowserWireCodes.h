@@ -79,6 +79,9 @@ std::optional<uint32_t> WirePrimitiveTopology(PrimitiveTopology value);
 std::optional<uint32_t> WireCullMode(CullMode value);
 
 /// Code for \p value, or nullopt if it is not a known enumerator. @param value Value to encode.
+std::optional<uint32_t> WireCompareFunction(CompareFunction value);
+
+/// Code for \p value, or nullopt if it is not a known enumerator. @param value Value to encode.
 std::optional<uint32_t> WireBlendFactor(BlendFactor value);
 
 /// Code for \p value, or nullopt if it is not a known enumerator. @param value Value to encode.

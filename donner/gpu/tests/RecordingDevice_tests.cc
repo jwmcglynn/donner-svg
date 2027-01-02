@@ -593,5 +593,46 @@ TEST(RecordingDeviceTests, SecondThreadCommandEncoderRecordingAbortsAtItsEntryPo
       "CommandEncoder::recordedCommandCount entered from a second thread");
 }
 
+TEST(RecordingDeviceTests, RecordsDepthStencilPipelineAndPass) {
+  RecordingDevice device;
+  const Texture color = GetResultOrFail(device.createTexture(TextureDescriptor{
+      "color", Extent2d{4, 4}, TextureFormat::RGBA8Unorm, TextureUsage::RenderAttachment}));
+  const TextureView colorView =
+      GetResultOrFail(device.createTextureView(color, TextureViewDescriptor{"color-view"}));
+  const Texture depth = GetResultOrFail(device.createTexture(TextureDescriptor{
+      "depth", Extent2d{4, 4}, TextureFormat::Depth32Float, TextureUsage::RenderAttachment}));
+  const TextureView depthView =
+      GetResultOrFail(device.createTextureView(depth, TextureViewDescriptor{"depth-view"}));
+  const ShaderModule shader = GetResultOrFail(device.createShaderModule(
+      ShaderModuleDescriptor{"s", "@vertex fn v(){} @fragment fn f(){}", ShaderSourceKind::Wgsl}));
+  const PipelineLayout layout =
+      GetResultOrFail(device.createPipelineLayout(PipelineLayoutDescriptor{"pl", {}}));
+  RenderPipelineDescriptor pipeDesc;
+  pipeDesc.label = "depth-pipe";
+  pipeDesc.layout = layout;
+  pipeDesc.vertex = VertexState{shader, "v", {}};
+  pipeDesc.fragment = FragmentState{shader, "f", {ColorTargetState{TextureFormat::RGBA8Unorm}}};
+  pipeDesc.depthStencil =
+      DepthStencilState{TextureFormat::Depth32Float, true, CompareFunction::LessEqual};
+  const RenderPipeline pipeline = GetResultOrFail(device.createRenderPipeline(pipeDesc));
+
+  auto encoder = GetResultOrFail(device.createCommandEncoder());
+  RenderPassEncoder* pass = GetResultOrFail(encoder->beginRenderPass(RenderPassDescriptor{
+      "depth-pass",
+      {RenderPassColorAttachment{colorView, LoadOp::Clear, StoreOp::Store, {0, 0, 0, 1}}},
+      RenderPassDepthStencilAttachment{depthView, LoadOp::Clear, StoreOp::Store, 1.0f}}));
+  ASSERT_THAT(pass->setPipeline(pipeline), IsOk());
+  ASSERT_THAT(pass->end(), IsOk());
+  CommandBuffer cmd = GetResultOrFail(encoder->finish());
+  ASSERT_THAT(device.submit(std::move(cmd)), IsOk());
+
+  const std::string transcript = device.serialize();
+  EXPECT_THAT(transcript, HasSubstr("format=Depth32Float"));
+  EXPECT_THAT(transcript, HasSubstr("depthStencil={format=Depth32Float depthWriteEnabled=true "
+                                    "depthCompare=LessEqual}"));
+  EXPECT_THAT(transcript, HasSubstr("depthStencilAttachment={view=textureView#1 "
+                                    "depthLoadOp=Clear depthStoreOp=Store depthClearValue=1}"));
+}
+
 }  // namespace
 }  // namespace donner::gpu

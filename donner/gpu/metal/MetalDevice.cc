@@ -148,9 +148,25 @@ MTL::PixelFormat ToMtlPixelFormat(TextureFormat format) {
     case TextureFormat::BGRA8Unorm: return MTL::PixelFormatBGRA8Unorm;
     case TextureFormat::R8Unorm: return MTL::PixelFormatR8Unorm;
     case TextureFormat::RGBA32Float: return MTL::PixelFormatRGBA32Float;
+    case TextureFormat::Depth32Float: return MTL::PixelFormatDepth32Float;
   }
   UTILS_RELEASE_ASSERT_MSG(false, "validated TextureFormat out of range");
   return MTL::PixelFormatRGBA8Unorm;
+}
+
+MTL::CompareFunction ToMtlCompareFunction(CompareFunction compare) {
+  switch (compare) {
+    case CompareFunction::Never: return MTL::CompareFunctionNever;
+    case CompareFunction::Less: return MTL::CompareFunctionLess;
+    case CompareFunction::Equal: return MTL::CompareFunctionEqual;
+    case CompareFunction::LessEqual: return MTL::CompareFunctionLessEqual;
+    case CompareFunction::Greater: return MTL::CompareFunctionGreater;
+    case CompareFunction::NotEqual: return MTL::CompareFunctionNotEqual;
+    case CompareFunction::GreaterEqual: return MTL::CompareFunctionGreaterEqual;
+    case CompareFunction::Always: return MTL::CompareFunctionAlways;
+  }
+  UTILS_RELEASE_ASSERT_MSG(false, "validated CompareFunction out of range");
+  return MTL::CompareFunctionLess;
 }
 
 MTL::SamplerMinMagFilter ToMtlFilter(FilterMode mode) {
@@ -681,6 +697,7 @@ struct MetalDevice::Impl {
   /// is encoder state in Metal, so it is applied when the pipeline binds).
   struct RenderPipelineRecord {
     NS::SharedPtr<MTL::RenderPipelineState> state;                 //!< Compiled pipeline state.
+    NS::SharedPtr<MTL::DepthStencilState> depthStencilState;       //!< Optional depth state.
     PrimitiveTopology topology = PrimitiveTopology::TriangleList;  //!< Pipeline topology.
     CullMode cullMode = CullMode::None;                            //!< Pipeline cull mode.
     std::vector<uint32_t>
@@ -1951,6 +1968,23 @@ Status MetalDevice::onCreateRenderPipeline(uint32_t slotIndex,
     }
   }
 
+  NS::SharedPtr<MTL::DepthStencilState> depthStencilState;
+  if (descriptor.depthStencil) {
+    pipelineDescriptor->setDepthAttachmentPixelFormat(
+        ToMtlPixelFormat(descriptor.depthStencil->format));
+    const NS::SharedPtr<MTL::DepthStencilDescriptor> depthDescriptor =
+        NS::TransferPtr(MTL::DepthStencilDescriptor::alloc()->init());
+    depthDescriptor->setDepthCompareFunction(
+        ToMtlCompareFunction(descriptor.depthStencil->depthCompare));
+    depthDescriptor->setDepthWriteEnabled(descriptor.depthStencil->depthWriteEnabled);
+    depthStencilState = NS::TransferPtr(impl_->device->newDepthStencilState(depthDescriptor.get()));
+    if (!depthStencilState) {
+      return GpuError{GpuErrorType::InvalidDescriptor,
+                      std::format("Metal depth-stencil state creation failed for '{}'",
+                                  std::string_view(descriptor.label))};
+    }
+  }
+
   NS::Error* error = nullptr;
   NS::SharedPtr<MTL::RenderPipelineState> pipelineState =
       NS::TransferPtr(impl_->device->newRenderPipelineState(pipelineDescriptor.get(), &error));
@@ -1963,8 +1997,8 @@ Status MetalDevice::onCreateRenderPipeline(uint32_t slotIndex,
 
   SetSlot(impl_->renderPipelines, slotIndex,
           std::optional<Impl::RenderPipelineRecord>(Impl::RenderPipelineRecord{
-              std::move(pipelineState), descriptor.topology, descriptor.cullMode,
-              std::move(vertexIndices),
+              std::move(pipelineState), std::move(depthStencilState), descriptor.topology,
+              descriptor.cullMode, std::move(vertexIndices),
               !FindRecord(impl_->pipelineLayouts, descriptor.layout.slotIndex())
                    ->bindGroupLayouts.empty()}));
   return OkStatus();
@@ -2186,6 +2220,22 @@ Status MetalDevice::Impl::beginEncodedRenderPass(EncodingState& state,
                               attachment.clearColor[2], attachment.clearColor[3]));
   }
 
+  if (beginPass.descriptor.depthStencilAttachment) {
+    const RenderPassDepthStencilAttachment& depth = *beginPass.descriptor.depthStencilAttachment;
+    const std::optional<uint32_t> textureSlot =
+        GetSlot(textureViewToTexture, depth.view.slotIndex());
+    MTL::Texture* texture = textureSlot.has_value() ? GetSlot(textures, *textureSlot) : nullptr;
+    if (texture == nullptr) {
+      return GpuError{GpuErrorType::InvalidState,
+                      "render pass depth attachment does not resolve to a Metal texture"};
+    }
+    MTL::RenderPassDepthAttachmentDescriptor* depthAttachment = passDescriptor->depthAttachment();
+    depthAttachment->setTexture(texture);
+    depthAttachment->setLoadAction(ToMtlLoadAction(depth.depthLoadOp));
+    depthAttachment->setStoreAction(ToMtlStoreAction(depth.depthStoreOp));
+    depthAttachment->setClearDepth(static_cast<double>(depth.depthClearValue));
+  }
+
   state.lengthTableGroup.reset();
   state.currentRenderPipeline = nullptr;
   state.renderBindGroup.reset();
@@ -2210,6 +2260,9 @@ Status MetalDevice::Impl::encodeSetPipeline(EncodingState& state,
                                 setPipeline.pipelineId.slotIndex)};
   }
   state.renderEncoder->setRenderPipelineState(pipeline->state.get());
+  if (pipeline->depthStencilState) {
+    state.renderEncoder->setDepthStencilState(pipeline->depthStencilState.get());
+  }
   // Cull mode is encoder state in Metal; apply the pipeline's recorded mode at bind time.
   // Behavioral coverage requires winding-controlled geometry, which the solid-fill test does
   // not exercise: it always uses CullMode::None.

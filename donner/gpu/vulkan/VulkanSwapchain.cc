@@ -60,6 +60,7 @@ std::string_view Describe(TextureFormat value) {
     case TextureFormat::BGRA8Unorm: return "BGRA8Unorm";
     case TextureFormat::R8Unorm: return "R8Unorm";
     case TextureFormat::RGBA32Float: return "RGBA32Float";
+    case TextureFormat::Depth32Float: return "Depth32Float";
   }
   return "Unknown";
 }
@@ -101,7 +102,8 @@ std::optional<VkFormat> PresentationFormat(TextureFormat format) {
     case TextureFormat::BGRA8Unorm: return VK_FORMAT_B8G8R8A8_UNORM;
     case TextureFormat::RGBA8Unorm: return VK_FORMAT_R8G8B8A8_UNORM;
     case TextureFormat::R8Unorm:
-    case TextureFormat::RGBA32Float: return std::nullopt;
+    case TextureFormat::RGBA32Float:
+    case TextureFormat::Depth32Float: return std::nullopt;
   }
   return std::nullopt;
 }

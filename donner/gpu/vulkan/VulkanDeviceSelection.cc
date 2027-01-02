@@ -70,6 +70,7 @@ VkFormat ToVkFormat(TextureFormat format) {
     case TextureFormat::BGRA8Unorm: return VK_FORMAT_B8G8R8A8_UNORM;
     case TextureFormat::R8Unorm: return VK_FORMAT_R8_UNORM;
     case TextureFormat::RGBA32Float: return VK_FORMAT_R32G32B32A32_SFLOAT;
+    case TextureFormat::Depth32Float: return VK_FORMAT_D32_SFLOAT;
   }
   UTILS_RELEASE_ASSERT_MSG(false, "validated TextureFormat out of range");
   return VK_FORMAT_R8G8B8A8_UNORM;
@@ -128,6 +129,21 @@ VkCullModeFlags ToVkCullMode(CullMode mode) {
   }
   UTILS_RELEASE_ASSERT_MSG(false, "validated CullMode out of range");
   return VK_CULL_MODE_NONE;
+}
+
+VkCompareOp ToVkCompareOp(CompareFunction compare) {
+  switch (compare) {
+    case CompareFunction::Never: return VK_COMPARE_OP_NEVER;
+    case CompareFunction::Less: return VK_COMPARE_OP_LESS;
+    case CompareFunction::Equal: return VK_COMPARE_OP_EQUAL;
+    case CompareFunction::LessEqual: return VK_COMPARE_OP_LESS_OR_EQUAL;
+    case CompareFunction::Greater: return VK_COMPARE_OP_GREATER;
+    case CompareFunction::NotEqual: return VK_COMPARE_OP_NOT_EQUAL;
+    case CompareFunction::GreaterEqual: return VK_COMPARE_OP_GREATER_OR_EQUAL;
+    case CompareFunction::Always: return VK_COMPARE_OP_ALWAYS;
+  }
+  UTILS_RELEASE_ASSERT_MSG(false, "validated CompareFunction out of range");
+  return VK_COMPARE_OP_LESS;
 }
 
 VkBlendFactor ToVkBlendFactor(BlendFactor factor) {
@@ -238,10 +254,11 @@ VkBufferUsageFlags ToVkBufferUsage(BufferUsage usage) {
   return result;
 }
 
-VkImageUsageFlags ToVkImageUsage(TextureUsage usage) {
+VkImageUsageFlags ToVkImageUsage(TextureUsage usage, TextureFormat format) {
   VkImageUsageFlags result = 0;
   if (HasAllFlags(usage, TextureUsage::RenderAttachment)) {
-    result |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    result |= IsDepthTextureFormat(format) ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+                                           : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
   }
   if (HasAllFlags(usage, TextureUsage::Sampled)) {
     result |= VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -282,6 +299,14 @@ VkImageSubresourceRange FullColorRange() {
   return range;
 }
 
+VkImageSubresourceRange FullSubresourceRange(TextureFormat format) {
+  VkImageSubresourceRange range = FullColorRange();
+  if (IsDepthTextureFormat(format)) {
+    range.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+  }
+  return range;
+}
+
 /// Debug-utils messenger callback: latches validation ERROR-severity messages into the device
 /// error state, so tests observe validation findings as red assertions instead of log lines.
 VKAPI_ATTR VkBool32 VKAPI_CALL ValidationMessengerCallback(
@@ -304,7 +329,7 @@ VKAPI_ATTR VkBool32 VKAPI_CALL ValidationMessengerCallback(
 /// @param image Image whose layout changes.
 /// @param params Derived barrier parameters.
 void RecordImageBarrier(const VulkanApi& api, VkCommandBuffer commandBuffer, VkImage image,
-                        const ImageBarrierParams& params) {
+                        const ImageBarrierParams& params, VkImageAspectFlags aspectMask) {
   VkImageMemoryBarrier barrier = {};
   barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
   barrier.srcAccessMask = params.srcAccess;
@@ -315,6 +340,7 @@ void RecordImageBarrier(const VulkanApi& api, VkCommandBuffer commandBuffer, VkI
   barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
   barrier.image = image;
   barrier.subresourceRange = FullColorRange();
+  barrier.subresourceRange.aspectMask = aspectMask;
   api.vkCmdPipelineBarrier(commandBuffer, params.srcStage, params.dstStage, 0, 0, nullptr, 0,
                            nullptr, 1, &barrier);
 }
@@ -835,8 +861,10 @@ bool FindDescriptorTypeForBinding(const BindGroupLayoutDescriptor& layoutDescrip
 /// @param attachments Receives one attachment description per target.
 /// @param colorRefs Receives one attachment reference per target.
 void BuildCompatibilityAttachments(const FragmentState& fragment,
+                                   const std::optional<DepthStencilState>& depthStencil,
                                    std::vector<VkAttachmentDescription>& attachments,
-                                   std::vector<VkAttachmentReference>& colorRefs) {
+                                   std::vector<VkAttachmentReference>& colorRefs,
+                                   std::optional<VkAttachmentReference>& depthRef) {
   for (size_t i = 0; i < fragment.targets.size(); ++i) {
     VkAttachmentDescription attachment = {};
     attachment.format = ToVkFormat(fragment.targets[i].format);
@@ -850,6 +878,20 @@ void BuildCompatibilityAttachments(const FragmentState& fragment,
     attachments.push_back(attachment);
     colorRefs.push_back(
         VkAttachmentReference{static_cast<uint32_t>(i), VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL});
+  }
+  if (depthStencil) {
+    VkAttachmentDescription depth = {};
+    depth.format = ToVkFormat(depthStencil->format);
+    depth.samples = VK_SAMPLE_COUNT_1_BIT;
+    depth.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    depth.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    depth.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    depth.initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    depth.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    const uint32_t index = static_cast<uint32_t>(attachments.size());
+    attachments.push_back(depth);
+    depthRef = VkAttachmentReference{index, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
   }
 }
 

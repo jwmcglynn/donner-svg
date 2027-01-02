@@ -409,7 +409,9 @@ void VulkanDevice::Impl::transitionTexture(VkCommandBuffer commandBuffer, uint32
   if (params.oldLayout == params.newLayout && !wasWritten) {
     return;  // Same layout and nothing to make available: no hazard to order.
   }
-  internal::RecordImageBarrier(*api, commandBuffer, record.image, params);
+  const VkImageAspectFlags aspectMask =
+      IsDepthTextureFormat(record.format) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+  internal::RecordImageBarrier(*api, commandBuffer, record.image, params, aspectMask);
   if (recordedBarriers) {
     recordedBarriers->push_back(RecordedImageBarrierForTest{
         textureSlot, static_cast<uint32_t>(params.srcStage), static_cast<uint32_t>(params.dstStage),
@@ -525,10 +527,51 @@ Status VulkanDevice::Impl::beginEncodedRenderPass(EncodingState& state,
     state.passExtent = texture->size;
   }
 
+  std::optional<VkAttachmentReference> depthRef;
+  if (beginPass.descriptor.depthStencilAttachment) {
+    const RenderPassDepthStencilAttachment& depthAttachment =
+        *beginPass.descriptor.depthStencilAttachment;
+    const TextureViewRecord* view =
+        internal::FindRecord(textureViews, depthAttachment.view.slotIndex());
+    TextureRecord* texture =
+        view != nullptr ? internal::FindRecord(textures, view->textureSlot) : nullptr;
+    if (view == nullptr || texture == nullptr) {
+      return GpuError{GpuErrorType::InvalidState,
+                      "render pass depth attachment does not resolve to a Vulkan image"};
+    }
+    if (view->view == VK_NULL_HANDLE) {
+      return GpuError{GpuErrorType::InvalidState,
+                      "render pass depth attachment has no native image view"};
+    }
+
+    transitionTexture(state.commandBuffer, view->textureSlot, *texture,
+                      TextureUsageKind::DepthStencilAttachment);
+
+    VkAttachmentDescription depthDescription = {};
+    depthDescription.format = internal::ToVkFormat(texture->format);
+    depthDescription.samples = VK_SAMPLE_COUNT_1_BIT;
+    depthDescription.loadOp = internal::ToVkLoadOp(depthAttachment.depthLoadOp);
+    depthDescription.storeOp = internal::ToVkStoreOp(depthAttachment.depthStoreOp);
+    depthDescription.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    depthDescription.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    depthDescription.initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    depthDescription.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    const uint32_t depthIndex = static_cast<uint32_t>(attachments.size());
+    attachments.push_back(depthDescription);
+    depthRef = VkAttachmentReference{depthIndex, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+    attachmentViews.push_back(view->view);
+
+    VkClearValue depthClear = {};
+    depthClear.depthStencil.depth = depthAttachment.depthClearValue;
+    depthClear.depthStencil.stencil = 0;
+    clearValues.push_back(depthClear);
+  }
+
   VkSubpassDescription subpass = {};
   subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
   subpass.colorAttachmentCount = static_cast<uint32_t>(colorRefs.size());
   subpass.pColorAttachments = colorRefs.data();
+  subpass.pDepthStencilAttachment = depthRef ? &(*depthRef) : nullptr;
 
   // Per-image barriers provide synchronization without changing pipeline render-pass compatibility.
   VkRenderPassCreateInfo renderPassInfo = {};

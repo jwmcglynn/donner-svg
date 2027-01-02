@@ -65,6 +65,7 @@ std::string_view TextureFormatName(TextureFormat value) {
     case TextureFormat::BGRA8Unorm: return "BGRA8Unorm";
     case TextureFormat::R8Unorm: return "R8Unorm";
     case TextureFormat::RGBA32Float: return "RGBA32Float";
+    case TextureFormat::Depth32Float: return "Depth32Float";
   }
   return "Unknown";
 }
@@ -157,6 +158,20 @@ std::string_view CullModeName(CullMode value) {
   switch (value) {
     case CullMode::None: return "None";
     case CullMode::Back: return "Back";
+  }
+  return "Unknown";
+}
+
+std::string_view CompareFunctionName(CompareFunction value) {
+  switch (value) {
+    case CompareFunction::Never: return "Never";
+    case CompareFunction::Less: return "Less";
+    case CompareFunction::Equal: return "Equal";
+    case CompareFunction::LessEqual: return "LessEqual";
+    case CompareFunction::Greater: return "Greater";
+    case CompareFunction::NotEqual: return "NotEqual";
+    case CompareFunction::GreaterEqual: return "GreaterEqual";
+    case CompareFunction::Always: return "Always";
   }
   return "Unknown";
 }
@@ -379,6 +394,18 @@ struct CommandSerializer {
       out += ")}";
     }
     out += ']';
+    if (command.descriptor.depthStencilAttachment) {
+      const RenderPassDepthStencilAttachment& depth = *command.descriptor.depthStencilAttachment;
+      out += " depthStencilAttachment={view=";
+      out += RefId(TextureViewTag::kName, depth.view.slotIndex());
+      out += " depthLoadOp=";
+      out += LoadOpName(depth.depthLoadOp);
+      out += " depthStoreOp=";
+      out += StoreOpName(depth.depthStoreOp);
+      out += " depthClearValue=";
+      out += FormatDouble(depth.depthClearValue);
+      out += '}';
+    }
   }
   void operator()(const SetPipelineCommand& command) {
     out += "setPipeline ";
@@ -755,6 +782,15 @@ Status RecordingDevice::onCreateRenderPipeline(uint32_t slotIndex,
   out += CullModeName(descriptor.cullMode);
   out += " multisampleCount=";
   AppendUint(out, descriptor.multisampleCount);
+  if (descriptor.depthStencil) {
+    out += " depthStencil={format=";
+    out += TextureFormatName(descriptor.depthStencil->format);
+    out += " depthWriteEnabled=";
+    out += descriptor.depthStencil->depthWriteEnabled ? "true" : "false";
+    out += " depthCompare=";
+    out += CompareFunctionName(descriptor.depthStencil->depthCompare);
+    out += '}';
+  }
   lines_.push_back(std::move(out));
   return OkStatus();
 }

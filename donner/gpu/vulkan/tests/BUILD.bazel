@@ -547,6 +547,23 @@ vulkan_driver_test(
 # cannot otherwise exercise, and the part whose synchronization is easiest to get wrong; a loader
 # without VK_EXT_headless_surface skips, naming it.
 vulkan_driver_test(
+    name = "vulkan_depth_tests",
+    srcs = ["VulkanDepth_tests.cc"],
+    env = {
+        "DONNER_REQUIRE_VULKAN": "1",
+        "XDG_RUNTIME_DIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//donner/gpu",
+        "//donner/gpu:gpu_test_utils",
+        "//donner/gpu/shader/wgsl:compiler",
+        "//donner/gpu/vulkan:vulkan_device",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+vulkan_driver_test(
     name = "vulkan_surface_tests",
     srcs = ["VulkanSurface_tests.cc"],
     env = {

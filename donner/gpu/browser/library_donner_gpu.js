@@ -171,6 +171,7 @@ var LibraryDonnerGpu = {
       2,
       3,
       4,
+      5,
       1,
       2,
       4,
@@ -202,11 +203,19 @@ var LibraryDonnerGpu = {
       2,
       1,
       2,
-      // PrimitiveTopology, CullMode, BlendFactor, BlendOperation, BindingType.
+      // PrimitiveTopology, CullMode, CompareFunction, BlendFactor, BlendOperation, BindingType.
       1,
       2,
       1,
       2,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
       1,
       2,
       3,
@@ -1028,6 +1037,8 @@ var LibraryDonnerGpu = {
           return "r8unorm";
         case 4:
           return "rgba32float";
+        case 5:
+          return "depth32float";
         default:
           return null;
       }
@@ -1043,6 +1054,8 @@ var LibraryDonnerGpu = {
           return 3;
         case "rgba32float":
           return 4;
+        case "depth32float":
+          return 5;
         default:
           return 0;
       }
@@ -1161,6 +1174,28 @@ var LibraryDonnerGpu = {
           return "none";
         case 2:
           return "back";
+        default:
+          return null;
+      }
+    },
+    compareFunction: function(code) {
+      switch (code) {
+        case 1:
+          return "never";
+        case 2:
+          return "less";
+        case 3:
+          return "equal";
+        case 4:
+          return "less-equal";
+        case 5:
+          return "greater";
+        case 6:
+          return "not-equal";
+        case 7:
+          return "greater-equal";
+        case 8:
+          return "always";
         default:
           return null;
       }
@@ -1871,6 +1906,7 @@ var LibraryDonnerGpu = {
       cullMode: cullMode,
       buffers: [],
       targets: [],
+      depthStencil: null,
     };
     return DonnerGpu.kSuccess;
   },
@@ -1956,6 +1992,30 @@ var LibraryDonnerGpu = {
     return DonnerGpu.kSuccess;
   },
 
+  donner_gpu_render_pipeline_depth_stencil__deps: ["$DonnerGpu"],
+  donner_gpu_render_pipeline_depth_stencil: function(
+    handle,
+    formatCode,
+    depthWriteEnabled,
+    depthCompareCode,
+  ) {
+    var record = DonnerGpu.logicalFor(handle);
+    if (record === null || record.pending === null) {
+      return DonnerGpu.kFailed;
+    }
+    var format = DonnerGpu.textureFormat(formatCode);
+    var depthCompare = DonnerGpu.compareFunction(depthCompareCode);
+    if (!DonnerGpu.allDecoded([format, depthCompare])) {
+      return DonnerGpu.kFailed;
+    }
+    record.pending.depthStencil = {
+      format: format,
+      depthWriteEnabled: depthWriteEnabled !== 0,
+      depthCompare: depthCompare,
+    };
+    return DonnerGpu.kSuccess;
+  },
+
   donner_gpu_render_pipeline_finish__deps: ["$DonnerGpu"],
   donner_gpu_render_pipeline_finish: function(handle, id) {
     var record = DonnerGpu.logicalFor(handle);
@@ -1971,6 +2031,9 @@ var LibraryDonnerGpu = {
       fragment: { entryPoint: pending.fragmentEntryPoint, targets: pending.targets },
       primitive: { topology: pending.topology, cullMode: pending.cullMode },
     };
+    if (pending.depthStencil !== null) {
+      shape.depthStencil = pending.depthStencil;
+    }
     var shareable = pending.layoutKey !== "" && pending.vertexModuleKey !== ""
       && pending.fragmentModuleKey !== "";
     var key = shareable
@@ -2089,6 +2152,7 @@ var LibraryDonnerGpu = {
       // arrives under the same one.
       record.pass = null;
       record.attachments = null;
+      record.depthAttachment = null;
       if (commandBufferIndex === 0) {
         record.recordedBuffers = [];
       }
@@ -2111,6 +2175,7 @@ var LibraryDonnerGpu = {
       return status;
     }
     record.attachments = [];
+    record.depthAttachment = null;
     return DonnerGpu.kSuccess;
   },
 
@@ -2147,6 +2212,36 @@ var LibraryDonnerGpu = {
     return DonnerGpu.kSuccess;
   },
 
+  donner_gpu_render_pass_depth_attachment__deps: ["$DonnerGpu"],
+  donner_gpu_render_pass_depth_attachment: function(
+    handle,
+    viewId,
+    loadOpCode,
+    storeOpCode,
+    clearDepth,
+  ) {
+    var record = DonnerGpu.logicalFor(handle);
+    if (record === null || record.attachments === null) {
+      return DonnerGpu.kFailed;
+    }
+    var view = DonnerGpu.lookup(record, DonnerGpu.kTextureView, viewId);
+    if (view === null) {
+      return DonnerGpu.refusalFor(record, DonnerGpu.kTextureView, viewId);
+    }
+    var loadOp = DonnerGpu.loadOp(loadOpCode);
+    var storeOp = DonnerGpu.storeOp(storeOpCode);
+    if (!DonnerGpu.allDecoded([loadOp, storeOp])) {
+      return DonnerGpu.kFailed;
+    }
+    record.depthAttachment = {
+      view: view,
+      depthLoadOp: loadOp,
+      depthStoreOp: storeOp,
+      depthClearValue: clearDepth,
+    };
+    return DonnerGpu.kSuccess;
+  },
+
   donner_gpu_begin_render_pass_finish__deps: ["$DonnerGpu"],
   donner_gpu_begin_render_pass_finish: function(handle) {
     var record = DonnerGpu.logicalFor(handle);
@@ -2154,12 +2249,18 @@ var LibraryDonnerGpu = {
       return DonnerGpu.kFailed;
     }
     var attachments = record.attachments;
+    var depthAttachment = record.depthAttachment;
     record.attachments = null;
+    record.depthAttachment = null;
     if (attachments === null || record.encoder === null) {
       return DonnerGpu.kFailed;
     }
     return DonnerGpu.perform(record, function() {
-      record.pass = record.encoder.beginRenderPass({ colorAttachments: attachments });
+      var descriptor = { colorAttachments: attachments };
+      if (depthAttachment !== null) {
+        descriptor.depthStencilAttachment = depthAttachment;
+      }
+      record.pass = record.encoder.beginRenderPass(descriptor);
     });
   },
 
