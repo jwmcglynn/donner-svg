@@ -1187,6 +1187,8 @@ private:
   struct PreviewPointerInput {
     std::optional<Vector2d> point;          ///< Position on the screen.
     std::optional<Vector2d> documentPoint;  ///< The same position in the frame that was shown.
+    /// Whether that frame was from before Preview. It has no targets, so \ref target is not known.
+    bool awaitsFirstFrame = false;
     std::optional<svg::SVGElement> target;
     std::vector<svg::SVGElement> instancePath;
     std::uint64_t documentGeneration = 0;
@@ -1194,6 +1196,10 @@ private:
     bool released = false;
     bool doubleClick = false;
     svg::DonnerController::PointerInput keys;  ///< The keys that are held, and nothing else.
+
+    /// Set the target to what a frame of Preview shows at \ref documentPoint, which must be set.
+    /// @param frame Frame of Preview.
+    void resolveTarget(const FramePresentation& frame);
   };
   struct PreviewMouseDispatch {
     svg::EventType type;
@@ -1201,6 +1207,11 @@ private:
     std::vector<svg::SVGElement> instancePath = {};
   };
   void capturePreviewPointer(bool canvasHovered, bool spaceHeld, bool overScrollbar);
+  /// Find the position in the document, and the target if the shown frame belongs to Preview.
+  /// @param input Input with a position on the screen.
+  void locatePreviewPointer(PreviewPointerInput& input) const;
+  /// Find the targets of the input from before the first frame of Preview, which is shown now.
+  void resolveEarlyPreviewPointers();
   void queuePreviewPointerEdge();
   void collectPreviewCancellationEvents(std::vector<PreviewMouseDispatch>& events);
   [[nodiscard]] bool canApplyPreviewPointerInput() const;

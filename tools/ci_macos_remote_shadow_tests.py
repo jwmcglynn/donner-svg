@@ -187,6 +187,10 @@ class WorkflowTest(unittest.TestCase):
         workflow = _read(".github/workflows/main.yml")
         step = workflow.split("      - name: Test Linux and macOS with native platform transitions", 1)[1]
         step = step.split("      - name:", 1)[0]
+        # This number comes from the run's own start time and class, not from the runner.
+        computed = '--remote_execution_priority="$priority"'
+        self.assertIn(computed, step)
+        step = step.replace(computed, "", 1)
         sources = {"mixed invocation": step, "artifact collector": _read("tools/ci/macos_remote_shadow.py"),
                    "receipt verifier": _read("tools/ci/verify_unified_tests.py")}
         def exposed(text):

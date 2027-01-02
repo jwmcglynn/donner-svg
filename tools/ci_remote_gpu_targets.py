@@ -33,7 +33,7 @@ def select_remote_targets(labels):
 
 # Rules with these tags compile Donner once more, in another configuration. `main` pushes and pull
 # requests with the full selection build and run them; affected-target pull requests skip them.
-FULL_RUN_ONLY_TAGS = frozenset(("sanitizer_asan", "threading_disabled"))
+FULL_RUN_ONLY_TAGS = frozenset(("sanitizer_asan", "sanitizer_tsan", "threading_disabled"))
 
 
 def linux_native_patterns(lines, hardware_gpu=False, *, full_run=True):

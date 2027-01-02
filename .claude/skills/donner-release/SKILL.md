@@ -114,7 +114,8 @@ python3 tools/generate_build_report.py --all --save docs/build_report.md
   `docs/reports/binary-size/`; commit those alongside `docs/build_report.md`
   (`tools/build_docs.sh` extracts them into the Doxygen site).
 - Commit message pattern: `Release vX.Y.Z: regenerate build report`.
-- Verify this commit is CI-green end-to-end before tagging it.
+- Verify this commit is CI-green end-to-end before tagging it. If a newer push to `main` replaced
+  its CI run before it started, the run shows as cancelled: rerun it.
 - If a license annotation is missing from the external-deps section, the repo-name join key is not
   matching — see `_normalize_external_dependency_repo`, `_PACKAGE_URL_FALLBACKS`, and
   `_PACKAGE_LICENSE_KIND_OVERRIDES` in `tools/generate_build_report.py`.

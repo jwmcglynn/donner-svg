@@ -504,8 +504,12 @@ std::size_t DocumentLayerOrder::nextAuthorStylesheet(std::size_t index) const {
   return data_->nextAuthorSheet[index];
 }
 
+bool DocumentLayerOrder::isRefused() const {
+  return data_->refused;
+}
+
 void DocumentLayerOrder::reportRefusal(ParseWarningSink& warnings) const {
-  if (data_->refused) {
+  if (isRefused()) {
     warnings.add([] {
       return ParseDiagnostic::Warning("CSS document cascade layer metadata was refused",
                                       FileOffset::Offset(0));

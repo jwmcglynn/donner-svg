@@ -45,8 +45,11 @@ def _test_steps(job):
 
 
 def _parts(job):
-    """The values of each `matrix.include` entry of a job."""
-    block = re.search(r"(?m)^        include:\n((?:          .*\n)+)", job).group(1)
+    """The values of each `matrix.include` entry of a job. A job without one has a single part."""
+    include = re.search(r"(?m)^        include:\n((?:          .*\n)+)", job)
+    if include is None:
+        return [{"part": None}]
+    block = include.group(1)
     return [dict(re.findall(r"(?m)^(?:- |  )(\w+): (.*)$", re.sub(r"(?m)^ {10}", "", entry)))
             for entry in re.split(r"(?m)^(?=          - )", block) if entry]
 
@@ -377,8 +380,8 @@ class SanitizerPhaseContinuationTest(SanitizerWorkflowFixture):
                     self.assertEqual(commands, green)
                     self.assertEqual(status, TESTS_FAILED)
         # Each part of ASan: its leak-checked tests. One of them: the no-leak tests. Each part of
-        # UBSan: its tests. The three UBSan corpora run in one part.
-        self.assertEqual(phases, 8)
+        # UBSan: its tests. The three UBSan corpora run in one part. ThreadSanitizer: its variants.
+        self.assertEqual(phases, 9)
 
     def test_a_red_part_does_not_cancel_the_other_part(self):
         for job_name in ("asan", "ubsan"):
