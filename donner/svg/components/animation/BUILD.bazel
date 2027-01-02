@@ -157,6 +157,7 @@ donner_cc_library(
         ":animation_inherited_value",
         "//donner/base/parser",
         "//donner/base/xml/components",
+        "//donner/css",
         "//donner/css/parser",
         "//donner/svg/components:components_core",
         "//donner/svg/components:element_type_component",

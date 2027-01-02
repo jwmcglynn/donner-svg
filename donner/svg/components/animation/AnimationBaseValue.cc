@@ -17,6 +17,7 @@
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
+#include "donner/css/Serialize.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
@@ -358,23 +359,32 @@ void AppendQuotedCssString(std::string& out, std::string_view text) {
 
 std::optional<std::string> SerializeColorScheme(const SupportedColorSchemes& value,
                                                 AnimationResourceBudget* budget) {
-  std::size_t bytes = 16;
+  std::string out;
   if (value.names) {
     for (const RcString& name : *value.names) {
-      if (name.size() + 1 > AnimationResourceBudget::kMaximumSourceBytes - bytes) {
+      const std::string identifier = css::SerializeIdentifier(name);
+      if (identifier.size() + 1 > AnimationResourceBudget::kMaximumSourceBytes - out.size()) {
         return std::nullopt;
       }
-      bytes += name.size() + 1;
+      if (!out.empty()) {
+        out.push_back(' ');
+      }
+      out += identifier;
     }
+  } else {
+    out = StreamValueToString(
+        [](std::ostream& stream, const void* ptr) {
+          stream << *static_cast<const SupportedColorSchemes::Supported*>(ptr);
+        },
+        &value.supported);
   }
-  if (budget && !budget->reserveSourceBytes(bytes)) {
+  if (value.only) {
+    out += " only";
+  }
+  if (budget && !budget->reserveSourceBytes(out.size())) {
     return std::nullopt;
   }
-  return StreamValueToString(
-      [](std::ostream& out, const void* ptr) {
-        out << *static_cast<const SupportedColorSchemes*>(ptr);
-      },
-      &value);
+  return out;
 }
 
 std::optional<std::string> SerializeFontVariationSettings(const FontVariationSettings& value,
