@@ -13,6 +13,7 @@ donner_cc_library(
         "InputMap.cc",
         "InputRecording.cc",
         "Math3d.cc",
+        "PlaySession.cc",
         "Rng.cc",
         "Scene.cc",
         "System.cc",
@@ -23,6 +24,7 @@ donner_cc_library(
         "InputMap.h",
         "InputRecording.h",
         "Math3d.h",
+        "PlaySession.h",
         "Rng.h",
         "Scene.h",
         "StateHash.h",
@@ -64,6 +66,30 @@ donner_cc_test(
     name = "scene_tests",
     srcs = [
         "tests/Scene_tests.cc",
+    ],
+    copts = _DETERMINISTIC_COPTS,
+    deps = [
+        ":core",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "play_session_tests",
+    srcs = [
+        "tests/PlaySession_tests.cc",
+    ],
+    copts = _DETERMINISTIC_COPTS,
+    deps = [
+        ":core",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "replay_tests",
+    srcs = [
+        "tests/Replay_tests.cc",
     ],
     copts = _DETERMINISTIC_COPTS,
     deps = [
