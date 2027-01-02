@@ -516,13 +516,15 @@ exit 77
         (self.bin / "bwrap").unlink()
         (self.bin / "bwrap").symlink_to(bubblewrap)
         (self.home / "secret").write_text("secret")
+        # Only shell builtins: a command that the sandbox hides would find nothing.
         self.script(self.fuzzer, FAKE_FUZZER_START + f"""
 seen=Nothing
 [ -e "{self.home}/secret" ] && seen="$seen"Home
 [ -e "{self.repo}/.git/config" ] && seen="$seen"Git
 [ -e /proc/{os.getpid()} ] && seen="$seen"Processes
-[ "$(grep -c : /proc/net/dev)" -gt 1 ] && seen="$seen"Network
-touch "{self.repo}/written" 2>/dev/null && seen="$seen"Writes
+mapfile -t net < /proc/net/dev
+[ "${{#net[@]}}" -gt 3 ] && seen="$seen"Network
+{{ : > "{self.repo}/written"; }} 2>/dev/null && seen="$seen"Writes
 echo "==1==ERROR: AddressSanitizer: SEGV on unknown address" >&2
 echo "    #0 0x1 in donner::saw$seen() /file.cc:1" >&2
 exit 77
