@@ -16,6 +16,7 @@ from unittest import mock
 import sys
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from fuzzer_sandbox import fuzzer_environment
 from tests.tool_test_case import ToolTestCase
 from run_continuous_fuzz import (
     CONFIGURATIONS,
@@ -403,6 +404,79 @@ class TestSeedCorpus(ToolTestCase):
 
         seeded_contents = sorted(f.read_bytes() for f in work_dir.iterdir() if f.is_file())
         self.assertEqual(seeded_contents, [b"font_a", b"font_b"])
+
+
+# ============================================================================
+# fuzzer_environment
+# ============================================================================
+
+class TestFuzzerEnvironment(ToolTestCase):
+    def test_sets_runfiles_manifest_file_without_runfiles_dir(self):
+        binary = self.tmp_path / "font_decoder_fuzzer_bin"
+        binary.write_bytes(b"")
+        manifest = self.tmp_path / "font_decoder_fuzzer_bin.runfiles_manifest"
+        manifest.write_text("donner/font.ttf /path/to/font.ttf\n")
+
+        tokens = {"GH_TOKEN": "secret-gh", "GITHUB_TOKEN": "secret-github"}
+        with mock.patch.dict(os.environ, tokens):
+            env = fuzzer_environment(binary)
+
+        expected = str(manifest.resolve())
+        self.assertEqual(
+            env.get("RUNFILES_MANIFEST_FILE"),
+            expected,
+            f"binary={binary!r} (no .runfiles dir, manifest={manifest!r}): "
+            f"got RUNFILES_MANIFEST_FILE={env.get('RUNFILES_MANIFEST_FILE')!r}, expected {expected!r}",
+        )
+        self.assertNotIn(
+            "RUNFILES_DIR",
+            env,
+            f"binary={binary!r} (no .runfiles dir): got RUNFILES_DIR={env.get('RUNFILES_DIR')!r}, "
+            "expected absent",
+        )
+        self.assertNotIn(
+            "TEST_SRCDIR",
+            env,
+            f"binary={binary!r} (no .runfiles dir): got TEST_SRCDIR={env.get('TEST_SRCDIR')!r}, "
+            "expected absent",
+        )
+        for token_name in ("GH_TOKEN", "GITHUB_TOKEN"):
+            self.assertNotIn(
+                token_name,
+                env,
+                f"binary={binary!r}, caller env={tokens!r}: leaked {token_name}={env.get(token_name)!r}, "
+                "expected absent",
+            )
+
+    def test_prefers_runfiles_dir_over_manifest_file(self):
+        binary = self.tmp_path / "font_decoder_fuzzer_bin"
+        binary.write_bytes(b"")
+        runfiles_dir = self.tmp_path / "font_decoder_fuzzer_bin.runfiles"
+        runfiles_dir.mkdir()
+        manifest = self.tmp_path / "font_decoder_fuzzer_bin.runfiles_manifest"
+        manifest.write_text("donner/font.ttf /path/to/font.ttf\n")
+
+        env = fuzzer_environment(binary)
+
+        expected_dir = str(runfiles_dir.resolve())
+        self.assertEqual(
+            env.get("RUNFILES_DIR"),
+            expected_dir,
+            f"binary={binary!r} (.runfiles dir and manifest both exist): "
+            f"got RUNFILES_DIR={env.get('RUNFILES_DIR')!r}, expected {expected_dir!r}",
+        )
+        self.assertEqual(
+            env.get("TEST_SRCDIR"),
+            expected_dir,
+            f"binary={binary!r} (.runfiles dir and manifest both exist): "
+            f"got TEST_SRCDIR={env.get('TEST_SRCDIR')!r}, expected {expected_dir!r}",
+        )
+        self.assertNotIn(
+            "RUNFILES_MANIFEST_FILE",
+            env,
+            f"binary={binary!r} (.runfiles dir={runfiles_dir!r} and manifest={manifest!r}): "
+            f"got RUNFILES_MANIFEST_FILE={env.get('RUNFILES_MANIFEST_FILE')!r}, expected absent",
+        )
 
 
 # ============================================================================

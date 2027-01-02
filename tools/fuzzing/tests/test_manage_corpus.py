@@ -1,7 +1,9 @@
 """Tests for manage_corpus.py."""
 
 import json
+import os
 import shutil
+import subprocess
 from pathlib import Path
 import unittest
 from unittest import mock
@@ -264,6 +266,99 @@ class TestMinimizeTarget(ToolTestCase):
         persistent_files = {f.name for f in (persistent / "font_decoder_fuzzer").iterdir()}
         self.assertIn("cff-letter.otf", persistent_files)
         self.assertIn("found", persistent_files)
+
+    def test_minimize_sandbox_mounts_declared_corpus_read_only(self):
+        """With FUZZ_SANDBOX=1, minimize_target binds the declared corpus folder read-only."""
+        repo = self.tmp_path / "repo"
+        repo.mkdir()
+        self.replace("manage_corpus.REPO_ROOT", repo)
+
+        seed_file = self.tmp_path / "pkg" / "cff-letter.otf"
+        seed_file.parent.mkdir(parents=True)
+        seed_file.write_bytes(b"OTTO")
+
+        run_corpus = self.tmp_path / "run_corpus"
+        run_corpus.mkdir()
+        (run_corpus / "found").write_bytes(b"found_data")
+
+        persistent = self.tmp_path / "persistent"
+        persistent.mkdir()
+
+        binary = self.tmp_path / "font_decoder_fuzzer_bin"
+        binary.write_bytes(b"")
+
+        captured: dict[str, object] = {}
+
+        def fake_run(cmd, **kwargs):
+            captured["cmd"] = list(cmd)
+            if "--" in cmd:
+                fuzzer_args = cmd[cmd.index("--") + 1:]
+                for arg in fuzzer_args[3:]:
+                    p = Path(arg)
+                    if p.name == "declared_corpus" and p.is_dir():
+                        captured["declared_dir"] = str(p.resolve())
+                        captured["declared_files"] = sorted(
+                            f.name for f in p.iterdir() if f.is_file()
+                        )
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+
+        target = FuzzerTarget(
+            label="//donner/svg/text:font_decoder_fuzzer_bin",
+            name="font_decoder_fuzzer",
+            binary_path=binary,
+            corpus_files=[seed_file],
+        )
+
+        with mock.patch.dict(os.environ, {"FUZZ_SANDBOX": "1"}), mock.patch(
+            "fuzzer_sandbox.shutil.which", return_value="/usr/bin/bwrap"
+        ), mock.patch("manage_corpus.subprocess.run", side_effect=fake_run):
+            minimize_target(target, run_corpus, persistent)
+
+        cmd = captured.get("cmd")
+        self.assertIsNotNone(
+            cmd, f"corpus_files={[seed_file]!r}: subprocess.run was not called, expected bwrap cmd"
+        )
+        self.assertIn(
+            "--",
+            cmd,
+            f"FUZZ_SANDBOX=1, corpus_files={[seed_file]!r}: got cmd={cmd!r}, expected bwrap command with '--'",
+        )
+        declared_dir = captured.get("declared_dir")
+        self.assertIsNotNone(
+            declared_dir,
+            f"corpus_files={[seed_file]!r}: got cmd={cmd!r}, expected a 'declared_corpus' input dir",
+        )
+        self.assertEqual(
+            captured.get("declared_files"),
+            ["cff-letter.otf"],
+            f"corpus_files={[seed_file]!r}: got files {captured.get('declared_files')!r}, "
+            "expected ['cff-letter.otf']",
+        )
+
+        bwrap_args = cmd[:cmd.index("--")]
+        ro_binds = [
+            (bwrap_args[i + 1], bwrap_args[i + 2])
+            for i in range(len(bwrap_args) - 2)
+            if bwrap_args[i] == "--ro-bind"
+        ]
+        rw_binds = [
+            (bwrap_args[i + 1], bwrap_args[i + 2])
+            for i in range(len(bwrap_args) - 2)
+            if bwrap_args[i] == "--bind"
+        ]
+        expected_bind = (declared_dir, declared_dir)
+        self.assertIn(
+            expected_bind,
+            ro_binds,
+            f"FUZZ_SANDBOX=1, declared_dir={declared_dir!r}: got --ro-bind={ro_binds!r}, "
+            f"expected {expected_bind!r}",
+        )
+        self.assertNotIn(
+            expected_bind,
+            rw_binds,
+            f"FUZZ_SANDBOX=1, declared_dir={declared_dir!r}: found in writable --bind={rw_binds!r}, "
+            "expected read-only mount only",
+        )
 
     def test_binary_failure(self):
         run_corpus = self.tmp_path / "run_corpus"
