@@ -1229,6 +1229,7 @@ void SidebarPresenter::refreshSnapshot(const EditorApp& app) {
     return;
   }
 
+  shownScaleStrokes_ = app.scaleStrokes();
   [[maybe_unused]] const donner::svg::DocumentWriteAccess snapshotWriteAccess =
       app.document().document().writeAccess();
   const auto& selectionList = app.selectedElements();
@@ -2694,14 +2695,12 @@ bool SidebarPresenter::renderTransformPanel(EditorApp* liveApp) {
 }
 
 void SidebarPresenter::renderScaleStrokes(EditorApp* liveApp) {
-  if (liveApp != nullptr && pendingScaleStrokes_.has_value()) {
-    liveApp->setScaleStrokes(*pendingScaleStrokes_);
+  if (liveApp != nullptr) {
+    liveApp->setScaleStrokes(pendingScaleStrokes_.value_or(liveApp->scaleStrokes()));
     pendingScaleStrokes_.reset();
+    shownScaleStrokes_ = liveApp->scaleStrokes();
   }
-  bool scaleStrokes =
-      pendingScaleStrokes_.value_or(liveApp != nullptr ? liveApp->scaleStrokes()
-                                                       : inspectorBoundsCache_.has_value() &&
-                                                             inspectorBoundsCache_->scaleStrokes);
+  bool scaleStrokes = pendingScaleStrokes_.value_or(shownScaleStrokes_);
   if (ImGui::Checkbox("Scale strokes##transform_scale_strokes", &scaleStrokes)) {
     pendingScaleStrokes_ = scaleStrokes;
   }

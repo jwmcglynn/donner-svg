@@ -1019,6 +1019,7 @@ TEST(EditorShellTest, ReleaseOfAShapeResizeWritesItsGeometry) {
   EditorShellTestAccess::PressSelectionHandle(shell, Vector2d(50, 36));
   EditorShellTestAccess::MoveSelectedShapeDrag(shell, Vector2d(60, 40));
   ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
+  std::ignore = shell.renderWorkerForReplay().pollResult();
 
   // The release comes with a newer pointer position than the last drag frame.
   ImGuiIO& io = ImGui::GetIO();

@@ -5327,7 +5327,8 @@ TEST_F(SidebarDashOverflowTest, LongPatternRememberedFromAnotherDocumentIsNotCop
 // A pattern longer than the whole presenter object: before the fix the copy runs off the heap
 // allocation (a direct out-of-bounds write), so this is the unambiguous sanitizer case.
 TEST_F(SidebarDashOverflowTest, PatternLongerThanThePresenterObjectIsNotCopied) {
-  const std::string pattern = Ones(3000);  // 5999 bytes, larger than sizeof(SidebarPresenter).
+  constexpr int kDashes = static_cast<int>(sizeof(SidebarPresenter) / 2 + 1);
+  const std::string pattern = Ones(kDashes);
   ASSERT_GT(pattern.size(), sizeof(SidebarPresenter));
   const auto owned = std::make_unique<SidebarPresenter>();
   SidebarPresenter& presenter = *owned;
@@ -5348,7 +5349,7 @@ TEST_F(SidebarDashOverflowTest, PatternLongerThanThePresenterObjectIsNotCopied) 
 
   app.flushFrame();
   presenter.refreshSnapshot(app);
-  EXPECT_EQ(computedDashCount(app, "#a"), 3000);
+  EXPECT_EQ(computedDashCount(app, "#a"), kDashes);
 }
 
 // A pattern of exactly buffer_size - 1 bytes is the longest the field edits inline, and copies

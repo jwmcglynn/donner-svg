@@ -778,6 +778,8 @@ private:
   std::optional<CompletedTransformBaseline> completedTransformBaseline_;
   std::array<std::optional<Box2d>, 5> transformFieldRects_;
   std::optional<Box2d> scaleStrokesRect_;
+  /// Setting that the checkbox shows while the document is busy.
+  bool shownScaleStrokes_ = false;
   /// Choice made while the document was busy, applied on the next frame that has it.
   std::optional<bool> pendingScaleStrokes_;
   std::array<std::optional<Box2d>, 6> matrixFieldRects_;
