@@ -9,14 +9,17 @@
 namespace donner::svg {
 
 /// @cond INTERNAL
-// Link-time backend selection: exactly one of RendererTinySkiaBackend.cc /
-// RendererGeodeBackend.cc is linked (BUILD config), and each defines these
-// factories returning its concrete backend. The backends implement
-// RendererInterface directly; there is deliberately no intermediate
-// "implementation" interface - an earlier RendererImplementation layer added
-// only hand-written forwarding, where a missed forward silently fell back to
-// a base-class default (a real perf bug for drawBitmap).
-// The factories use the verbosity and the Geode device; \ref Renderer sets the scheduler.
+/**
+ * Create the renderer backend that the build selects. Exactly one of RendererTinySkiaBackend.cc and
+ * RendererGeodeBackend.cc is linked, and each defines this function for its own backend.
+ *
+ * It returns the backend itself and not a wrapper that forwards to it. A wrapper that misses a
+ * method silently falls back to the default in \ref RendererInterface, which for `drawBitmap` is
+ * correct but slow.
+ *
+ * @param options Options of the renderer. Only the verbosity and the Geode device are used here;
+ *   \ref Renderer sets the scheduler.
+ */
 std::unique_ptr<RendererInterface> CreateRendererImplementation(const RendererOptions& options);
 /// @endcond
 

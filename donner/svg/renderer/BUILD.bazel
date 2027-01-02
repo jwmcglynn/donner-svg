@@ -135,7 +135,10 @@ donner_cc_library(
     srcs = ["DashWork.cc"],
     hdrs = ["DashWork.h"],
     visibility = ["//donner/svg/renderer:__subpackages__"],
-    deps = ["//donner/base"],
+    deps = [
+        "//donner/base",
+        "//donner/svg/core",
+    ],
 )
 
 # Construction options of the renderers, and the scheduler they select.
@@ -234,6 +237,7 @@ donner_perf_sensitive_cc_library(
     ],
     implementation_deps = [
         ":css_mask_image",
+        ":dash_work",
         ":image_sampling",
         ":paint_loss",
         ":pattern_tile",
@@ -241,6 +245,7 @@ donner_perf_sensitive_cc_library(
         ":rendering_context",
         ":sub_document_warnings",
         "//donner/svg/components:attached_id_lookup",
+        "//donner/svg/components/animation:components",
         "//donner/svg/components/shape:stroke_geometry_headers",
     ] + select({
         ":filters_enabled": [

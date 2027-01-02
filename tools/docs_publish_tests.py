@@ -13,6 +13,7 @@ import zipfile
 
 from tools import docs_publish as publish
 from tools import docs_site as site
+from tools import py_test_sharding
 
 
 class DocsPublishTest(unittest.TestCase):
@@ -3782,4 +3783,4 @@ class DocsPublishTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    py_test_sharding.run_unittest_main()

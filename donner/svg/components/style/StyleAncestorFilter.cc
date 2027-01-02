@@ -14,7 +14,8 @@ using Kind = RuleIndexKey::Kind;
 StyleAncestorFilter::StyleAncestorFilter(const Registry& registry) : registry_(registry) {}
 
 void StyleAncestorFilter::synchronizeTo(Entity treeEntity) {
-  // Keep the last complete chain intact when a DOM or shadow chain exceeds the limit.
+  // INVARIANT: Collect the whole chain before changing chain_. If the chain exceeds the limit, the
+  // frames and the filter must still match each other for the next element.
   target_.clear();
   for (Entity ancestor = StyleParentElement(registry_, treeEntity); ancestor != entt::null;
        ancestor = StyleParentElement(registry_, ancestor)) {
@@ -42,7 +43,8 @@ void StyleAncestorFilter::synchronizeTo(Entity treeEntity) {
 
 void StyleAncestorFilter::push(Entity treeEntity) {
   const auto firstHash = static_cast<std::uint32_t>(hashes_.size());
-  // Descendants of the disabling ancestor leave the chain before it can be rebuilt.
+  // INVARIANT: Skip the keys only below the disabling ancestor. pop() rebuilds the filter from the
+  // frames above it, so it never needs the skipped keys.
   const bool keysComplete = disabledAt_ == kEnabled && appendKeyHashes(treeEntity);
   chain_.push_back(Frame{treeEntity, firstHash,
                          static_cast<std::uint32_t>(hashes_.size()) - firstHash, keysComplete});
@@ -66,8 +68,6 @@ void StyleAncestorFilter::pop() {
   }
   hashes_.erase(hashes_.begin() + frame.firstHash, hashes_.end());
   if (disabledAt_ == chain_.size()) {
-    // The disabling ancestor left the chain: rebuild from the rest, which inserted without
-    // disabling before, so it does so again.
     disabledAt_ = kEnabled;
     filter_.clear();
     for (const Frame& remaining : chain_) {
@@ -84,7 +84,8 @@ StyleAncestorFilter::InsertResult StyleAncestorFilter::insertFrame(const Frame& 
   }
   for (std::uint32_t i = 0; i < frame.hashCount; ++i) {
     if (filter_.insert(hashes_[frame.firstHash + i])) {
-      // A saturated counter could never be decremented again; clear on the first report.
+      // INVARIANT: Clear on the first report. A saturated counter is never decremented, so without
+      // this the filter depends on the elements visited before.
       filter_.clear();
       return InsertResult::Saturated;
     }
@@ -114,7 +115,8 @@ bool StyleAncestorFilter::appendKeyHashes(Entity treeEntity) {
       return false;
     }
     --remainingClasses;
-    // The raw class text was already reserved above.
+    // INVARIANT: The bytes of all class names are already charged above, by the size of the
+    // attribute. Only the number of names is still unchecked here.
     hashes_.push_back(RuleIndex::AncestorKeyHash(Kind::Class, name));
   }
 

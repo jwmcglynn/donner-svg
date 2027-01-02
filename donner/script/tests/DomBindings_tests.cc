@@ -6,8 +6,10 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <ostream>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include "donner/script/tests/DomBindingsTestUtils.h"
@@ -288,6 +290,49 @@ INSTANTIATE_TEST_SUITE_P(
                        " baseVal.value = 3; return baseVal.value; })()",
                        "3"}),
     CaseName);
+
+/// An element that is not inside a `<text>`, as an expression. `name` is the name of the element.
+struct PlaceOutsideText {
+  std::string_view name;
+  std::string_view element;
+};
+
+void PrintTo(const PlaceOutsideText& place, std::ostream* os) {
+  *os << place.name;
+}
+
+class TextLengthOutsideTextTest
+    : public DomBindingsTest,
+      public testing::WithParamInterface<std::tuple<std::string_view, PlaceOutsideText>> {};
+
+TEST_P(TextLengthOutsideTextTest, IsZero) {
+  const auto& [name, place] = GetParam();
+  load(R"(<path id="p" d="M 0 20 H 200"/><tspan>Hi</tspan><textPath href="#p">Hi</textPath>)"
+       R"(<text><tspan>Hi</tspan><textPath href="#p">Hi</textPath></text>)");
+  ASSERT_THAT(run("const name = '" + std::string(name) + "';"), Eq(std::nullopt));
+  EXPECT_THAT(evaluate("(() => { const { baseVal, animVal } = (" + std::string(place.element) +
+                       ").textLength; return [baseVal.value, baseVal.unitType, animVal.value];"
+                       " })()"),
+              Eq("0,1,0"));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Lengths, TextLengthOutsideTextTest,
+    testing::Combine(
+        testing::Values("tspan", "textPath"),
+        testing::Values(PlaceOutsideText{"WithoutParent",
+                                         "(() => { const element = document.createElementNS("
+                                         "    'http://www.w3.org/2000/svg', name);"
+                                         " element.textContent = 'Hi'; return element; })()"},
+                        PlaceOutsideText{"BelowSvg", "document.querySelector('svg > ' + name)"},
+                        PlaceOutsideText{
+                            "TakenOut",
+                            "(() => { const element = document.querySelector('text > ' + name);"
+                            " if (!(element.textLength.baseVal.value > 0)) return null;"
+                            " element.remove(); return element; })()"})),
+    [](const auto& info) {
+      return std::string(std::get<0>(info.param)) + "_" + std::string(std::get<1>(info.param).name);
+    });
 
 INSTANTIATE_TEST_SUITE_P(
     NumbersAndRectangles, DomExpressionTest,
@@ -1111,6 +1156,28 @@ TEST_F(DomBindingsTest, InvalidAttributeNamesChangeNothing) {
                        " a.getAttributeNames().join(' ')].join()"),
               Eq("InvalidCharacterError,InvalidCharacterError,InvalidCharacterError,id"));
   EXPECT_THAT(view.sourceText(), Eq(source));
+}
+
+/// The objects of the elements stay until the engine ends, so they count in its memory.
+TEST_F(DomBindingsTest, SearchEndsAtTheFirstElementThatDoesNotFit) {
+  constexpr std::size_t kLimit = 512 * 1024;
+  std::string contents;
+  for (int i = 0; i < 6000; ++i) {
+    contents += "<g/>";
+  }
+  ScriptOptions options = TestOptions();
+  options.limits.memoryBytes = kLimit;
+  load(contents, std::move(options));
+
+  std::size_t memoryUsed = 0;
+  // The engine ends after the outer call, so its memory can still be read after the search.
+  const std::optional<ScriptError> error = bindings->engine().call([&](JSContext*) {
+    EXPECT_THAT(run("document.querySelectorAll('*')"), IsError(ScriptErrorType::Stopped));
+    memoryUsed = bindings->engine().memoryUsed();
+    return true;
+  });
+  EXPECT_THAT(error, IsError(ScriptErrorType::MemoryLimit));
+  EXPECT_THAT(memoryUsed, testing::AllOf(testing::Gt(kLimit / 2), testing::Lt(kLimit * 9 / 8)));
 }
 
 TEST_F(DomBindingsTest, TooLittleMemory) {

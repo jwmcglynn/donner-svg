@@ -1327,7 +1327,7 @@ animation	attr:href@animate, animateMotion, animateTransform, set	partial	low	S	
 animation	attr:href@animate, animateMotion, animateTransform, set#2	conformant	-	-	yes
 animation	attr:href@mpath	partial	low	S	yes
 animation	attr:keyPoints@animateMotion	conformant	-	-	yes
-animation	attr:keySplines@animate, animateMotion, animateTransform	partial	low	S	yes
+animation	attr:keySplines@animate, animateMotion, animateTransform	conformant	-	-	yes
 animation	attr:keyTimes@animate, animateMotion, animateTransform	conformant	-	-	yes
 animation	attr:max@animate, animateMotion, animateTransform, set	conformant	-	-	yes
 animation	attr:min@animate, animateMotion, animateTransform, set	conformant	-	-	yes
@@ -1343,7 +1343,7 @@ animation	attr:rotate@animateMotion	conformant	-	-	yes
 animation	attr:to@animate, animateMotion, animateTransform	conformant	-	-	yes
 animation	attr:to@set	conformant	-	-	yes
 animation	attr:type@animateTransform	conformant	-	-	yes
-animation	attr:values@animate, animateMotion, animateTransform	partial	low	S	yes
+animation	attr:values@animate, animateMotion, animateTransform	conformant	-	-	yes
 animation	val:begin/offset-value	conformant	-	-	yes
 animation	val:begin/syncbase-value	conformant	-	-	yes
 animation	val:begin/event-value	partial	low	M	yes
@@ -1395,7 +1395,7 @@ animation	val:to/to-overrides-by	conformant	-	-	yes
 animation	val:to/discrete-to-animation	conformant-untested	-	-	no
 animation	val:type/translate	conformant	-	-	yes
 animation	val:type/scale	conformant	-	-	yes
-animation	val:type/rotate	partial	low	S	yes
+animation	val:type/rotate	conformant	-	-	yes
 animation	val:type/skewX	conformant	-	-	yes
 animation	val:type/skewY	conformant	-	-	yes
 animation	val:rotate/auto	conformant	-	-	yes
@@ -1403,7 +1403,7 @@ animation	val:rotate/auto-reverse	conformant	-	-	yes
 animation	val:rotate/number	conformant	-	-	yes
 animation	val:origin/default	conformant-untested	-	-	no
 animation	val:path/svg-path	conformant	-	-	yes
-animation	val:values/motion-coordinate-pairs	partial	low	S	yes
+animation	val:values/motion-coordinate-pairs	conformant	-	-	yes
 animation	val:href/mpath-path-element	conformant	-	-	yes
 animation	val:href/mpath-shape-element	conformant	-	-	yes
 animation	val:href/absent-parent-target	conformant	-	-	yes
@@ -1411,9 +1411,9 @@ animation	val:href/same-document-fragment	conformant	-	-	yes
 animation	val:href/invalid-or-external	conformant	-	-	yes
 animation	val:attributeName/css-property	partial	medium	M	yes
 animation	val:attributeName/xml-attribute	partial	medium	M	yes
-animation	val:attributeName/prefixed-name	missing	low	S	no
+animation	val:attributeName/prefixed-name	conformant	-	-	yes
 animation	feat:svg-animations/sandwich-model	conformant	-	-	yes
-animation	feat:svg-animations/sandwich-priority-order	partial	low	S	yes
+animation	feat:svg-animations/sandwich-priority-order	conformant	-	-	yes
 animation	feat:svg-animations/interval-computation	partial	low	M	yes
 animation	feat:svg-animations/restart-semantics	conformant	-	-	yes
 animation	feat:svg-animations/active-duration	conformant	-	-	yes
@@ -1669,7 +1669,7 @@ interactivity_accessibility	feat:svg2/conform-script-execution-disabled	conforma
 interactivity_accessibility	feat:svg2/conform-interaction-disabled	partial	low	S	yes
 interactivity_accessibility	feat:svg2/conform-processing-mode-set	partial	low	S	yes
 interactivity_accessibility	feat:svg2/interact-zoom-and-pan	not-applicable	-	-	no
-interactivity_accessibility	feat:css-ui-4/cursor-ua-link-rule	divergent	low	S	no
+interactivity_accessibility	feat:css-ui-4/cursor-ua-link-rule	conformant	-	-	yes
 interactivity_accessibility	feat:css-ui-4/cursor-image-loading	missing	low	M	no
 interactivity_accessibility	feat:css-ui-4/cursor-auto-context	not-applicable	-	-	no
 interactivity_accessibility	feat:svg2/interact-text-selection	partial	low	L	yes
@@ -2277,33 +2277,33 @@ text_font_properties	prop:text-decoration-color	conformant	low	-	yes
 text_font_properties	val:text-decoration-color/<color>	conformant	low	-	yes
 text_font_properties	feat:css-text-decor-3/propagation-and-declaring-paint	partial	medium	S	yes
 text_font_properties	feat:css-text-decor-3/line-position-and-thickness	conformant	low	-	yes
-text_font_properties	prop:text-underline-position	missing	low	S	no
-text_font_properties	val:text-underline-position/auto	missing	low	S	no
-text_font_properties	val:text-underline-position/under	missing	low	S	no
-text_font_properties	val:text-underline-position/left	missing	low	S	no
-text_font_properties	val:text-underline-position/right	missing	low	S	no
-text_font_properties	prop:text-emphasis-style	missing	low	M	no
-text_font_properties	val:text-emphasis-style/none	missing	low	S	no
-text_font_properties	val:text-emphasis-style/filled	missing	low	S	no
-text_font_properties	val:text-emphasis-style/open	missing	low	S	no
-text_font_properties	val:text-emphasis-style/dot	missing	low	S	no
-text_font_properties	val:text-emphasis-style/circle	missing	low	S	no
-text_font_properties	val:text-emphasis-style/double-circle	missing	low	S	no
-text_font_properties	val:text-emphasis-style/triangle	missing	low	S	no
-text_font_properties	val:text-emphasis-style/sesame	missing	low	S	no
-text_font_properties	val:text-emphasis-style/<string>	missing	low	S	no
-text_font_properties	prop:text-emphasis-color	missing	low	S	no
-text_font_properties	val:text-emphasis-color/<color>	missing	low	S	no
-text_font_properties	prop:text-emphasis-position	missing	low	S	no
-text_font_properties	val:text-emphasis-position/over	missing	low	S	no
-text_font_properties	val:text-emphasis-position/under	missing	low	S	no
-text_font_properties	val:text-emphasis-position/right	missing	low	S	no
-text_font_properties	val:text-emphasis-position/left	missing	low	S	no
-text_font_properties	prop:text-emphasis	missing	low	S	no
-text_font_properties	val:text-emphasis/<style> || <color>	missing	low	S	no
-text_font_properties	prop:text-shadow	missing	low	M	no
-text_font_properties	val:text-shadow/none	missing	low	S	no
-text_font_properties	val:text-shadow/[<color>? && <length>{2,3}]#	missing	low	S	no
+text_font_properties	prop:text-underline-position	conformant	-	-	yes
+text_font_properties	val:text-underline-position/auto	conformant	-	-	yes
+text_font_properties	val:text-underline-position/under	conformant	-	-	yes
+text_font_properties	val:text-underline-position/left	conformant	-	-	yes
+text_font_properties	val:text-underline-position/right	conformant	-	-	yes
+text_font_properties	prop:text-emphasis-style	partial	low	S	yes
+text_font_properties	val:text-emphasis-style/none	conformant	-	-	yes
+text_font_properties	val:text-emphasis-style/filled	conformant	-	-	yes
+text_font_properties	val:text-emphasis-style/open	conformant	-	-	yes
+text_font_properties	val:text-emphasis-style/dot	conformant	-	-	yes
+text_font_properties	val:text-emphasis-style/circle	conformant	-	-	yes
+text_font_properties	val:text-emphasis-style/double-circle	conformant-untested	low	S	no
+text_font_properties	val:text-emphasis-style/triangle	conformant	-	-	yes
+text_font_properties	val:text-emphasis-style/sesame	conformant	-	-	yes
+text_font_properties	val:text-emphasis-style/<string>	partial	low	S	yes
+text_font_properties	prop:text-emphasis-color	conformant	-	-	yes
+text_font_properties	val:text-emphasis-color/<color>	conformant	-	-	yes
+text_font_properties	prop:text-emphasis-position	conformant	-	-	yes
+text_font_properties	val:text-emphasis-position/over	conformant	-	-	yes
+text_font_properties	val:text-emphasis-position/under	conformant	-	-	yes
+text_font_properties	val:text-emphasis-position/right	conformant	-	-	yes
+text_font_properties	val:text-emphasis-position/left	conformant-untested	low	S	yes
+text_font_properties	prop:text-emphasis	conformant	-	-	yes
+text_font_properties	val:text-emphasis/<style> || <color>	conformant	-	-	yes
+text_font_properties	prop:text-shadow	conformant	-	-	yes
+text_font_properties	val:text-shadow/none	conformant	-	-	yes
+text_font_properties	val:text-shadow/[<color>? && <length>{2,3}]#	conformant	-	-	yes
 text_font_properties	feat:svg2/xml-space-preserve-ua-rule	conformant	medium	-	yes
 text_font_properties	prop:white-space-collapse	missing	low	M	no
 text_font_properties	val:white-space-collapse/collapse	missing	low	S	no
@@ -2733,7 +2733,7 @@ styling_properties	val:will-change/<custom-ident>	missing	low	S	no
 styling_properties	feat:svg2/styling-z-index-not-in-cr	not-applicable	-	-	no
 styling_properties	feat:svg2/styling-contain-not-in-cr	not-applicable	-	-	no
 styling_properties	feat:svg2/styling-ua-namespace-default	conformant	-	-	yes
-styling_properties	feat:svg2/styling-ua-namespace-xml	partial	low	S	no
+styling_properties	feat:svg2/styling-ua-namespace-xml	conformant-untested	-	-	no
 styling_properties	feat:svg2/styling-ua-overflow-hidden-nested-svg	conformant	-	-	yes
 styling_properties	feat:svg2/styling-ua-overflow-hidden-image	conformant-untested	-	-	no
 styling_properties	feat:svg2/styling-ua-overflow-hidden-marker	conformant	-	-	yes
@@ -2742,7 +2742,7 @@ styling_properties	feat:svg2/styling-ua-overflow-hidden-symbol	conformant	-	-	ye
 styling_properties	feat:svg2/styling-ua-transform-origin-not-svg	conformant	-	-	yes
 styling_properties	feat:svg2/styling-ua-transform-origin-nested-svg	conformant-untested	-	-	no
 styling_properties	feat:svg2/styling-ua-xml-space-preserve	partial	low	S	no
-styling_properties	feat:svg2/styling-ua-link-visited-cursor	missing	low	S	yes
+styling_properties	feat:svg2/styling-ua-link-visited-cursor	conformant	-	-	yes
 styling_properties	feat:svg2/styling-ua-focus-style	not-applicable	-	-	no
 styling_properties	feat:svg2/styling-ua-selection-style	not-applicable	-	-	no
 styling_properties	feat:svg2/styling-ua-style-display-none	conformant	-	-	yes
@@ -3125,13 +3125,13 @@ css_syntax_values	feat:mediaqueries-4/feature-device-aspect-ratio	conformant	-	-
 css_syntax_values	feat:mediaqueries-4/viewport-for-svg	conformant	-	-	yes
 css_syntax_values	feat:mediaqueries-4/style-element-media-attribute	conformant	-	-	yes
 css_syntax_values	feat:mediaqueries-4/import-media-condition	conformant	-	-	yes
-css_syntax_values	feat:css-namespaces-3/at-namespace-syntax	missing	low	M	no
-css_syntax_values	feat:css-namespaces-3/at-namespace-placement	missing	low	S	no
-css_syntax_values	feat:css-namespaces-3/namespace-scope	missing	low	S	no
-css_syntax_values	feat:css-namespaces-3/prefix-declaration	missing	low	S	no
-css_syntax_values	feat:css-namespaces-3/default-namespace	divergent	low	M	yes
-css_syntax_values	feat:css-namespaces-3/qualified-name-in-type-selector	divergent	low	M	yes
-css_syntax_values	feat:css-namespaces-3/qualified-name-in-attribute-selector	divergent	low	S	yes
+css_syntax_values	feat:css-namespaces-3/at-namespace-syntax	conformant	-	-	yes
+css_syntax_values	feat:css-namespaces-3/at-namespace-placement	conformant	-	-	yes
+css_syntax_values	feat:css-namespaces-3/namespace-scope	conformant-untested	-	-	no
+css_syntax_values	feat:css-namespaces-3/prefix-declaration	conformant-untested	-	-	no
+css_syntax_values	feat:css-namespaces-3/default-namespace	conformant	-	-	yes
+css_syntax_values	feat:css-namespaces-3/qualified-name-in-type-selector	conformant	-	-	yes
+css_syntax_values	feat:css-namespaces-3/qualified-name-in-attribute-selector	conformant	-	-	yes
 css_syntax_values	feat:css-nesting-1/nested-style-rules	conformant	-	-	yes
 css_syntax_values	feat:css-nesting-1/nested-relative-selectors	conformant	-	-	yes
 css_syntax_values	feat:css-nesting-1/nesting-selector	conformant	-	-	yes
@@ -3181,7 +3181,7 @@ selectors_cascade	feat:selectors-4/invalid-selector-drops-rule	conformant	-	-	ye
 selectors_cascade	feat:selectors-4/empty-selector-invalid	conformant	-	-	yes
 selectors_cascade	feat:selectors-4/unsupported-pseudo-class-handling	conformant	-	-	yes
 selectors_cascade	feat:selectors-4/unsupported-pseudo-element-handling	divergent	low	S	yes
-selectors_cascade	feat:selectors-4/undeclared-namespace-prefix-invalid	divergent	low	M	no
+selectors_cascade	feat:selectors-4/undeclared-namespace-prefix-invalid	partial	low	S	yes
 selectors_cascade	feat:selectors-4/compound-selector-grammar-order	divergent	low	S	no
 selectors_cascade	feat:selectors-4/whitespace-rules	conformant	-	-	yes
 selectors_cascade	feat:selectors-4/case-insensitive-syntax	conformant-untested	-	-	no
@@ -3194,11 +3194,11 @@ selectors_cascade	feat:selectors-4/legacy-aliases	not-applicable	-	-	no
 selectors_cascade	feat:selectors-4/webkit-pseudo-element-quirk	partial	low	S	no
 selectors_cascade	feat:selectors-4/type-selector	conformant	-	-	yes
 selectors_cascade	feat:selectors-4/universal-selector	conformant	-	-	yes
-selectors_cascade	feat:selectors-4/ns-prefix-type-selector	divergent	low	M	yes
+selectors_cascade	feat:selectors-4/ns-prefix-type-selector	conformant	-	-	yes
 selectors_cascade	feat:selectors-4/ns-any-type-selector	conformant	-	-	yes
-selectors_cascade	feat:selectors-4/ns-none-type-selector	divergent	low	M	yes
+selectors_cascade	feat:selectors-4/ns-none-type-selector	conformant	-	-	yes
 selectors_cascade	feat:selectors-4/default-namespace-unprefixed-type-selector	conformant	-	-	yes
-selectors_cascade	feat:selectors-4/ns-universal-selector	partial	low	M	yes
+selectors_cascade	feat:selectors-4/ns-universal-selector	conformant	-	-	yes
 selectors_cascade	feat:selectors-4/defined	divergent	low	S	yes
 selectors_cascade	feat:selectors-4/attr-presence	conformant	-	-	yes
 selectors_cascade	feat:selectors-4/attr-equals	conformant	-	-	yes
@@ -3210,7 +3210,7 @@ selectors_cascade	feat:selectors-4/attr-substring-match	conformant	-	-	yes
 selectors_cascade	feat:selectors-4/attr-flag-i	conformant	-	-	yes
 selectors_cascade	feat:selectors-4/attr-flag-s	conformant	-	-	yes
 selectors_cascade	feat:selectors-4/attr-value-ident-or-string	conformant	-	-	yes
-selectors_cascade	feat:selectors-4/attr-namespace	partial	low	M	yes
+selectors_cascade	feat:selectors-4/attr-namespace	conformant	-	-	yes
 selectors_cascade	feat:selectors-4/attr-default-values-in-dtd	not-applicable	-	-	no
 selectors_cascade	feat:selectors-4/class-selector	conformant	-	-	yes
 selectors_cascade	feat:selectors-4/id-selector	conformant	-	-	yes

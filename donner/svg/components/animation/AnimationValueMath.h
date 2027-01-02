@@ -95,6 +95,13 @@ std::optional<std::vector<Lengthd>> ParseAnimationLengths(std::string_view input
 std::optional<std::vector<Lengthd>> ParseAnimationOperandLengths(
     std::string_view input, const AnimationValueContext& context);
 
+/// Parse the coordinate pair of an `<animateMotion>` value, such as `10mm,20mm`. A percentage
+/// refers to the width of the viewport for the first coordinate and to its height for the second.
+/// @param input Two lengths, with optional units. @param context Target that the lengths refer to.
+/// @return Point in user units, or nullopt for anything but two finite lengths.
+std::optional<Vector2d> ParseAnimationCoordinatePair(std::string_view input,
+                                                     const AnimationValueContext& context);
+
 /// Validate a source operand against the target's numeric grammar before interpolation.
 /// @param input Authored or underlying operand. @param context Target numeric restrictions.
 /// @return Whether the operand is valid, or the context accepts general values.

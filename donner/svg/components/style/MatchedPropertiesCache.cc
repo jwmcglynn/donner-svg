@@ -129,12 +129,12 @@ const MatchedPropertiesEntry* MatchedPropertiesCache::find(const MatchedProperti
 }
 
 std::size_t MatchedPropertiesCache::Slot::keyPayloadBytes() const {
-  // Count inline capacity here as well; overcounting keeps the bound independent of the STL.
+  // INVARIANT: Count inline capacity as well. Overcounting keeps the limit safe, whatever inline
+  // capacity the standard library has.
   return (localKey.capacity() + 1) + key.rules_.capacity() * sizeof(MatchedPropertiesKey::Rule);
 }
 
 MatchedPropertiesCache::Slot& MatchedPropertiesCache::Bucket::nextVictim() {
-  // At most one complete turn clears all reference bits before finding a victim.
   while (std::exchange(slots[hand].referenced, false)) {
     hand = (hand + 1) % kSlotsPerBucket;
   }
@@ -171,7 +171,8 @@ bool MatchedPropertiesCache::insert(const MatchedPropertiesKey& key, MatchedProp
   retainedKeyPayloadBytes_ = keptBytes + incomingBytes;
 
   if (victim) {
-    // Reconstruct the slot so an old string allocation cannot survive a smaller key.
+    // INVARIANT: Construct the slot again instead of assigning to it. An assignment can keep the
+    // old string allocation for a smaller key, and retainedKeyPayloadBytes_ is then too low.
     std::destroy_at(victim);
     std::construct_at(victim, std::move(incoming));
     bucket->hand = (bucket->hand + 1) % kSlotsPerBucket;

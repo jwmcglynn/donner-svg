@@ -710,6 +710,221 @@ TEST(BitmapGlyphPaintOrderTest, ColorGlyphOutsideItsClipBoxDrawsNothing) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+/// Gradient of a color glyph, in font units.
+struct TestGradient {
+  std::uint8_t format = 4;                          ///< 4 for linear, 6 for radial.
+  std::array<std::int16_t, 6> geometry{};           ///< Points and radii of the gradient table.
+  std::uint8_t extend = 2;                          ///< Extend mode: 0 is pad and 2 is reflect.
+  std::vector<std::int16_t> offsets = {0, 0x4000};  ///< Offsets of the stops. The first one is red,
+                                                    ///< and the others have the color of the text.
+  std::optional<std::array<std::int16_t, 2>> scale;  ///< Scale between outline and gradient.
+  /// Whether the glyph has two more layers of the same outline. A red one is below the gradient,
+  /// which moves 80 units to the right, and one in the color of the text is above it at 160 units.
+  bool betweenColors = false;
+};
+
+/// Draw "A" as a version 1 color glyph with a gradient.
+SceneRender RenderGradientColorGlyph(std::string_view body, const TestGradient& gradient) {
+  const std::vector<std::uint8_t> cpal = {0, 0, 0,  1, 0, 1, 0, 1,    0,
+                                          0, 0, 14, 0, 0, 0, 0, 0xff, 0xff};
+  std::vector<std::uint8_t> colr = {
+      0, 1, 0, 0,  0, 0, 0, 0, 0, 0,  0, 0, 0, 0,  // Version 1, no records of version 0.
+      0, 0, 0, 34, 0, 0, 0, 0, 0, 0,  0, 0, 0, 0, 0, 0, 0, 0, 0, 0,  // Offsets of the lists.
+      0, 0, 0, 1,  0, 2, 0, 0, 0, 10,  // Base glyph list: glyph 2 is painted by the next.
+  };
+  if (gradient.betweenColors) {
+    colr[21] = 50;  // Offset of the layer list.
+    colr.insert(colr.end(),
+                {
+                    1,  3,    0,    0,    0, 0,           // PaintColrLayers: layers 0 to 2.
+                    0,  0,    0,    3,    0, 0,   0, 16,  // Layer list: the first layer,
+                    0,  0,    0,    46,   0, 0,   0, 27,  // the gradient and the last one.
+                    10, 0,    0,    6,    0, 2,           // PaintGlyph: outline of glyph 2.
+                    2,  0,    0,    0x40, 0,              // PaintSolid: red.
+                    14, 0,    0,    8,    0, 160, 0, 0,   // PaintTranslate.
+                    10, 0,    0,    6,    0, 2,           // PaintGlyph.
+                    2,  0xff, 0xff, 0x40, 0,              // PaintSolid: color of the text.
+                    14, 0,    0,    8,    0, 80,  0, 0,   // PaintTranslate.
+                });
+  }
+  colr.insert(colr.end(), {10, 0, 0, 6, 0, 2});  // PaintGlyph: outline of glyph 2.
+  const auto append = [&colr](std::int16_t value) {
+    colr.push_back(static_cast<std::uint8_t>(static_cast<std::uint16_t>(value) >> 8u));
+    colr.push_back(static_cast<std::uint8_t>(static_cast<std::uint16_t>(value) & 0xffu));
+  };
+  if (gradient.scale) {
+    colr.insert(colr.end(), {16, 0, 0, 8});  // PaintScale.
+    append((*gradient.scale)[0]);
+    append((*gradient.scale)[1]);
+  }
+  colr.insert(colr.end(), {gradient.format, 0, 0, 16});  // Gradient, followed by its color line.
+  for (const std::int16_t value : gradient.geometry) {
+    append(value);
+  }
+  colr.push_back(gradient.extend);
+  append(static_cast<std::int16_t>(gradient.offsets.size()));
+  for (std::size_t i = 0; i < gradient.offsets.size(); ++i) {
+    append(gradient.offsets[i]);
+    append(i == 0 ? 0 : -1);  // Palette index 0, or 0xFFFF for the color of the text.
+    append(0x4000);
+  }
+  return RenderScene(body, /*includeSbix=*/false, /*selector=*/{}, /*corruptSbixPng=*/false,
+                     /*svgGlyph=*/{}, /*trustedFont=*/true, /*captureConversions=*/false,
+                     {{"CPAL", cpal}, {"COLR", colr}});
+}
+
+/// A text with a color glyph that has \p gradient. 16 font units are one user unit, and the origin
+/// of the glyph is at (16, 80) with y pointing up.
+RendererBitmap DrawGlyphGradient(const TestGradient& gradient, const std::string& attributes = "") {
+  return RenderGradientColorGlyph(
+             "<text x=\"16\" y=\"80\" " + attributes + " fill=\"blue\">A</text>", gradient)
+      .bitmap;
+}
+
+/// The same text, filled with the gradient "g" of \p svgGradient.
+RendererBitmap DrawSvgGradient(const std::string& svgGradient, const std::string& attributes = "") {
+  return RenderScene(
+             svgGradient + "<text x=\"16\" y=\"80\" " + attributes + " fill=\"url(#g)\">A</text>",
+             /*includeSbix=*/false)
+      .bitmap;
+}
+
+TEST(BitmapGlyphPaintOrderTest, ColorGlyphGradientLooksLikeAnSvgGradient) {
+  editor::tests::CompareBitmapToBitmap(
+      DrawGlyphGradient({.format = 4, .geometry = {80, 160, 240, 320, 240, 0}}),
+      DrawSvgGradient(R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse"
+                                 spreadMethod="reflect" x1="21" y1="70" x2="31" y2="60">
+                               <stop stop-color="red"/><stop offset="1" stop-color="blue"/>
+                             </linearGradient>)svg"),
+      "colr_linear_gradient", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      DrawGlyphGradient({.format = 6, .geometry = {320, 320, 32, 288, 256, 240}}),
+      DrawSvgGradient(R"svg(<radialGradient id="g" gradientUnits="userSpaceOnUse"
+                                 spreadMethod="reflect" fx="36" fy="60" fr="2" cx="34" cy="64"
+                                 r="15">
+                               <stop stop-color="red"/><stop offset="1" stop-color="blue"/>
+                             </radialGradient>)svg"),
+      "colr_radial_gradient", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(BitmapGlyphPaintOrderTest, TransformBelowTheOutlineMovesTheGradientOfAColorGlyph) {
+  editor::tests::CompareBitmapToBitmap(
+      DrawGlyphGradient(
+          {.format = 4, .geometry = {80, 160, 240, 320, 240, 0}, .scale = {{0x2000, 0x6000}}}),
+      DrawSvgGradient(
+          R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" spreadMethod="reflect"
+          x1="21" y1="70" x2="31" y2="60"
+          gradientTransform="translate(16 80) scale(0.5 1.5) translate(-16 -80)">
+        <stop stop-color="red"/><stop offset="1" stop-color="blue"/>
+      </linearGradient>)svg"),
+      "colr_transformed_gradient", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(BitmapGlyphPaintOrderTest, ColorGlyphGradientWithACircleOutsideTheOther) {
+  editor::tests::CompareBitmapToBitmap(
+      DrawGlyphGradient({.format = 6, .geometry = {320, 160, 64, 320, 480, 128}, .extend = 0}),
+      DrawSvgGradient(
+          R"svg(<radialGradient id="g" gradientUnits="userSpaceOnUse" fx="36" fy="70" fr="4"
+          cx="36" cy="50" r="8">
+        <stop stop-color="red"/><stop offset="1" stop-color="blue"/>
+      </radialGradient>)svg"),
+      "colr_cone_gradient", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(BitmapGlyphPaintOrderTest, ColorGlyphGradientThatShrinksToAPoint) {
+  // An SVG gradient with a radius of zero is one color, so the reference ends in a tiny circle.
+  editor::tests::CompareBitmapToBitmap(
+      DrawGlyphGradient({.format = 6, .geometry = {320, 320, 240, 320, 320, 0}, .extend = 0}),
+      DrawSvgGradient(
+          R"svg(<radialGradient id="g" gradientUnits="userSpaceOnUse" fx="36" fy="60" fr="15"
+          cx="36" cy="60" r="0.000625">
+        <stop stop-color="red"/><stop offset="1" stop-color="blue"/>
+      </radialGradient>)svg"),
+      "colr_shrinking_gradient", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(BitmapGlyphPaintOrderTest, ColorGlyphGradientWithAHardEdge) {
+  editor::tests::CompareBitmapToBitmap(
+      DrawGlyphGradient({.format = 6,
+                         .geometry = {320, 320, 0, 320, 320, 240},
+                         .extend = 0,
+                         .offsets = {0x2000, 0x2000}}),
+      DrawSvgGradient(
+          R"svg(<radialGradient id="g" gradientUnits="userSpaceOnUse" cx="36" cy="60" r="15">
+        <stop offset="0.5" stop-color="red"/><stop offset="0.5" stop-color="blue"/>
+      </radialGradient>)svg"),
+      "colr_hard_edge_gradient", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(BitmapGlyphPaintOrderTest, GradientTurnsWithItsColorGlyph) {
+  editor::tests::CompareBitmapToBitmap(
+      DrawGlyphGradient({.format = 4, .geometry = {80, 160, 240, 320, 240, 0}}, "rotate=\"30\""),
+      DrawSvgGradient(R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse"
+                                 spreadMethod="reflect" x1="21" y1="70" x2="31" y2="60"
+                                 gradientTransform="rotate(30 16 80)">
+                               <stop stop-color="red"/><stop offset="1" stop-color="blue"/>
+                             </linearGradient>)svg",
+                      "rotate=\"30\""),
+      "colr_turned_gradient", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(BitmapGlyphPaintOrderTest, ColorGlyphGradientIsDrawnBetweenLayersInOneColor) {
+  const SceneRender actual = RenderGradientColorGlyph(
+      R"(<text x="16" y="80" fill="blue">A</text>)",
+      {.format = 4, .geometry = {80, 160, 240, 320, 240, 0}, .betweenColors = true});
+  const SceneRender reference = RenderScene(R"svg(
+      <linearGradient id="g" gradientUnits="userSpaceOnUse" spreadMethod="reflect"
+          x1="26" y1="70" x2="36" y2="60">
+        <stop stop-color="red"/><stop offset="1" stop-color="blue"/>
+      </linearGradient>
+      <text x="16" y="80" fill="red">A</text>
+      <text x="21" y="80" fill="url(#g)">A</text>
+      <text x="26" y="80" fill="blue">A</text>)svg",
+                                            /*includeSbix=*/false);
+  editor::tests::CompareBitmapToBitmap(actual.bitmap, reference.bitmap, "colr_gradient_layer_order",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+/// A mask that loses something shows nothing. A glyph without a width has nothing to lose.
+TEST(BitmapGlyphPaintOrderTest, MaskLosesNothingToAGradientOfAColorGlyphWithoutWidth) {
+  const auto render = [](const std::string& text) {
+    return RenderGradientColorGlyph(
+        R"svg(<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="96" height="96">
+          <rect width="48" height="96" fill="white"/>)svg" +
+            text + R"svg(</mask><rect width="96" height="96" fill="green" mask="url(#m)"/>)svg",
+        {.format = 4, .geometry = {80, 160, 240, 320, 240, 0}});
+  };
+  const SceneRender actual = render(
+      R"svg(<text x="16" y="80" fill="blue" textLength="0"
+                lengthAdjust="spacingAndGlyphs">A</text>)svg");
+  editor::tests::CompareBitmapToBitmap(actual.bitmap, render("").bitmap, "colr_gradient_no_width",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  const SceneRender beside = render(
+      R"svg(<text x="16" y="80" fill="blue">A<tspan textLength="0"
+                lengthAdjust="spacingAndGlyphs">A</tspan></text>)svg");
+  const SceneRender alone = render(R"svg(<text x="16" y="80" fill="blue">A</text>)svg");
+  editor::tests::CompareBitmapToBitmap(beside.bitmap, alone.bitmap,
+                                       "colr_gradient_no_width_beside_a_glyph",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(BitmapGlyphPaintOrderTest, GradientStopsOfColorGlyphsCountAsTextMemory) {
+  // Every glyph keeps its stops until the run is drawn, so too many are refused before that.
+  constexpr std::size_t kGlyphs = 1500;
+  std::string positions;
+  for (std::size_t i = 0; i < kGlyphs; ++i) {
+    positions += "16 ";
+  }
+  TestGradient gradient{.format = 4, .geometry = {0, 0, 320, 0, 0, 320}};
+  gradient.offsets.assign(4096, 0);
+  gradient.offsets.back() = 0x4000;
+  const SceneRender render = RenderGradientColorGlyph(
+      "<text y=\"80\" x=\"" + positions + "\">" + std::string(kGlyphs, 'A') + "</text>", gradient);
+  EXPECT_THAT(render.stats.textMaterializationBudgetRejected, testing::IsTrue());
+  EXPECT_THAT(render.stats.gradientStops, testing::Eq(0u));
+}
+
 TEST(BitmapGlyphPaintOrderTest, SyntheticSmallCapsUseTheReducedBitmapStrikeAndExtent) {
   // The font has no native small caps. Its synthesized "a" should paint like a 50 px capital
   // (80% of 62.5 px) and occupy the same ink box before and after renderer admission.

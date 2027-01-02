@@ -101,6 +101,10 @@ public:
  * rendering entry point per backend. A consumer that can sample a texture takes \ref
  * textureSnapshot and uses \ref bitmap only when it is null; a consumer that needs CPU pixels calls
  * \ref bitmap and pays a readback only when the image is GPU-resident.
+ *
+ * There is no alpha type for the image as a whole, because the two forms can differ: the texture of
+ * a GPU-resident image stores premultiplied texels, while \ref bitmap reads back straight alpha.
+ * Take it from the form in use, `textureSnapshot()->alphaType()` or `bitmap().alphaType`.
  */
 class RendererImage {
 public:
@@ -130,11 +134,6 @@ public:
   [[nodiscard]] Vector2i dimensions() const {
     return texture_ != nullptr ? texture_->dimensions() : bitmap_.dimensions;
   }
-
-  // There is deliberately no whole-image alphaType() accessor: a GPU-resident image's
-  // texture stores premultiplied texels while bitmap() reads back straight alpha, so no
-  // single answer describes both forms. Consumers read the alpha type off the form they
-  // actually take: textureSnapshot()->alphaType() or bitmap().alphaType.
 
   /// The backend texture when this image is GPU-resident, or null when it is CPU pixels.
   [[nodiscard]] const std::shared_ptr<const RendererTextureSnapshot>& textureSnapshot() const {

@@ -13994,6 +13994,17 @@ Path TextEngine::colrBoxOutline(FontHandle font, int glyphIndex, const Box2d& bo
                              Transform2d::SkewX(-std::atan(TextBackend::kSyntheticObliqueSlant)))
              : outline;
 }
+
+Transform2d TextEngine::colrLayerPixelFromGradient(FontHandle font, const ColrGlyphLayer& layer,
+                                                   float scale, bool allowSyntheticOblique,
+                                                   const FontVariationSettings& variations) const {
+  const Transform2d pixelFromGradient =
+      layer.glyphFromGradient * Transform2d::Scale(Vector2d(scale, -scale));
+  return allowSyntheticOblique && backend_->synthesizesOblique(font, layer.glyphIndex, variations)
+             ? pixelFromGradient *
+                   Transform2d::SkewX(-std::atan(TextBackend::kSyntheticObliqueSlant))
+             : pixelFromGradient;
+}
 #endif
 
 namespace {
@@ -15487,7 +15498,10 @@ std::vector<std::shared_ptr<const PropertyRegistry>>* PseudoStyleByRunOutput(
 const components::ComputedTextGeometryComponent& TextEngine::ensureComputedTextGeometryComponent(
     EntityHandle handle) const {
   const Entity textRootEntity = findTextRootEntity(handle);
-  UTILS_RELEASE_ASSERT_MSG(textRootEntity != entt::null, "Text content element has no text root");
+  if (textRootEntity == entt::null) {
+    static const components::ComputedTextGeometryComponent kNoGeometry;
+    return kNoGeometry;
+  }
   const ScopedTextPathMeasurementWorkEpoch textPathWorkEpoch(registry_);
 
   if (const auto* existing =

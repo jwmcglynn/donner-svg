@@ -48,7 +48,7 @@ inline constexpr double kMaxStrokeFlattenTolerance = kStrokeFlattenDevicePixels;
 
 /**
  * Largest factor by which \p transform can stretch a vector, i.e. the maximum
- * singular value of its 2x2 linear part.
+ * singular value of its 2x2 linear part `[[a, c], [b, d]]`, in closed form.
  *
  * Using the maximum singular value (rather than, say, the average of the axis
  * scales) is what makes the device-space bound a guarantee: for any local-space
@@ -63,8 +63,6 @@ inline double MaxAbsScaleFactor(const Transform2d& transform) {
   const double c = transform.data[2];
   const double d = transform.data[3];
 
-  // Closed-form maximum singular value of [[a, c], [b, d]]:
-  //   sqrt( ( (a^2+b^2+c^2+d^2) + sqrt( (a^2+b^2-c^2-d^2)^2 + 4 (ac+bd)^2 ) ) / 2 )
   const double col0 = a * a + b * b;
   const double col1 = c * c + d * d;
   const double cross = a * c + b * d;

@@ -29,6 +29,7 @@ class CoverageScriptTest(unittest.TestCase):
             ' esac;;\n'
             ' coverage)\n'
             '  printf "invoked\\n" > "$FIXTURE_ROOT/coverage-invoked"\n'
+            '  printf "%s\\n" "$@" > "$FIXTURE_ROOT/coverage-arguments"\n'
             '  for arg in "$@"; do\n'
             '   case "$arg" in --build_event_json_file=*)\n'
             '    cp "$FIXTURE_ROOT/fixture-bep.json" "${arg#*=}";;\n'
@@ -65,7 +66,7 @@ class CoverageScriptTest(unittest.TestCase):
                 self.assertEqual(stub.stat().st_ino, inode)
 
     def run_fixture(self, root, quiet, status, report, failed_target=False, failed_test=False,
-                    geode_failed=False, geode_xml=None, remote_failure=False):
+                    geode_failed=False, geode_xml=None, remote_failure=False, options=()):
         (root / "output").mkdir()
         (root / "tools").mkdir()
         resolver = runfiles.Create()
@@ -141,6 +142,7 @@ class CoverageScriptTest(unittest.TestCase):
         command = ["bash", resolver.Rlocation("donner/tools/coverage.sh"), "--no-html"]
         if quiet:
             command.append("--quiet")
+        command.extend(options)
         try:
             result = subprocess.run(
                 command,
@@ -193,6 +195,22 @@ class CoverageScriptTest(unittest.TestCase):
                 self.assertIn("LF:1\n", filtered)
                 self.assertIn("LH:1\n", filtered)
                 self.assertFalse((root / "coverage-report/coverage_skipped").exists())
+
+    def test_remote_cache_is_used_only_on_request_and_remote_execution_never(self):
+        # Each of these flags on the command line overrides the cache configured in .bazelrc.
+        disabling = {"--remote_cache=", "--noremote_upload_local_results"}
+        for quiet in (False, True):
+            for options, expected in (((), disabling), (("--remote-cache",), set())):
+                with self.subTest(quiet=quiet, options=options), \
+                        tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    result = self.run_fixture(root, quiet, status=0, report=True, options=options)
+                    self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                    arguments = (root / "coverage-arguments").read_text(
+                        encoding="utf-8").splitlines()
+                    self.assertEqual(expected, disabling & set(arguments))
+                    self.assertIn("--remote_executor=", arguments)
+                    self.assertNotIn("--remote-cache", arguments)
 
     def test_failed_run_cannot_publish_an_existing_combined_report(self):
         for quiet in (False, True):

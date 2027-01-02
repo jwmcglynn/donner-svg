@@ -19,6 +19,7 @@ packaged_resources(
 exports_files(
     ["PublicSans-Medium.otf"],
     visibility = [
+        "//donner/script/tests/wasm:__pkg__",
         "//donner/svg/text:__pkg__",
         "//tools:__pkg__",
     ],

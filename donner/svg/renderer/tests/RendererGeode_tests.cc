@@ -2944,12 +2944,14 @@ TEST_F(RendererGeodeTest, AbandoningOneFramePreservesItsUnsubmittedSibling) {
       beginFrame(*parent);
     }
 
-    ASSERT_THAT(device->runtimeDevice().waitForSerial(siblingPending.serial, 2.0),
-                testing::IsTrue());
+    ASSERT_THAT(
+        device->runtimeDevice().waitForSerial(siblingPending.serial, gpu::kHangGuardSeconds),
+        testing::IsTrue());
     sibling.endFrame();
     const uint64_t siblingFrameSerial = device->runtimeDevice().lastSubmittedSerial();
     ASSERT_THAT(siblingFrameSerial, testing::Gt(siblingPending.serial));
-    ASSERT_THAT(device->runtimeDevice().waitForSerial(siblingFrameSerial, 2.0), testing::IsTrue());
+    ASSERT_THAT(device->runtimeDevice().waitForSerial(siblingFrameSerial, gpu::kHangGuardSeconds),
+                testing::IsTrue());
     const RendererBitmap pixels = sibling.takeSnapshot();
     ASSERT_THAT(pixels.dimensions, testing::Eq(Vector2i(kViewportSize, kViewportSize)));
     EXPECT_THAT(PixelAt(pixels, 32, 32), Rgba(0, 0, 255, 255));
@@ -9600,22 +9602,28 @@ TEST_F(RendererGeodeTest, RefusedStrokeEndsTheFrameLikeTinySkia) {
     std::string_view label;
     /// What the refused element draws before its stroke.
     std::string_view fill;
-    std::string_view element;
+    std::string element;
   };
+  // All of this line is in view, so the outline of its stroke has every dash.
+  std::string foldedLine = "M4 24";
+  for (int i = 0; i < 250; ++i) {
+    foldedLine += "H124H4";
+  }
   const std::array<StrokeCase, 6> cases = {{
       {"many_dashes", "",
-       R"svg(<path d="M-1000000 24H1000000" stroke="red" stroke-width="8" stroke-dasharray="0.05"/>)svg"},
+       R"svg(<path d="M-1000000 24H1000000" stroke="red" stroke-width="8" stroke-dasharray="0.1"/>)svg"},
       {"many_dashes_of_a_filled_shape",
-       R"svg(<rect x="40" y="8" width="32" height="32" fill="#20a020"/>)svg",
-       R"svg(<rect x="40" y="8" width="32" height="32" fill="#20a020" stroke="red" stroke-width="4" stroke-dasharray="0.00001"/>)svg"},
+       R"svg(<rect x="40" y="8" width="32" height="110000" fill="#20a020"/>)svg",
+       R"svg(<rect x="40" y="8" width="32" height="110000" fill="#20a020" stroke="red" stroke-width="4" stroke-dasharray="0.1"/>)svg"},
       {"many_dashes_by_path_length", "",
-       R"svg(<path d="M4 24H124" pathLength="1000000" stroke="red" stroke-width="8" stroke-dasharray="0.1"/>)svg"},
+       R"svg(<path d="M-1000000 24H1000000" pathLength="1000000" stroke="red" stroke-width="8" stroke-dasharray="0.1"/>)svg"},
       {"many_dashes_in_a_layer", "",
-       R"svg(<g opacity="0.5"><path d="M-1000000 24H1000000" stroke="red" stroke-width="8" stroke-dasharray="0.05"/></g>)svg"},
+       R"svg(<g opacity="0.5"><path d="M-1000000 24H1000000" stroke="red" stroke-width="8" stroke-dasharray="0.1"/></g>)svg"},
       {"dash_length_is_not_finite", "",
        R"svg(<path d="M-1e308 24H1e308" fill="none" stroke="red" stroke-width="8" stroke-dasharray="5"/>)svg"},
       {"many_outline_points", "",
-       R"svg(<path d="M0 24H60000" stroke="red" stroke-width="40" stroke-linecap="round" stroke-dasharray="1"/>)svg"},
+       R"svg(<path fill="none" stroke="red" stroke-width="40" stroke-linecap="round" stroke-dasharray="1" d=")svg" +
+           foldedLine + R"svg("/>)svg"},
   }};
   constexpr std::string_view kBefore = R"svg(<rect width="32" height="48" fill="#2020d0"/>)svg";
   constexpr std::string_view kAfter =
@@ -9813,14 +9821,23 @@ std::string LongDashTestDocument(std::string_view body) {
 
 /// A stroke draws the dashes in view, however many dashes the path has before and after them, and
 /// the frame goes on after it. Each reference is a short path whose dashes have the same positions
-/// in view. Dash edges are on whole pixels.
+/// in view. The CPU renderer draws the reference if all dash edges are on whole pixels. It covers
+/// the pixels of round edges differently, so Geode draws the reference for round dots.
 TEST_F(RendererGeodeTest, LongDashedStrokesDrawTheDashesInView) {
   struct LongDashCase {
     std::string_view label;
     std::string_view body;
     std::string_view reference;
+    bool roundEdges = false;
   };
-  const std::array<LongDashCase, 10> cases = {{
+  const std::array<LongDashCase, 12> cases = {{
+      {"more_dashes_than_one_band_holds",
+       R"svg(<path d="M-40000 50H40000" stroke-dasharray="1"/>)svg",
+       R"svg(<path d="M-20 50H120" stroke-dasharray="1"/>)svg"},
+      {"more_round_dots_than_one_band_holds",
+       R"svg(<path d="M-20000 50H20000" stroke-linecap="round" stroke-dasharray="0 4"/>)svg",
+       R"svg(<path d="M-20 50H120" stroke-linecap="round" stroke-dasharray="0 4"/>)svg",
+       /*roundEdges=*/true},
       {"dash_limit_in_view", R"svg(<path d="M-655310 50H100" stroke-dasharray="5"/>)svg",
        R"svg(<path d="M-20 50H100" stroke-dasharray="5"/>)svg"},
       {"dash_limit_before_the_view",
@@ -9866,8 +9883,17 @@ TEST_F(RendererGeodeTest, LongDashedStrokesDrawTheDashesInView) {
     RendererGeode renderer = createRenderer();
     renderer.draw(*document);
     EXPECT_THAT(renderer.deviceLost(), testing::IsFalse());
-    editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(),
-                                         RenderWithTinySkia(*referenceDocument),
+    RendererGeode referenceRenderer = createRenderer();
+    if (dashCase.roundEdges) {
+      referenceRenderer.draw(*referenceDocument);
+    }
+    const RendererBitmap reference = dashCase.roundEdges ? referenceRenderer.takeSnapshot()
+                                                         : RenderWithTinySkia(*referenceDocument);
+    if (dashCase.roundEdges) {
+      EXPECT_THAT(PixelAt(reference, 96, 100), RgbaEq(255, 0, 0, 255)) << "in a dot";
+      EXPECT_THAT(PixelAt(reference, 100, 100), IsTransparent()) << "between two dots";
+    }
+    editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), reference,
                                          "long_dashed_stroke_" + std::string(dashCase.label),
                                          editor::tests::PixelmatchIdentityParams());
   }
@@ -9918,6 +9944,28 @@ TEST_F(RendererGeodeTest, LongDashedStrokeOutlineFollowsTheView) {
   editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), first, "long_dash_far_pan",
                                        editor::tests::PixelmatchIdentityParams());
   EXPECT_EQ(flattensInView(Transform2d::Scale(0.1)), 1u) << "a view ten times as wide";
+}
+
+/// All copies of a path in view share one outline of its stroke, however many dashes it has, if the
+/// outline holds all of them. The copies are more than half a view apart.
+TEST_F(RendererGeodeTest, CopiesOfAManyDashedStrokeShareOneOutline) {
+  std::string source =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="50"><defs><path id="p" fill="none" stroke="red" stroke-dasharray="0.25" d="M1 1)svg";
+  for (int i = 0; i < 20; ++i) {
+    source += "h30v1h-30v1";
+  }
+  source += R"svg("/></defs><use href="#p"/><use href="#p" x="150"/></svg>)svg";
+  std::optional<SVGDocument> document;
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, document));
+  RendererGeode renderer = createRenderer();
+  for (const std::uint64_t expectedOutlines : {1u, 0u}) {
+    renderer.draw(*document);
+    EXPECT_FALSE(renderer.resourceStats().geometryBudgetRejected);
+    EXPECT_THAT(renderer.resourceStats().dashWorkUnits, testing::Gt(2 * 2048u))
+        << "Premise: an outline that does not hold all of these dashes depends on the view";
+    EXPECT_THAT(renderer.lastFrameTimings().counters.strokeOutlineFlattens,
+                testing::Eq(expectedOutlines));
+  }
 }
 
 /// A draw the frame's geometry budget refuses keeps the draws before it too: a solid rect, then a
@@ -15026,9 +15074,12 @@ TEST_F(RendererGeodeTest, MultiLayerMaskExcludeChargesFilterBudgetAndStopsAtTheP
   // Many elements with `exclude` layers use up the composite passes of the frame. An odd number of
   // layers shows an element, so the elements that get a pass for each layer are visible. The one
   // that runs out of passes and those after it must be hidden. Each element takes one filter
-  // execution less than passes, so the passes run out first.
+  // execution less than passes, so the passes run out first. A pass takes about 14 ms on a
+  // software GPU, so the frame starts with enough passes for four elements and part of a fifth.
   {
     constexpr int kLayers = 21;
+    constexpr std::uint64_t kPasses = 4 * kLayers + kLayers / 2;
+    static_assert(kPasses < RendererCssMaskWorkBudget::kMaxMaskCompositePassesPerFrame);
     static_assert(RendererCssMaskWorkBudget::kMaxMaskCompositePassesPerFrame <=
                   components::FilterExecutionBudget::kMaximumExecutions);
     // The filter engine of a device keeps its parameter buffers. As many as this frame needs would
@@ -15037,14 +15088,17 @@ TEST_F(RendererGeodeTest, MultiLayerMaskExcludeChargesFilterBudgetAndStopsAtTheP
     ASSERT_THAT(ownDevice, testing::NotNull());
     RendererGeode renderer(ownDevice);
     SVGDocument document = ParseDocumentOrFail(maskedColumns(kLayers, "exclude"));
+    renderer.beginFrameResourceScope();
+    renderer.cssMaskWorkBudget()->remainingMaskCompositePasses = kPasses;
     renderer.draw(document);
+    renderer.endFrameResourceScope();
     EXPECT_TRUE(renderer.cssMaskWorkBudget()->maskCompositeExhausted);
     EXPECT_THAT(renderer.cssMaskWorkBudget()->refusals, testing::Gt(0u));
-    EXPECT_LE(renderer.resourceStats().filterExecutions,
-              components::FilterExecutionBudget::kMaximumExecutions);
+    // A pass that took more than one execution would use up the filter budget before the passes.
+    EXPECT_THAT(renderer.resourceStats().filterExecutions,
+                testing::AllOf(testing::Gt(0u), testing::Le(kPasses)));
     editor::tests::CompareBitmapToBitmap(
-        renderer.takeSnapshot(),
-        visibleColumnsImage(RendererCssMaskWorkBudget::kMaxMaskCompositePassesPerFrame / kLayers),
+        renderer.takeSnapshot(), visibleColumnsImage(kPasses / kLayers),
         "mask_exclude_layers_past_the_pass_limit", editor::tests::PixelmatchIdentityParams());
   }
 }

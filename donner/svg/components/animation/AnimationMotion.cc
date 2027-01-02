@@ -479,35 +479,33 @@ std::optional<std::string> MotionPathSource(Registry& registry, Entity entity,
   return motion.path ? std::optional(CopyMotionSource(*motion.path, budget)) : std::nullopt;
 }
 
-std::optional<Vector2d> ParseMotionPoint(std::string_view value) {
-  const auto parsed = parser::PointsListParser::Parse(value);
-  if (parsed.hasError() || parsed.result().size() != 1) {
-    return std::nullopt;
+/// The points of `values`, or of `from`, `to` and `by`. Empty if one of them is invalid or missing.
+std::vector<Vector2d> ImplicitMotionPoints(const AnimateMotionComponent& motion,
+                                           const AnimationValueContext& context) {
+  std::vector<Vector2d> points;
+  for (const auto& value : motion.values) {
+    const auto point = ParseAnimationCoordinatePair(value, context);
+    if (!point) {
+      return {};
+    }
+    points.push_back(*point);
   }
-  const auto point = parsed.result().front();
-  return std::isfinite(point.x) && std::isfinite(point.y) ? std::optional(point) : std::nullopt;
+  if (!points.empty()) {
+    return points;
+  }
+  const auto from = motion.from ? ParseAnimationCoordinatePair(*motion.from, context)
+                                : std::optional(Vector2d::Zero());
+  const auto& end = motion.to ? motion.to : motion.by;
+  const auto target = end ? ParseAnimationCoordinatePair(*end, context) : std::nullopt;
+  if (!from || !target) {
+    return {};
+  }
+  return {*from, motion.to ? *target : *from + *target};
 }
 
-std::optional<Path> ImplicitMotionPath(const AnimateMotionComponent& motion) {
-  std::vector<Vector2d> points;
-  if (!motion.values.empty()) {
-    for (const auto& value : motion.values) {
-      auto point = ParseMotionPoint(value);
-      if (!point) {
-        return std::nullopt;
-      }
-      points.push_back(*point);
-    }
-  } else {
-    const auto from =
-        motion.from ? ParseMotionPoint(*motion.from) : std::optional(Vector2d::Zero());
-    const auto target = motion.to ? ParseMotionPoint(*motion.to)
-                                  : (motion.by ? ParseMotionPoint(*motion.by) : std::nullopt);
-    if (!from || !target) {
-      return std::nullopt;
-    }
-    points = {*from, motion.to ? *target : *from + *target};
-  }
+std::optional<Path> ImplicitMotionPath(const AnimateMotionComponent& motion,
+                                       const AnimationValueContext& context) {
+  const std::vector<Vector2d> points = ImplicitMotionPoints(motion, context);
   if (points.empty()) {
     return std::nullopt;
   }
@@ -579,7 +577,7 @@ std::optional<double> MotionDistance(const AnimateMotionComponent& motion, const
          measured.pathLength();
 }
 
-std::optional<double> MotionAngle(const AnimateMotionComponent& motion, double tangent) {
+std::optional<double> RotateAttributeAngle(const AnimateMotionComponent& motion, double tangent) {
   if (motion.rotate == "auto") {
     return tangent * MathConstants<double>::kRadToDeg;
   }
@@ -733,6 +731,7 @@ std::optional<Path> ParseMotionPathSource(const std::optional<std::string>& sour
 
 std::optional<Path> ResolveMotionPath(Registry& registry, Entity entity,
                                       const AnimateMotionComponent& motion,
+                                      const AnimationValueContext& context,
                                       AnimationResourceBudget& budget, bool& additive) {
   std::optional<Path> path;
   const auto source = MotionPathSource(registry, entity, motion, budget, path);
@@ -740,7 +739,7 @@ std::optional<Path> ResolveMotionPath(Registry& registry, Entity entity,
     return ParseMotionPathSource(source);
   }
   if (!path) {
-    path = ImplicitMotionPath(motion);
+    path = ImplicitMotionPath(motion, context);
     additive =
         additive || (motion.values.empty() && !motion.from && !motion.to && motion.by.has_value());
   }
@@ -765,6 +764,17 @@ bool AccumulateMotion(const AnimateMotionComponent& motion, const Path& path, do
   return true;
 }
 
+/// The rotation in degrees at \p distance on \p path, where the direction of the path is
+/// \p pathAngle radians. Returns nullopt if `rotate` is invalid.
+std::optional<double> MotionAngle(const AnimateMotionComponent& motion, const Path& path,
+                                  std::span<const double> segmentEndDistances, double distance,
+                                  double pathAngle) {
+  if (motion.rotate == "auto" || motion.rotate == "auto-reverse") {
+    pathAngle = MotionEndpointTangentAngle(path, segmentEndDistances, distance).value_or(pathAngle);
+  }
+  return RotateAttributeAngle(motion, pathAngle);
+}
+
 std::string FormatMotionTransform(const Vector2d& point, double angle) {
   std::string result = "translate(";
   result += donner::detail::FormatNumberForSVG(point.x);
@@ -783,12 +793,13 @@ std::string FormatMotionTransform(const Vector2d& point, double angle) {
 
 SampledAnimationMotion SampleAnimationMotion(Registry& registry, Entity entity,
                                              const AnimateMotionComponent& motion, double progress,
-                                             double iteration, AnimationResourceBudget& budget) {
+                                             double iteration, const AnimationValueContext& context,
+                                             AnimationResourceBudget& budget) {
   if (!motion.valid) {
     return {};
   }
   bool additive = motion.additive;
-  const auto path = ResolveMotionPath(registry, entity, motion, budget, additive);
+  const auto path = ResolveMotionPath(registry, entity, motion, context, budget, additive);
   if (!path) {
     return {};
   }
@@ -808,12 +819,7 @@ SampledAnimationMotion SampleAnimationMotion(Registry& registry, Entity entity,
   if (!AccumulateMotion(motion, *path, iteration, measured, segmentEndDistances, sample)) {
     return {};
   }
-  double tangentAngle = sample.angle;
-  if (motion.rotate == "auto" || motion.rotate == "auto-reverse") {
-    tangentAngle =
-        MotionEndpointTangentAngle(*path, segmentEndDistances, *distance).value_or(tangentAngle);
-  }
-  const auto angle = MotionAngle(motion, tangentAngle);
+  const auto angle = MotionAngle(motion, *path, segmentEndDistances, *distance, sample.angle);
   if (!angle || !std::isfinite(sample.point.x) || !std::isfinite(sample.point.y)) {
     return {};
   }

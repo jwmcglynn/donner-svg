@@ -99,7 +99,8 @@ struct GeodeSurfaceRenderer::Impl {
   std::string open(const SurfaceRequest& request) {
     geode::GpuRootSelection selection;
     selection.label = "GeodeSurfaceRenderer";
-    // Naming the backend keeps DONNER_GPU_BACKEND from redirecting or aborting selection.
+    // INVARIANT: Name the backend. The native surface works only with this one, and without a name
+    // the environment variable DONNER_GPU_BACKEND can select another backend or halt the process.
     selection.backend = request.backend;
     root = geode::SelectGpuRoot(selection);
     if (root == nullptr) {
@@ -196,8 +197,9 @@ struct GeodeSurfaceRenderer::Impl {
       return failure;
     }
     configuration.format = format;
-    // Copying from the presentation target lets an isolated layer with a non-normal blend mode
-    // capture its backdrop on the GPU; without it the renderer falls back to source-over.
+    // INVARIANT: Request CopySrc if the surface offers it. An isolated layer with a non-normal
+    // blend mode copies its backdrop from the target. Without it the renderer falls back to
+    // source-over.
     configuration.usage =
         gpu::TextureUsage::RenderAttachment | (caps.usages & gpu::TextureUsage::CopySrc);
     configuration.presentMode = Contains(caps.presentModes, gpu::PresentMode::Fifo)
@@ -250,7 +252,8 @@ struct GeodeSurfaceRenderer::Impl {
   }
 
   ~Impl() {
-    // Retirement order: renderer, then surface, then the device and root.
+    // INVARIANT: Release the renderer first, then the surface, then the device and the root.
+    // Without the device, retireSurface() cannot destroy the surface.
     renderer.reset();
     retireSurface();
     device.reset();

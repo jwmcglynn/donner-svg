@@ -1,5 +1,9 @@
 #include "donner/script/ScriptEngine.h"
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten/stack.h>
+#endif
+
 #include <algorithm>
 #include <charconv>
 #include <cstring>
@@ -9,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/AsyncifySuspendProbe.h"
 #include "donner/script/QuickJsSymbols.h"
 #include "donner/script/ScriptHeap.h"
 #include "quickjs.h"
@@ -18,6 +23,14 @@ namespace donner::script {
 namespace {
 
 constexpr std::size_t kMaximumMessageBytes = 4096;
+
+#ifdef __EMSCRIPTEN__
+/// Free stack that an outermost call needs. The engine may use half of the free stack, and the
+/// functions that scripts call need the other half. So this is the least with which scripts get all
+/// of the default limit. It is half of the 512 KiB that the documentation asks for, and leaves the
+/// other half to the application.
+constexpr std::size_t kMinimumFreeStack = 2 * ScriptLimits{}.stackBytes;
+#endif
 
 /// Cut \p text to the maximum length of a message, between two characters.
 std::string TruncateMessage(std::string_view text) {
@@ -57,6 +70,7 @@ std::ostream& operator<<(std::ostream& os, ScriptErrorType type) {
     case ScriptErrorType::NodeLimit: return os << "NodeLimit";
     case ScriptErrorType::ListenerLimit: return os << "ListenerLimit";
     case ScriptErrorType::TimerLimit: return os << "TimerLimit";
+    case ScriptErrorType::StackTooSmall: return os << "StackTooSmall";
     case ScriptErrorType::Stopped: return os << "Stopped";
   }
   return os << "ScriptErrorType(" << static_cast<int>(type) << ")";
@@ -159,6 +173,14 @@ public:
       return ScriptError{ScriptErrorType::Stopped, "The scripts reached a limit", {}};
     }
     const bool isOutermost = activeCalls_ == 0;
+    if (std::optional<ScriptError> error = isOutermost ? CheckStack() : std::nullopt) {
+      limitError_ = error->type;
+      releaseEngine();
+      return error;
+    }
+    // INVARIANT: No script may suspend the thread. Most of the engine is linked without ASYNCIFY
+    // (asyncify.bzl), so it could not continue.
+    const ScopedNoSuspend noSuspend;
     ++activeCalls_;
     if (isOutermost) {
       startUsage(scope);
@@ -261,6 +283,12 @@ private:
     const auto existing = findUsage(scope);
     const Usage usage = existing != usages_.end() ? *existing : Usage();
     JS_UpdateStackTop(runtime_);
+#ifdef __EMSCRIPTEN__
+    // INVARIANT: Leave half of the stack to the functions that scripts call. In WebAssembly nothing
+    // stops a program that writes below its stack.
+    JS_SetMaxStackSize(runtime_,
+                       std::min(options_.limits.stackBytes, emscripten_stack_get_free() / 2));
+#endif
     checks_ = usage.checks;
     jobCount_ = usage.jobCount;
     writtenBytes_ = usage.writtenBytes;
@@ -433,8 +461,8 @@ private:
     return result;
   }
 
-  /// End the engine after it reached a limit.
-  ScriptError stop(ScriptErrorType type) {
+  /// Release the engine and everything that it owns, after \ref limitError_ was set.
+  void releaseEngine() {
     // INVARIANT: Release the memory without JS_FreeRuntime. After it ran out of memory, the
     // engine's objects can be incomplete, and JS_FreeRuntime ends the process if it finds that.
     context_ = nullptr;
@@ -444,6 +472,11 @@ private:
     if (options_.onEnd) {
       options_.onEnd();
     }
+  }
+
+  /// End the engine after it reached a limit.
+  ScriptError stop(ScriptErrorType type) {
+    releaseEngine();
     switch (type) {
       case ScriptErrorType::MemoryLimit: return {type, "The script uses too much memory", {}};
       case ScriptErrorType::PendingJobLimit:
@@ -479,6 +512,24 @@ private:
 ScriptEngine::ScriptEngine(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 
 ScriptEngine::~ScriptEngine() = default;
+
+std::optional<ScriptError> ScriptEngine::CheckStack() {
+#ifdef __EMSCRIPTEN__
+  const std::uintptr_t position = emscripten_stack_get_current();
+  const std::uintptr_t end = emscripten_stack_get_end();
+  // INVARIANT: After an overflow, the position is below the end.
+  const std::size_t free = position > end ? position - end : 0;
+  if (free < kMinimumFreeStack) {
+    return ScriptError{ScriptErrorType::StackTooSmall,
+                       "Scripts need " + std::to_string(kMinimumFreeStack / 1024) +
+                           " KiB of free stack, but this thread has " +
+                           std::to_string(free / 1024) +
+                           " KiB. Link the module with -sSTACK_SIZE=524288 or more",
+                       {}};
+  }
+#endif
+  return std::nullopt;
+}
 
 std::unique_ptr<ScriptEngine> ScriptEngine::Create(ScriptOptions options) {
   auto impl = std::make_unique<Impl>(std::move(options));
