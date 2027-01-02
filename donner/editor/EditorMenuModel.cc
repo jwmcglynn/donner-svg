@@ -70,6 +70,8 @@ constexpr std::array kEditItems = {
     Item("Ungroup", "Cmd+Shift+G", MenuBarCommand::Ungroup),
     Item("Select All", "Cmd+A", MenuBarCommand::SelectAll),
     Item("Deselect All", "Cmd+Shift+A", MenuBarCommand::DeselectAll),
+    Separator(),
+    Item("Scale Strokes", "", MenuBarCommand::ToggleScaleStrokes),
 };
 
 constexpr std::array kSourceFontSizeItems = {
@@ -183,8 +185,9 @@ bool CommandEnabled(MenuBarCommand command, const MenuBarState& state) {
   return true;
 }
 
-std::optional<bool> ViewCommandChecked(MenuBarCommand command, const MenuBarState& state) {
+std::optional<bool> ToggleCommandChecked(MenuBarCommand command, const MenuBarState& state) {
   switch (command) {
+    case MenuBarCommand::ToggleScaleStrokes: return state.scaleStrokes;
     case MenuBarCommand::ToggleTimeline: return state.timelineOpen;
     case MenuBarCommand::ToggleSourceFocusMode: return state.sourceFocusMode;
     case MenuBarCommand::ToggleCompositorDebugPanel: return state.showCompositorDebugPanel;
@@ -215,7 +218,7 @@ std::optional<bool> RenderCommandChecked(MenuBarCommand command, const MenuBarSt
 }
 
 bool CommandChecked(MenuBarCommand command, const MenuBarState& state) {
-  if (const std::optional<bool> checked = ViewCommandChecked(command, state)) {
+  if (const std::optional<bool> checked = ToggleCommandChecked(command, state)) {
     return *checked;
   }
   if (const std::optional<bool> checked = RenderCommandChecked(command, state)) {

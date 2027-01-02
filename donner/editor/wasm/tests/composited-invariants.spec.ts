@@ -678,13 +678,10 @@ test.describe("composited output invariants", () => {
     const failures = await openEditor(page);
     // Watch the canvas before the sample opens. Once the sample is drawn, the editor can stay idle
     // and write no frame that a later probe would see.
-    await expectSurfaceFrameProbeReady(page);
+    const owner = await expectSurfaceFrameProbeReady(page);
     const { editorBounds } = await openDonnerSplash(page);
     const at = await parkPointerOverPane(page, editorBounds);
 
-    const owner = await findProbedCanvasApplicationWorker(page);
-    expect(owner, "the pinch parity case must find the application canvas owner").not.toBeNull();
-    if (owner === null) return;
     await expectProbedCanvasFrame(page, owner);
     const baselineZoom = (await readSettledViewportStats(page)).zoom;
     const before = await captureConfirmedSplashArtWidth(page, owner, baselineZoom, 0);

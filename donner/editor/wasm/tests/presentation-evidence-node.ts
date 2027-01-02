@@ -5,6 +5,7 @@ export * from "./presentation-evidence";
 export { basicShapesGateState, hasPresentedBasicShapesHostFrame } from "./basic-shapes-capture-gate";
 export {
   captureEditorPage,
+  readEditorBackgroundCoverage,
   readEditorPixelBoundsFromPng,
   readEditorResizePixelBounds,
 } from "./canvas-color-stats";

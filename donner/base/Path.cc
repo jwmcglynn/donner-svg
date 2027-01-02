@@ -2985,29 +2985,35 @@ void strokeSubpath(const FlatSubpath& subpath, const StrokeStyle& style, double 
 struct ResolvedDashPattern {
   std::vector<double> lengths;  ///< Even-length sequence: on, off, on, off, ...
   double totalLength = 0.0;     ///< Sum of all entries.
+  double offset = 0.0;          ///< Offset of the dashes, which can be many patterns.
   double startPhase = 0.0;      ///< Phase within [0, totalLength) to begin the walk.
   bool pointHasDash = false;    ///< Whether a subpath without a length has a dash on its point.
   /// Only dashes that touch this box are stroked, or all of them when it is unset.
   std::optional<Box2d> reachableBox;
 };
 
-/// Whether the entry of \p pattern at its start phase is a dash, by the rule of SVG 2 section
-/// 13.5.7: the first entry that ends at the phase or after it. The end of a dash therefore belongs
-/// to the dash, and the end of a gap to the gap, whatever entry follows.
-bool PointHasDash(const ResolvedDashPattern& pattern) {
-  const double epsilon = pattern.totalLength * 1e-12;
+/// Length of the gap of \p pattern that is left at its start phase, or nullopt if the phase is in a
+/// dash. By the rule of SVG 2 section 13.5.7, the phase is in the first entry that ends at it or
+/// after it. The end of a dash therefore belongs to the dash, and the end of a gap to the gap,
+/// whatever entry follows.
+std::optional<double> GapAtStartPhase(const ResolvedDashPattern& pattern) {
+  // INVARIANT: The rounding error depends on the offset and on the entries up to there, not on the
+  // length of a long entry after it. Otherwise a point well inside a very long gap gets a dash.
+  constexpr double kRounding = 1e-12;
+  const double offsetError = kRounding * std::abs(pattern.offset);
   // INVARIANT: Rounding can leave the phase of a whole pattern just below its length. Without this,
   // a point would be in the last gap instead of the first dash.
-  const double phase =
-      pattern.totalLength - pattern.startPhase <= epsilon ? 0.0 : pattern.startPhase;
+  const bool isWholePattern =
+      std::abs(std::remainder(pattern.offset, pattern.totalLength)) <= offsetError;
+  const double phase = isWholePattern ? 0.0 : pattern.startPhase;
   double entryEnd = 0.0;
   for (size_t i = 0; i < pattern.lengths.size(); ++i) {
     entryEnd += pattern.lengths[i];
-    if (entryEnd + epsilon >= phase) {
-      return i % 2u == 0u;
+    if (entryEnd + kRounding * entryEnd + offsetError >= phase) {
+      return i % 2u == 0u ? std::nullopt : std::optional(std::max(entryEnd - phase, 0.0));
     }
   }
-  return false;
+  return 0.0;
 }
 
 /// Resolve the effective (repeat-doubled) dash pattern and the normalized
@@ -3022,7 +3028,7 @@ bool PointHasDash(const ResolvedDashPattern& pattern) {
 ///   pathLength refers to the whole path, so multi-subpath strokes must
 ///   share one scale factor rather than rescaling per subpath.
 /// \p pathLength is the SVG pathLength attribute (0 means unused).
-std::optional<ResolvedDashPattern> resolveDashPattern(const std::vector<double>& rawDashes,
+std::optional<ResolvedDashPattern> resolveDashPattern(std::span<const double> rawDashes,
                                                       double dashOffset, double totalPathArc,
                                                       double pathLength) {
   ResolvedDashPattern result;
@@ -3063,8 +3069,9 @@ std::optional<ResolvedDashPattern> resolveDashPattern(const std::vector<double>&
   if (phase < 0.0) {
     phase += result.totalLength;
   }
+  result.offset = effectiveOffset;
   result.startPhase = phase;
-  result.pointHasDash = PointHasDash(result);
+  result.pointHasDash = !GapAtStartPhase(result).has_value();
   return result;
 }
 
@@ -3868,6 +3875,90 @@ bool StrokeStyle::DescribesDashes(std::span<const double> dashArray) {
          std::ranges::any_of(dashArray, [](double value) { return value != 0.0; });
 }
 
+std::optional<double> StrokeStyle::GapAtStart(std::span<const double> dashArray,
+                                              double dashOffset) {
+  const std::optional<ResolvedDashPattern> pattern =
+      DescribesDashes(dashArray)
+          ? resolveDashPattern(dashArray, dashOffset, /*totalPathArc=*/0.0, /*pathLength=*/0.0)
+          : std::nullopt;
+  return pattern.has_value() ? GapAtStartPhase(*pattern) : std::nullopt;
+}
+
+Path Path::withoutSubpathsUpTo(double length) const {
+  Path result;
+  for (size_t begin = 0; begin < commands_.size();) {
+    size_t end = begin + 1;
+    while (end < commands_.size() && commands_[end].verb != Verb::MoveTo) {
+      ++end;
+    }
+    if (isSubpathLongerThan(begin, end, length)) {
+      appendSubpathTo(result, begin, end);
+    }
+    begin = end;
+  }
+  return result;
+}
+
+bool Path::isSubpathLongerThan(size_t begin, size_t end, double length) const {
+  const Vector2d& start = points_[commands_[begin].pointIndex];
+  for (size_t i = begin + 1; i < end; ++i) {
+    // INVARIANT: A vertex is never farther from the start than along the path. Most long subpaths
+    // end here, so they are not measured.
+    if ((endPointOfCommand(commands_, points_, i) - start).length() > length) {
+      return true;
+    }
+  }
+  double polygonLength = 0.0;
+  bool hasCurve = false;
+  for (size_t i = begin + 1; i < end; ++i) {
+    const Vector2d from = startPointOfCommand(commands_, points_, i);
+    const Vector2d* const point = points_.data() + commands_[i].pointIndex;
+    if (commands_[i].verb == Verb::QuadTo) {
+      polygonLength += controlPolygonLength({from, point[0], point[1]});
+      hasCurve = true;
+    } else if (commands_[i].verb == Verb::CurveTo) {
+      polygonLength += controlPolygonLength({from, point[0], point[1], point[2]});
+      hasCurve = true;
+    } else {
+      polygonLength += from.distance(endPointOfCommand(commands_, points_, i));
+    }
+  }
+  if (!hasCurve) {
+    return !(polygonLength <= length);
+  }
+
+  // INVARIANT: A curve is at most as long as its control polygon, and a cubic has at least 0.27
+  // times that length. Only a subpath between these bounds is measured. Without the upper bound, a
+  // large loop beside a very small gap would take a million steps.
+  constexpr double kMaximumMeasuredRatio = 8.0;
+  if (polygonLength <= length) {
+    return false;
+  }
+  if (!(polygonLength <= kMaximumMeasuredRatio * length)) {
+    return true;
+  }
+  // INVARIANT: pathLength() has an absolute tolerance of 0.001. The subpath is scaled with `length`
+  // first, or a small curve can measure shorter than `length` although it is a little longer.
+  constexpr double kMeasuredLength = 10.0;
+  Path subpath;
+  appendSubpathTo(subpath, begin, end);
+  return !(subpath.transformed(Transform2d::Scale(kMeasuredLength / length)).pathLength() <=
+           kMeasuredLength);
+}
+
+void Path::appendSubpathTo(Path& target, size_t begin, size_t end) const {
+  const size_t firstPoint = commands_[begin].pointIndex;
+  const size_t endPoint = end < commands_.size() ? commands_[end].pointIndex : points_.size();
+  const size_t targetPoint = target.points_.size();
+  const std::span<const Vector2d> points =
+      std::span(points_).subspan(firstPoint, endPoint - firstPoint);
+  target.points_.insert(target.points_.end(), points.begin(), points.end());
+  for (Command command : std::span(commands_).subspan(begin, end - begin)) {
+    command.pointIndex = static_cast<uint32_t>(command.pointIndex - firstPoint + targetPoint);
+    target.commands_.push_back(command);
+  }
+}
+
 bool Path::hasCurveShorterThan(double length) const {
   for (size_t i = 0; i < commands_.size(); ++i) {
     const Command& command = commands_[i];
@@ -3910,6 +4001,12 @@ Path Path::strokeToFill(const StrokeStyle& style, double flattenTolerance, bool*
   }
   if (commands_.empty() || !HasValidStrokeInputs(style, flattenTolerance)) {
     return Path();
+  }
+  if (style.gapAtStart.has_value()) {
+    StrokeStyle styleOfOthers = style;
+    styleOfOthers.gapAtStart.reset();
+    return withoutSubpathsUpTo(*style.gapAtStart)
+        .strokeToFill(styleOfOthers, flattenTolerance, usedCoarserOutline, refusal, dashBounds);
   }
 
   const double halfWidth = style.width * 0.5;

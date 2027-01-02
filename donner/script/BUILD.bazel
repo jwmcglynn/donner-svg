@@ -3,6 +3,11 @@ load("@donner_config//:config.bzl", "DONNER_CONFIG")
 load("//build_defs:dep_audit.bzl", "configured_dependency_audit_test")
 load("//build_defs:rules.bzl", "donner_cc_fuzzer", "donner_cc_library", "donner_cc_test", "donner_multi_transitioned_test")
 
+exports_files(
+    ["BUILD.bazel"],
+    visibility = ["//build_defs:__pkg__"],
+)
+
 # Whether documents run their scripts. Without this, the script engine is not linked. Donner's own
 # build leaves it out: override with --//donner/script:scripting=true (or --config=scripting).
 # Modules that depend on Donner get it, unless they set donner.configure(scripting = False).
@@ -132,10 +137,14 @@ donner_cc_library(
         "DomFunctions.h",
         "DomGeometry.cc",
         "DomGeometry.h",
+        "DomIndexes.cc",
+        "DomIndexes.h",
         "DomLengths.cc",
         "DomLengths.h",
         "DomLinks.cc",
         "DomLinks.h",
+        "DomLists.cc",
+        "DomLists.h",
         "DomObjects.cc",
         "DomObjects.h",
         "DomPathData.cc",
@@ -146,6 +155,8 @@ donner_cc_library(
         "DomStyle.h",
         "DomStyleSheets.cc",
         "DomStyleSheets.h",
+        "DomText.cc",
+        "DomText.h",
         "DomTokenList.cc",
         "DomTokenList.h",
         "DomUrl.cc",
@@ -153,6 +164,8 @@ donner_cc_library(
         "DomUrlParts.h",
         "ScriptEvents.cc",
         "ScriptEvents.h",
+        "ScriptLists.cc",
+        "ScriptLists.h",
         "ScriptStyleSheets.cc",
         "ScriptStyleSheets.h",
         "ScriptTimers.cc",
@@ -273,8 +286,10 @@ donner_cc_test(
         "tests/DomCss_tests.cc",
         "tests/DomGeometry_tests.cc",
         "tests/DomLinks_tests.cc",
+        "tests/DomLists_tests.cc",
         "tests/DomPathData_tests.cc",
         "tests/DomStyleSheets_tests.cc",
+        "tests/DomText_tests.cc",
         "tests/InlineStyle_tests.cc",
         "tests/ScriptEvents_tests.cc",
         "tests/ScriptTimers_tests.cc",
@@ -287,6 +302,7 @@ donner_cc_test(
         ":dom_bindings_test_utils",
         ":inline_style",
         ":style_sheet_rules",
+        "//donner/base:optional_test_utils",
         "//donner/svg",
         "@com_google_gtest//:gtest_main",
     ],
@@ -322,6 +338,7 @@ donner_cc_test(
 donner_cc_test(
     name = "interactive_documents_tests_impl",
     srcs = ["tests/InteractiveDocuments_tests.cc"],
+    opens_gpu_device = True,
     # Runs only in the variants below, which have scripting.
     tags = ["manual"],
     deps = [

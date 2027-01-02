@@ -344,6 +344,12 @@ shows the same value as `baseVal`. It is read-only, except for the rectangle of 
 percentage in `startOffset` refers to the viewport there, as for all lengths, and not to the path as
 in the layout.
 
+`x`, `y`, `dx`, `dy` and `rotate` of `<text>` and `<tspan>` are lists. An item stays the same object as
+long as the list has an item at its index, also if the attribute changes. An item past the new end is
+detached, as in SVG 2: it keeps its last value, and a change of it does not change the document. A
+script that uses a list, or changes an attribute of the element, brings the list up to date. So several
+changes by the application before that count as one.
+
 The sheet of a `<style>` element has one object for each rule, with the text of the rule. When a script
 changes a rule, `SVGStyleElement::setRules` parses the whole sheet again. As in CSSOM, the text of the
 element stays the same, so the change is not saved with the document. When the text changes, the
@@ -367,6 +373,7 @@ Scripts see some differences from a browser:
 - `createElementNS` creates only elements in the SVG namespace, and there is no `createElement`
   ([#4174](https://github.com/jwmcglynn/donner-svg/issues/4174)). An attribute in a namespace needs
   a name with a prefix.
+- Text elements have no `selectSubString`, because Donner has no text selection.
 - `style` keeps shorthand properties such as `font` as one declaration, and shows the names of the
   CSS properties that Donner supports. Most values have the same text as in browsers; the others
   stay as the script wrote them. Properties that Donner does not know are kept.
@@ -401,6 +408,8 @@ Scripts see some differences from a browser:
   without parentheses.
 - `document.activeElement` stays the same when its element is hidden or loses its `tabindex` or `href`.
 - `classList` and `relList` have no `forEach` and no iterator.
+- Lists such as `text.x.baseVal` have no iterator and no functions that add, replace or remove items.
+  A script can change the value of an item, or the attribute.
 - `Object.preventExtensions()` accepts `classList` and `relList`, and `Object.keys()` lists their indexes
   after other properties.
 - `URL` has no `searchParams` and no object URLs. A URL whose host name is not ASCII is not valid,

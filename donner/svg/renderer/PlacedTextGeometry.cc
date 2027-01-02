@@ -992,6 +992,39 @@ struct StraightDecorationSegment {
            *glyph.visualOrder == *previousOrder + 1;
   }
 
+  /// Whether \p glyph is on the baseline of the segment and turned as much as the segment.
+  bool sharesBaseline(const TextGlyph& glyph) const {
+    return std::abs(glyph.yPosition - baseline) < 1e-6 &&
+           std::abs(glyph.rotateDegrees - rotation) < 1e-6;
+  }
+
+  /// Ends the segment where `dx` opens a gap before \p glyph, and starts another one at the glyph.
+  /// The segment then covers the letter and word spacing before the gap. \p glyph can be one that
+  /// has no decoration. Then the new segment stays empty until \ref add extends it.
+  template <typename Fn>
+  void openGap(const TextGlyph& glyph, const Fn& segment) {
+    if (glyph.dxBefore <= 0 || !active || nextChunk != chunk || !sharesBaseline(glyph)) {
+      return;
+    }
+    right = std::max(right, glyph.xPosition - glyph.horizontalPenOffset.x - glyph.dxBefore);
+    if (glyph.xPosition - right < 1e-6) {
+      return;
+    }
+    flush(segment);
+    left = glyph.xPosition;
+    right = glyph.xPosition;
+    active = true;
+  }
+
+  /// Shortens the segment by a negative `dx` of the next glyph \p glyph on a curve, where the glyph
+  /// gets a segment of its own. Without this, the two would overlap, which shows with opacity.
+  void trimOverlap(const TextGlyph& glyph) {
+    const double end = right + glyph.dxBefore;
+    if (glyph.dxBefore < 0 && std::abs(glyph.rotateDegrees - rotation) >= 1e-6 && end > left) {
+      right = end;
+    }
+  }
+
   template <typename Fn>
   void add(const TextGlyph& glyph, const Fn& segment) {
     add(glyph, glyph.xPosition + glyph.xAdvance, segment);
@@ -1000,9 +1033,7 @@ struct StraightDecorationSegment {
   /// Extends the segment over \p glyph up to \p end, or starts another one.
   template <typename Fn>
   void add(const TextGlyph& glyph, double end, const Fn& segment) {
-    if (active &&
-        (std::abs(glyph.yPosition - baseline) >= 1e-6 ||
-         std::abs(glyph.rotateDegrees - rotation) >= 1e-6 || leavesChunk(glyph.xPosition, end))) {
+    if (active && (!sharesBaseline(glyph) || leavesChunk(glyph.xPosition, end))) {
       flush(segment);
     }
     chunk = nextChunk;
@@ -1143,7 +1174,7 @@ bool EmitVerticalDecoration(const TextRun& run, const DecorationBand& band, doub
 
 /// Calls `segment(left, baseline, right)` for each straight decoration segment of a run: one for
 /// each group of successive glyphs on a baseline. So each wrapped line has its own, and so have
-/// text chunks with a wide gap between them.
+/// text chunks with a wide gap between them and the two sides of a gap that `dx` opens.
 ///
 /// \p visual holds the glyphs in visual order if the run has bidirectional text, or else nothing.
 /// Then a segment also ends where another span's glyphs come between, which the global visual order
@@ -1156,10 +1187,14 @@ void ForEachStraightSegment(const TextRun& run, std::span<const VisualDecoration
   ForEachDecorationGlyph(run, visual, [&](const TextGlyph& glyph, std::size_t chunk) {
     current.nextChunk = chunk;
     if (!visual.empty()) {
-      current.advance(glyph, segment);
-    } else if (DecorationGlyphVisible(glyph)) {
+      current.follow(glyph, segment);
+    }
+    current.openGap(glyph, segment);
+    if (DecorationGlyphVisible(glyph)) {
       const auto index = static_cast<std::size_t>(&glyph - run.glyphs.data());
-      current.add(glyph, DecorationEnd(run, index), segment);
+      const double end =
+          visual.empty() ? DecorationEnd(run, index) : glyph.xPosition + glyph.xAdvance;
+      current.add(glyph, end, segment);
     }
   });
   current.flush(segment);
@@ -1197,10 +1232,10 @@ private:
 
 /// Calls `segment(left, baseline, right, rotation)` for each decoration segment of a horizontal run
 /// on a path, in the frame that is turned by `rotation` degrees. Glyphs on a straight part of the
-/// path share a segment, as they do on a line without a path. On a curve each glyph has its own,
-/// which goes on over the spacing up to the next glyph. A glyph that `rotate` turns has its own
-/// too, up to \ref DecorationEnd. A character without a glyph has a part of the line if it is
-/// between two glyphs.
+/// path share a segment, as they do on a line without a path, up to a gap that `dx` opens. On a
+/// curve each glyph has its own, which goes on over the spacing up to the next glyph. A glyph that
+/// `rotate` turns has its own too, up to \ref DecorationEnd. A character without a glyph has a part
+/// of the line if it is between two glyphs.
 ///
 /// \p visual holds the glyphs in visual order if the run has bidirectional text, or else nothing.
 template <typename SegmentFn>
@@ -1226,6 +1261,7 @@ void ForEachPathSegment(const TextRun& run, std::span<const VisualDecorationGlyp
     if (covered) {
       if (chunk == current.chunk && (visual.empty() || current.consecutive(glyph))) {
         current.right += spacingBeforeGlyph;
+        current.trimOverlap(glyph);
       }
       spacingBeforeGlyph = 0;
     }
@@ -1238,6 +1274,7 @@ void ForEachPathSegment(const TextRun& run, std::span<const VisualDecorationGlyp
     if (!visual.empty()) {
       current.follow(glyph, withRotation);
     }
+    current.openGap(glyph, withRotation);
     if (covered) {
       current.add(glyph, withRotation);
     }

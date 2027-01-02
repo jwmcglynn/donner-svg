@@ -9,6 +9,7 @@
 #include "donner/base/FormatNumber.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/script/DomLengths.h"
+#include "donner/script/DomLists.h"
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/parser/ViewBoxParser.h"
 
@@ -193,6 +194,7 @@ void AddAnimatedValueClasses(ClassBuilder& builder) {
       JS_DupValue(builder.context(), objects.geometryPrototype(GeometryInterface::DOMRect)));
   objects.setViewInitializer(ElementView::Rect, &InitRectView);
   AddLengthClasses(builder);
+  AddListClasses(builder);
 }
 
 }  // namespace donner::script

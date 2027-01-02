@@ -205,6 +205,11 @@ struct RenderCoordinatorTestAccess {
                                                      rasterViewport);
   }
 
+  /// Marks \p version as the document version on screen, as adopting its result does.
+  static void noteDisplayedVersion(RenderCoordinator& coordinator, std::uint64_t version) {
+    coordinator.displayedDocVersion_ = version;
+  }
+
   static bool selectedPrewarmFallbackApplies(RenderCoordinator& coordinator,
                                              std::uint64_t documentGeneration,
                                              Entity selectedEntity,

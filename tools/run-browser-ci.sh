@@ -10,7 +10,7 @@
 #
 #   1. chromium-default            default playwright.config.js, whole testDir
 #                                  except the composited specs it testIgnores
-#   2. firefox-geode-resize        compatibility config, that project only
+#   2. firefox-geode-resize        compatibility config, both Firefox projects
 #   3. webkit-geode-carousel       compatibility config, that project only
 #   4. firefox-composited-invariants
 #                                  playwright.composited-firefox.config.js
@@ -366,7 +366,7 @@ run_lane "chromium-default" \
 
 run_lane "firefox-geode-resize" \
   npm --prefix donner/editor/wasm/tests run test:compatibility -- \
-  --project=firefox-geode-resize --headed
+  --project=firefox-animation --project=firefox-geode-resize --headed
 
 run_lane "webkit-geode-carousel" \
   npm --prefix donner/editor/wasm/tests run test:compatibility -- \

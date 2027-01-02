@@ -100,6 +100,7 @@ def editor_cc_test(name, deps = [], tags = [], variants = None, renderer_backend
         name = name + "_impl",
         deps = deps + [_FULL_TEXT_GUARD],
         tags = tags + ["manual"],
+        opens_gpu_device = opens_gpu_device,
         **implementation_kwargs
     )
     forwarded = {key: kwargs[key] for key in _TEST_FORWARDED_ATTRS if key in kwargs}

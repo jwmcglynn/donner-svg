@@ -2,6 +2,22 @@
 
 load("@rules_cc//cc:defs.bzl", "cc_library")
 
+# All matchers, for a workspace that builds the tests and has googletest under another name. The test
+# brings googletest and the library itself.
+cc_library(
+    name = "matchers",
+    testonly = True,
+    hdrs = [
+        "GeomMatchers.h",
+        "PathEdgeMatchers.h",
+        "PixmapMaskMatchers.h",
+        "ScanMatchers.h",
+    ],
+    include_prefix = "tiny_skia/tests/test_utils",
+    strip_include_prefix = ".",
+    visibility = ["//visibility:public"],
+)
+
 cc_library(
     name = "geom_matchers",
     hdrs = ["GeomMatchers.h"],

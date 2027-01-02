@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <optional>
 #include <sstream>
 
 #include "donner/base/ParseWarningSink.h"
@@ -20,6 +21,7 @@
 #include "donner/svg/components/style/DoNotInheritFillOrStrokeTag.h"
 #include "donner/svg/parser/SVGParser.h"
 
+using testing::_;
 using testing::Eq;
 using testing::IsEmpty;
 using testing::Ne;
@@ -875,6 +877,424 @@ TEST_F(ShadowTreeSystemTest, RejectedBudgetShortCircuitsBeforePreflightExpansion
   EXPECT_EQ(shadow.offscreenShadowCount(), 0u);
   EXPECT_TRUE(budget.rejected());
   EXPECT_EQ(budget.generatedEntities(), 0u);
+}
+
+TEST_F(ShadowTreeSystemTest, TeardownReturnsBudgetShareForMainOffscreenAndNestedBranches) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <defs>
+        <g id="group">
+          <rect width="10" height="10"/>
+          <circle r="5"/>
+        </g>
+        <rect id="leaf" width="10" height="10"/>
+      </defs>
+      <g id="mainHost"/>
+      <g id="offscreenHost"/>
+    </svg>
+  )svg");
+
+  auto& registry = document.registry();
+  const auto mainHost = document.querySelector("#mainHost")->entityHandle();
+  const auto offscreenHost = document.querySelector("#offscreenHost")->entityHandle();
+  const Entity group = document.querySelector("#group")->unsafeEntityHandle().entity();
+  const Entity leaf = document.querySelector("#leaf")->unsafeEntityHandle().entity();
+
+  ShadowTreeSystem system;
+  ComputedShadowTreeComponent mainShadow;
+  ComputedShadowTreeComponent offscreenShadow;
+  ParseWarningSink warnings;
+
+  EXPECT_THAT(system.populateInstance(mainHost, mainShadow, ShadowBranchType::Main, group,
+                                      RcString("#group"), warnings),
+              Eq(std::nullopt));
+  ASSERT_THAT(mainShadow.mainBranch, Optional(_));
+  ASSERT_THAT(mainShadow.mainBranch->shadowEntities, SizeIs(3u));
+
+  EXPECT_THAT(
+      system.populateInstance(offscreenHost, offscreenShadow, ShadowBranchType::OffscreenFill, leaf,
+                              RcString("#leaf"), warnings),
+      Optional(0u));
+
+  const Entity nestedHost = mainShadow.mainBranch->shadowEntities.front();
+  auto& nestedShadow = registry.emplace<ComputedShadowTreeComponent>(nestedHost);
+  EXPECT_THAT(
+      system.populateInstance(EntityHandle(registry, nestedHost), nestedShadow,
+                              ShadowBranchType::OffscreenFill, leaf, RcString("#leaf"), warnings),
+      Optional(0u));
+  const Entity nestedEntity = nestedShadow.offscreenShadowRoot(0);
+  ASSERT_THAT(nestedEntity, Ne(Entity(entt::null)));
+
+  const auto* budget = registry.ctx().find<ShadowTreeResourceBudget>();
+  ASSERT_NE(budget, nullptr);
+  EXPECT_FALSE(budget->rejected());
+  EXPECT_EQ(budget->instances(), 3u);
+  EXPECT_EQ(budget->generatedEntities(), 5u);
+
+  system.teardown(registry, offscreenShadow);
+  EXPECT_EQ(budget->instances(), 2u);
+  EXPECT_EQ(budget->generatedEntities(), 4u);
+
+  system.teardown(registry, mainShadow);
+  EXPECT_FALSE(registry.valid(nestedHost));
+  EXPECT_FALSE(registry.valid(nestedEntity));
+  EXPECT_FALSE(budget->rejected());
+  EXPECT_EQ(budget->instances(), 0u);
+  EXPECT_EQ(budget->generatedEntities(), 0u);
+  EXPECT_THAT(warnings.warnings(), IsEmpty());
+}
+
+// Uses up the number of copies in @p budget except for @p freeInstances, without any entities.
+void FillInstancesExceptFor(ShadowTreeResourceBudget& budget, std::size_t freeInstances) {
+  while (budget.instances() + freeInstances < ShadowTreeResourceBudget::kMaximumInstances) {
+    ASSERT_TRUE(budget.reserve(/*generatedEntities=*/0, /*referenceDepth=*/0,
+                               /*traversalDepth=*/0));
+  }
+}
+
+TEST_F(ShadowTreeSystemTest, RepeatedTeardownAndPopulateExceedingLimitsKeepsCopy) {
+  {
+    auto document = ParseSVG(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+        <defs><rect id="r" width="10" height="10"/></defs>
+        <g id="host"/>
+      </svg>
+    )svg");
+
+    auto& registry = document.registry();
+    const auto host = document.querySelector("#host")->entityHandle();
+    const Entity target = document.querySelector("#r")->unsafeEntityHandle().entity();
+    ShadowTreeSystem system;
+    ComputedShadowTreeComponent shadow;
+    ParseWarningSink warnings;
+
+    auto& budget = registry.ctx().emplace<ShadowTreeResourceBudget>();
+    FillInstancesExceptFor(budget, 1);
+
+    constexpr std::size_t kRounds = 3;
+    for (std::size_t i = 0; i < kRounds; ++i) {
+      system.teardown(registry, shadow);
+      EXPECT_THAT(system.populateInstance(host, shadow, ShadowBranchType::Main, target,
+                                          RcString("#r"), warnings),
+                  Eq(std::nullopt));
+      ASSERT_THAT(shadow.mainBranch, Optional(_)) << "instance round " << i;
+      ASSERT_THAT(shadow.mainBranch->shadowEntities, SizeIs(1u)) << "instance round " << i;
+    }
+
+    EXPECT_FALSE(budget.rejected());
+    EXPECT_EQ(budget.instances(), ShadowTreeResourceBudget::kMaximumInstances);
+    EXPECT_EQ(budget.generatedEntities(), 1u);
+    EXPECT_THAT(warnings.warnings(), IsEmpty());
+  }
+
+  {
+    constexpr std::size_t kChildren = 64;
+    constexpr std::size_t kEntitiesPerCopy = 1 + kChildren;
+    std::ostringstream svg;
+    svg << R"svg(<svg xmlns="http://www.w3.org/2000/svg"><defs><g id="target">)svg";
+    for (std::size_t i = 0; i < kChildren; ++i) {
+      svg << "<rect/>";
+    }
+    svg << R"svg(</g></defs><g id="host"/></svg>)svg";
+
+    auto document = ParseSVG(svg.str());
+    auto& registry = document.registry();
+    const auto host = document.querySelector("#host")->entityHandle();
+    const Entity target = document.querySelector("#target")->unsafeEntityHandle().entity();
+    ShadowTreeSystem system;
+    ComputedShadowTreeComponent shadow;
+    ParseWarningSink warnings;
+
+    constexpr std::size_t kFilledEntities =
+        ShadowTreeResourceBudget::kMaximumGeneratedEntities - kEntitiesPerCopy;
+    auto& budget = registry.ctx().emplace<ShadowTreeResourceBudget>();
+    ASSERT_TRUE(budget.reserve(kFilledEntities, /*referenceDepth=*/0, /*traversalDepth=*/0));
+
+    constexpr std::size_t kRounds = 3;
+    for (std::size_t i = 0; i < kRounds; ++i) {
+      system.teardown(registry, shadow);
+      EXPECT_THAT(system.populateInstance(host, shadow, ShadowBranchType::Main, target,
+                                          RcString("#target"), warnings),
+                  Eq(std::nullopt));
+      ASSERT_THAT(shadow.mainBranch, Optional(_)) << "entity round " << i;
+      ASSERT_THAT(shadow.mainBranch->shadowEntities, SizeIs(kEntitiesPerCopy))
+          << "entity round " << i;
+    }
+
+    EXPECT_FALSE(budget.rejected());
+    EXPECT_EQ(budget.instances(), 2u);
+    EXPECT_EQ(budget.generatedEntities(), kFilledEntities + kEntitiesPerCopy);
+    EXPECT_THAT(warnings.warnings(), IsEmpty());
+  }
+
+  {
+    auto document = ParseSVG(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+        <use id="missing" href="#nonexistent"/>
+        <g id="host"/>
+      </svg>
+    )svg");
+
+    auto& registry = document.registry();
+    const auto host = document.querySelector("#host")->entityHandle();
+    const Entity missing = document.querySelector("#missing")->unsafeEntityHandle().entity();
+    ShadowTreeSystem system;
+    ComputedShadowTreeComponent shadow;
+
+    auto& budget = registry.ctx().emplace<ShadowTreeResourceBudget>();
+    FillInstancesExceptFor(budget, 1);
+
+    constexpr std::size_t kRounds = 3;
+    for (std::size_t i = 0; i < kRounds; ++i) {
+      ParseWarningSink warnings = ParseWarningSink::Disabled();
+      system.teardown(registry, shadow);
+      EXPECT_THAT(system.populateInstance(host, shadow, ShadowBranchType::Main, missing,
+                                          RcString("#missing"), warnings),
+                  Eq(std::nullopt));
+      ASSERT_THAT(shadow.mainBranch, Optional(_)) << "zero-entity round " << i;
+      EXPECT_THAT(shadow.mainBranch->shadowEntities, IsEmpty()) << "zero-entity round " << i;
+    }
+
+    EXPECT_FALSE(budget.rejected());
+    EXPECT_EQ(budget.instances(), ShadowTreeResourceBudget::kMaximumInstances);
+    EXPECT_EQ(budget.generatedEntities(), 0u);
+  }
+}
+
+TEST_F(ShadowTreeSystemTest, BudgetLimitsStillHoldWithinOneFrame) {
+  {
+    auto document = ParseSVG(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+        <defs><rect id="r" width="10" height="10"/></defs>
+        <g id="host"/>
+      </svg>
+    )svg");
+
+    auto& registry = document.registry();
+    const auto host = document.querySelector("#host")->entityHandle();
+    const Entity target = document.querySelector("#r")->unsafeEntityHandle().entity();
+    ShadowTreeSystem system;
+    ComputedShadowTreeComponent shadow;
+    ParseWarningSink warnings;
+
+    for (std::size_t i = 0; i < ShadowTreeResourceBudget::kMaximumInstances; ++i) {
+      ASSERT_THAT(system.populateInstance(host, shadow, ShadowBranchType::OffscreenFill, target,
+                                          RcString("#r"), warnings),
+                  Optional(i));
+    }
+
+    const auto* budget = registry.ctx().find<ShadowTreeResourceBudget>();
+    ASSERT_NE(budget, nullptr);
+    EXPECT_FALSE(budget->rejected());
+    EXPECT_EQ(budget->instances(), ShadowTreeResourceBudget::kMaximumInstances);
+
+    EXPECT_THAT(system.populateInstance(host, shadow, ShadowBranchType::OffscreenFill, target,
+                                        RcString("#r"), warnings),
+                Eq(std::nullopt));
+    EXPECT_TRUE(budget->rejected());
+    EXPECT_EQ(budget->instances(), ShadowTreeResourceBudget::kMaximumInstances);
+    EXPECT_EQ(shadow.offscreenShadowCount(), ShadowTreeResourceBudget::kMaximumInstances);
+  }
+
+  {
+    constexpr std::size_t kChildren = 64;
+    constexpr std::size_t kEntitiesPerCopy = 1 + kChildren;
+    std::ostringstream svg;
+    svg << R"svg(<svg xmlns="http://www.w3.org/2000/svg"><defs><g id="target">)svg";
+    for (std::size_t i = 0; i < kChildren; ++i) {
+      svg << "<rect/>";
+    }
+    svg << R"svg(</g></defs><g id="host"/></svg>)svg";
+
+    auto document = ParseSVG(svg.str());
+    auto& registry = document.registry();
+    const auto host = document.querySelector("#host")->entityHandle();
+    const Entity target = document.querySelector("#target")->unsafeEntityHandle().entity();
+    ShadowTreeSystem system;
+    std::vector<ComputedShadowTreeComponent> shadows;
+    ParseWarningSink warnings;
+
+    constexpr std::size_t kMaxCopies =
+        ShadowTreeResourceBudget::kMaximumGeneratedEntities / kEntitiesPerCopy;
+    shadows.resize(kMaxCopies + 1);
+    for (std::size_t i = 0; i < kMaxCopies; ++i) {
+      EXPECT_THAT(system.populateInstance(host, shadows[i], ShadowBranchType::Main, target,
+                                          RcString("#target"), warnings),
+                  Eq(std::nullopt));
+      ASSERT_THAT(shadows[i].mainBranch, Optional(_)) << "live copy " << i;
+    }
+
+    const auto* budget = registry.ctx().find<ShadowTreeResourceBudget>();
+    ASSERT_NE(budget, nullptr);
+    EXPECT_FALSE(budget->rejected());
+    EXPECT_EQ(budget->instances(), kMaxCopies);
+    EXPECT_EQ(budget->generatedEntities(), kMaxCopies * kEntitiesPerCopy);
+
+    EXPECT_THAT(system.populateInstance(host, shadows[kMaxCopies], ShadowBranchType::Main, target,
+                                        RcString("#target"), warnings),
+                Eq(std::nullopt));
+    EXPECT_THAT(shadows[kMaxCopies].mainBranch, Eq(std::nullopt));
+    EXPECT_TRUE(budget->rejected());
+    EXPECT_EQ(budget->generatedEntities(), kMaxCopies * kEntitiesPerCopy);
+
+    // Tearing down a copy returns its share, while the frame's latched rejection stays set until
+    // beginRebuild().
+    system.teardown(registry, shadows[0]);
+    EXPECT_EQ(budget->instances(), kMaxCopies - 1);
+    EXPECT_EQ(budget->generatedEntities(), (kMaxCopies - 1) * kEntitiesPerCopy);
+    EXPECT_TRUE(budget->rejected());
+    EXPECT_THAT(system.populateInstance(host, shadows[0], ShadowBranchType::Main, target,
+                                        RcString("#target"), warnings),
+                Eq(std::nullopt));
+    EXPECT_THAT(shadows[0].mainBranch, Eq(std::nullopt));
+  }
+}
+
+TEST_F(ShadowTreeSystemTest, TeardownNeverReturnsShareTwice) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <defs>
+        <g id="target">
+          <rect width="10" height="10"/>
+          <circle r="5"/>
+        </g>
+      </defs>
+      <g id="hostA"/>
+      <g id="hostB"/>
+    </svg>
+  )svg");
+
+  auto& registry = document.registry();
+  const auto hostA = document.querySelector("#hostA")->entityHandle();
+  const auto hostB = document.querySelector("#hostB")->entityHandle();
+  const Entity target = document.querySelector("#target")->unsafeEntityHandle().entity();
+
+  ShadowTreeSystem system;
+  ComputedShadowTreeComponent shadowA;
+  ComputedShadowTreeComponent shadowB;
+  ParseWarningSink warnings;
+
+  EXPECT_THAT(system.populateInstance(hostA, shadowA, ShadowBranchType::Main, target,
+                                      RcString("#target"), warnings),
+              Eq(std::nullopt));
+  EXPECT_THAT(system.populateInstance(hostB, shadowB, ShadowBranchType::Main, target,
+                                      RcString("#target"), warnings),
+              Eq(std::nullopt));
+  ASSERT_THAT(shadowA.mainBranch, Optional(_));
+  ASSERT_THAT(shadowB.mainBranch, Optional(_));
+
+  const auto* budget = registry.ctx().find<ShadowTreeResourceBudget>();
+  ASSERT_NE(budget, nullptr);
+  ASSERT_EQ(budget->instances(), 2u);
+  ASSERT_EQ(budget->generatedEntities(), 6u);
+
+  ComputedShadowTreeComponent duplicateA = shadowA;
+  duplicateA.mainBranch->shadowEntities.clear();
+
+  system.teardown(registry, shadowA);
+  EXPECT_EQ(budget->instances(), 1u);
+  EXPECT_EQ(budget->generatedEntities(), 3u);
+
+  system.teardown(registry, shadowA);
+  EXPECT_EQ(budget->instances(), 1u);
+  EXPECT_EQ(budget->generatedEntities(), 3u);
+
+  system.teardown(registry, duplicateA);
+  EXPECT_EQ(budget->instances(), 1u);
+  EXPECT_EQ(budget->generatedEntities(), 3u);
+
+  system.teardown(registry, shadowB);
+  EXPECT_EQ(budget->instances(), 0u);
+  EXPECT_EQ(budget->generatedEntities(), 0u);
+}
+
+TEST_F(ShadowTreeSystemTest, TeardownNeverReturnsMoreThanReserved) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <defs>
+        <rect id="leaf" width="10" height="10"/>
+        <g id="group">
+          <rect width="10" height="10"/>
+          <circle r="5"/>
+        </g>
+      </defs>
+      <g id="hostA"/>
+      <g id="hostB"/>
+    </svg>
+  )svg");
+
+  auto& registry = document.registry();
+  const auto hostA = document.querySelector("#hostA")->entityHandle();
+  const auto hostB = document.querySelector("#hostB")->entityHandle();
+  const Entity leaf = document.querySelector("#leaf")->unsafeEntityHandle().entity();
+  const Entity group = document.querySelector("#group")->unsafeEntityHandle().entity();
+
+  ShadowTreeSystem system;
+  ParseWarningSink warnings;
+
+  // An unreserved manually built branch must not subtract from a live reservation.
+  ComputedShadowTreeComponent live;
+  EXPECT_THAT(system.populateInstance(hostB, live, ShadowBranchType::Main, group,
+                                      RcString("#group"), warnings),
+              Eq(std::nullopt));
+  const auto* budget = registry.ctx().find<ShadowTreeResourceBudget>();
+  ASSERT_NE(budget, nullptr);
+  ASSERT_EQ(budget->instances(), 1u);
+  ASSERT_EQ(budget->generatedEntities(), 3u);
+
+  std::vector<Entity> unreservedEntities;
+  for (int i = 0; i < 4; ++i) {
+    const Entity entity = registry.create();
+    registry.emplace<donner::components::TreeComponent>(entity, xml::XMLQualifiedNameRef("rect"));
+    unreservedEntities.push_back(entity);
+  }
+  ComputedShadowTreeComponent unreserved;
+  unreserved.mainBranch = ComputedShadowTreeComponent::BranchStorage{
+      ShadowBranchType::Main, entt::null, unreservedEntities};
+  system.teardown(registry, unreserved);
+  for (const Entity entity : unreservedEntities) {
+    EXPECT_FALSE(registry.valid(entity));
+  }
+  EXPECT_EQ(budget->instances(), 1u);
+  EXPECT_EQ(budget->generatedEntities(), 3u);
+
+  // Extra entities added to a branch after admission must not refund more than it reserved.
+  ComputedShadowTreeComponent inflated;
+  EXPECT_THAT(system.populateInstance(hostA, inflated, ShadowBranchType::Main, leaf,
+                                      RcString("#leaf"), warnings),
+              Eq(std::nullopt));
+  ASSERT_THAT(inflated.mainBranch, Optional(_));
+  ASSERT_EQ(budget->instances(), 2u);
+  ASSERT_EQ(budget->generatedEntities(), 4u);
+
+  for (int i = 0; i < 2; ++i) {
+    const Entity extra = registry.create();
+    registry.emplace<donner::components::TreeComponent>(extra, xml::XMLQualifiedNameRef("rect"));
+    inflated.mainBranch->shadowEntities.push_back(extra);
+  }
+  system.teardown(registry, inflated);
+  EXPECT_EQ(budget->instances(), 1u);
+  EXPECT_EQ(budget->generatedEntities(), 3u);
+
+  // A stale branch from before beginRebuild() must not subtract from a new rebuild's reservation.
+  ShadowTreeSystem::beginRebuild(registry);
+  ASSERT_EQ(budget->instances(), 0u);
+  ASSERT_EQ(budget->generatedEntities(), 0u);
+
+  ComputedShadowTreeComponent fresh;
+  EXPECT_THAT(system.populateInstance(hostA, fresh, ShadowBranchType::Main, group,
+                                      RcString("#group"), warnings),
+              Eq(std::nullopt));
+  ASSERT_EQ(budget->instances(), 1u);
+  ASSERT_EQ(budget->generatedEntities(), 3u);
+
+  system.teardown(registry, live);
+  EXPECT_EQ(budget->instances(), 1u);
+  EXPECT_EQ(budget->generatedEntities(), 3u);
+
+  system.teardown(registry, fresh);
+  EXPECT_EQ(budget->instances(), 0u);
+  EXPECT_EQ(budget->generatedEntities(), 0u);
 }
 
 }  // namespace donner::svg::components

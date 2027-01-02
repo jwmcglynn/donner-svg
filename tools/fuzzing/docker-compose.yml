@@ -49,8 +49,6 @@ services:
       - FUZZ_QUIET_WORKERS=2
       - FUZZ_QUIET_MAX_TOTAL=1800
       - FUZZ_STEAL_THRESHOLD=10
-      # Uncomment for crash issue filing:
-      # - GH_TOKEN=${GH_TOKEN}
     volumes:
       - ${FUZZ_HOST_DIR:-./fuzz-data}/donner:/home/fuzzer/.donner-fuzz
       - donner-bazel-cache:/home/fuzzer/.cache/bazel

@@ -44,6 +44,7 @@
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/IdComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
+#include "donner/svg/components/animation/AnimationResourceBudget.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/paint/GradientComponent.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
@@ -5353,6 +5354,196 @@ INSTANTIATE_TEST_SUITE_P(Edits, TransformReferenceBoxEditTest, testing::ValuesIn
                            std::replace(name.begin(), name.end(), ' ', '_');
                            return name;
                          });
+
+namespace {
+
+/// How often \p work computes the path of a shape.
+std::uint64_t CountPathComputations(SVGDocument& document, const std::function<void()>& work) {
+  const auto count = [&document]() -> std::uint64_t {
+    const auto* state = document.registry().ctx().find<RenderTreeState>();
+    return state != nullptr ? state->counters.pathComputations : 0;
+  };
+  const std::uint64_t before = count();
+  work();
+  return count() - before;
+}
+
+}  // namespace
+
+TEST_F(RenderingContextTest, BuildingInstancesReusesComputedPathsForTransformBoxShapes) {
+  constexpr std::array<std::string_view, 2> kBoxes = {"fill-box", "stroke-box"};
+  for (const std::string_view box : kBoxes) {
+    SCOPED_TRACE(box);
+    const std::string source =
+        std::string(kSvgPrefix) +
+        R"svg(<rect id="shape" x="20" y="20" width="40" height="20" stroke="black" )svg" +
+        R"svg(stroke-width="4" transform="rotate(30)" style="transform-origin: 50% 50%; )svg" +
+        "transform-box: " + std::string(box) + R"svg("/></svg>)svg";
+    SVGDocument document = ParseSVG(source);
+    RenderingContext context(document.registry());
+    const auto prepare = [&] { context.instantiateRenderTree(false, warningSink_); };
+
+    ASSERT_THAT(
+        CountPathComputations(document, [&] { context.ensureComputedComponents(warningSink_); }),
+        Gt(0u));
+
+    const RenderTreeState& state = document.registry().ctx().get<RenderTreeState>();
+    const std::uint64_t instancesBeforeFirst = state.counters.instanceRebuilds;
+    const std::uint64_t fullBeforeFirst = state.counters.fullRebuilds;
+    EXPECT_THAT(CountPathComputations(document, prepare), Eq(0u)) << "initial instance build";
+    EXPECT_THAT(state.counters.instanceRebuilds - instancesBeforeFirst, Eq(1u));
+    EXPECT_THAT(state.counters.fullRebuilds - fullBeforeFirst, Eq(0u));
+
+    GraphicsElement(document, "#shape").setTransform(Transform2d::Rotate(0.5));
+    const std::uint64_t retainedBefore = state.counters.retainedUpdates;
+    const std::uint64_t instancesBeforeRetained = state.counters.instanceRebuilds;
+    const std::uint64_t fullBeforeRetained = state.counters.fullRebuilds;
+    EXPECT_THAT(CountPathComputations(document, prepare), Eq(0u)) << "retained instance rebuild";
+    EXPECT_THAT(state.counters.retainedUpdates - retainedBefore, Eq(1u));
+    EXPECT_THAT(state.counters.instanceRebuilds - instancesBeforeRetained, Eq(1u));
+    EXPECT_THAT(state.counters.fullRebuilds - fullBeforeRetained, Eq(0u));
+  }
+}
+
+TEST_F(RenderingContextTest, BuildingInstancesReusesComputedPathsForTransformBoxGroup) {
+  constexpr std::array<std::string_view, 2> kBoxes = {"fill-box", "stroke-box"};
+  for (const std::string_view box : kBoxes) {
+    SCOPED_TRACE(box);
+    const std::string source =
+        std::string(kSvgPrefix) +
+        R"svg(<g id="group" transform="rotate(20)" style="transform-origin: 50% 50%; )svg" +
+        "transform-box: " + std::string(box) + R"svg(">)svg" +
+        R"svg(<rect x="10" y="10" width="20" height="10" stroke="black" stroke-width="2"/>)svg" +
+        R"svg(<circle cx="40" cy="20" r="8" stroke="black" stroke-width="2"/>)svg" +
+        R"svg(<ellipse cx="60" cy="20" rx="10" ry="6" stroke="black" stroke-width="2"/>)svg" +
+        R"svg(<line x1="10" y1="40" x2="50" y2="50" stroke="black" stroke-width="2"/>)svg" +
+        R"svg(<polygon points="70,10 90,10 80,30" stroke="black" stroke-width="2"/>)svg" +
+        R"svg(<path d="M 10 60 L 40 60 L 25 80 Z" stroke="black" stroke-width="2"/>)svg" +
+        "</g></svg>";
+    SVGDocument document = ParseSVG(source);
+    RenderingContext context(document.registry());
+    const auto prepare = [&] { context.instantiateRenderTree(false, warningSink_); };
+
+    ASSERT_THAT(
+        CountPathComputations(document, [&] { context.ensureComputedComponents(warningSink_); }),
+        Gt(0u));
+
+    const RenderTreeState& state = document.registry().ctx().get<RenderTreeState>();
+    const std::uint64_t instancesBeforeFirst = state.counters.instanceRebuilds;
+    const std::uint64_t fullBeforeFirst = state.counters.fullRebuilds;
+    EXPECT_THAT(CountPathComputations(document, prepare), Eq(0u)) << "initial instance build";
+    EXPECT_THAT(state.counters.instanceRebuilds - instancesBeforeFirst, Eq(1u));
+    EXPECT_THAT(state.counters.fullRebuilds - fullBeforeFirst, Eq(0u));
+
+    GraphicsElement(document, "#group").setTransform(Transform2d::Rotate(0.4));
+    const std::uint64_t retainedBefore = state.counters.retainedUpdates;
+    const std::uint64_t instancesBeforeRetained = state.counters.instanceRebuilds;
+    const std::uint64_t fullBeforeRetained = state.counters.fullRebuilds;
+    EXPECT_THAT(CountPathComputations(document, prepare), Eq(0u)) << "retained instance rebuild";
+    EXPECT_THAT(state.counters.retainedUpdates - retainedBefore, Eq(1u));
+    EXPECT_THAT(state.counters.instanceRebuilds - instancesBeforeRetained, Eq(1u));
+    EXPECT_THAT(state.counters.fullRebuilds - fullBeforeRetained, Eq(0u));
+  }
+}
+
+TEST_F(RenderingContextTest, BuildingInstancesDoesNotChargeAnimatedLengthBudgetAgain) {
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+      <g id="group" transform="rotate(15)"
+         style="transform-box: fill-box; transform-origin: 50% 50%">
+        <rect id="rect" x="10" y="10" width="20" height="20">
+          <animate attributeName="width" from="20" to="60" dur="2s"/>
+        </rect>
+      </g>
+    </svg>)svg");
+  document.setTime(1.0);
+  RenderingContext context(document.registry());
+  const auto prepare = [&] { context.instantiateRenderTree(false, warningSink_); };
+  ASSERT_THAT(
+      CountPathComputations(document, [&] { context.ensureComputedComponents(warningSink_); }),
+      Gt(0u));
+
+  const auto& budget = document.registry().ctx().get<AnimationResourceBudget>();
+  const std::size_t remainingBefore = budget.remainingContextualWork();
+  ASSERT_THAT(remainingBefore, Lt(AnimationResourceBudget::kMaximumContextualWork));
+
+  const RenderTreeState& state = document.registry().ctx().get<RenderTreeState>();
+  const std::uint64_t instancesBefore = state.counters.instanceRebuilds;
+  const std::uint64_t fullBefore = state.counters.fullRebuilds;
+  EXPECT_THAT(CountPathComputations(document, prepare), Eq(0u));
+  EXPECT_THAT(state.counters.instanceRebuilds - instancesBefore, Eq(1u));
+  EXPECT_THAT(state.counters.fullRebuilds - fullBefore, Eq(0u));
+  EXPECT_THAT(budget.remainingContextualWork(), Eq(remainingBefore));
+}
+
+TEST_F(RenderingContextTest, RealRestyleStillUpdatesPathsBeforeFirstMeasurement) {
+  const auto makeSource = [](std::string_view hostAttr) {
+    return std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+      <style>[data-wide="1"] rect { width: 80px; }</style>
+      <g id="host")svg") +
+           std::string(hostAttr) + R"svg(>
+        <g id="group" transform="rotate(90)"
+           style="transform-box: fill-box; transform-origin: 50% 50%">
+          <rect id="rect" x="10" y="10" width="20" height="20" transform="rotate(90)"
+                style="transform-box: stroke-box; transform-origin: 50% 50%"
+                stroke="black" stroke-width="4"/>
+        </g>
+      </g>
+    </svg>)svg";
+  };
+
+  SVGDocument expected = ParseSVG(makeSource(R"( data-wide="1")"));
+  RenderingContext(expected.registry()).instantiateRenderTree(false, warningSink_);
+
+  for (const bool drawFrame : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "frame after restyle: " << drawFrame);
+    SVGDocument edited = ParseSVG(makeSource(""));
+    RenderingContext context(edited.registry());
+    const auto prepare = [&] { context.instantiateRenderTree(false, warningSink_); };
+    prepare();
+
+    SetAttribute(edited, "#host", "data-wide", "1");
+    ASSERT_THAT(edited.registry().ctx().get<RenderTreeState>().needsFullStyleRecompute, Eq(true));
+
+    if (drawFrame) {
+      EXPECT_THAT(CountPathComputations(edited, prepare), Gt(0u));
+    } else {
+      std::optional<Transform2d> firstGroupCtm;
+      EXPECT_THAT(CountPathComputations(
+                      edited, [&] { firstGroupCtm = GraphicsElement(edited, "#group").getCTM(); }),
+                  Gt(0u));
+      EXPECT_THAT(firstGroupCtm,
+                  Optional(TransformEq(
+                      GraphicsElement(expected, "#group").getCTM().value_or(Transform2d()))));
+    }
+
+    for (const char* selector : {"#group", "#rect"}) {
+      SCOPED_TRACE(selector);
+      const SVGGraphicsElement actual = GraphicsElement(edited, selector);
+      const SVGGraphicsElement reference = GraphicsElement(expected, selector);
+      EXPECT_THAT(actual.getCTM(),
+                  Optional(TransformEq(reference.getCTM().value_or(Transform2d()))));
+      if (drawFrame) {
+        EXPECT_THAT(actual.elementFromWorld(), TransformEq(reference.elementFromWorld()));
+      }
+    }
+    for (const char* selector : {"#group", "#rect"}) {
+      SCOPED_TRACE(selector);
+      const Box2d box = GraphicsElement(expected, selector).getBBox();
+      EXPECT_THAT(GraphicsElement(edited, selector).getBBox(),
+                  BoxEq(Vector2Near(box.topLeft.x, box.topLeft.y),
+                        Vector2Near(box.bottomRight.x, box.bottomRight.y)));
+    }
+  }
+
+  SVGDocument invalidated = ParseSVG(makeSource(""));
+  RenderingContext context(invalidated.registry());
+  context.instantiateRenderTree(false, warningSink_);
+  context.invalidateRenderTree();
+  const RenderTreeState& state = invalidated.registry().ctx().get<RenderTreeState>();
+  EXPECT_THAT(state.needsFullRebuild, Eq(true));
+  EXPECT_THAT(state.needsFullStyleRecompute, Eq(true));
+}
 
 namespace {
 

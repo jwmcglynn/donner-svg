@@ -21,6 +21,7 @@ on:
       - "tools/ci_disk_cache.py"
       - ".github/actions/buildbuddy-cache/**"
       - ".github/actions/upload-artifact-with-retry/**"
+      - ".github/actions/upload-webkit-crash-reports/**"
       - "BUILD.bazel"
       - "MODULE.bazel"
       - "MODULE.bazel.lock"
@@ -191,6 +192,16 @@ jobs:
           args=()
           if [[ "$GRAPH_OUTCOME" != success ]]; then args+=(--partial); fi
           python3 tools/ci/editor_wasm_evidence.py "$RUNNER_TEMP/editor-wasm-graph.bep.json" "$RUNNER_TEMP/editor-wasm-browser-evidence" "${args[@]}"
+
+      # DiagnosticReports belongs to the whole host, so only ephemeral hosted macOS jobs
+      # collect WebKit crash reports on failure.
+      - name: Upload WebKit crash reports
+        if: ${{ !cancelled() && steps.wasm_graph.outcome == 'failure' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: ./.github/actions/upload-webkit-crash-reports
+        with:
+          name: editor-wasm-webkit-crash-reports-${{ github.sha }}-${{ github.run_attempt }}
 
       - name: Snapshot the browser-tested release files
         run: python3 tools/ci/editor_wasm_stage.py snapshot

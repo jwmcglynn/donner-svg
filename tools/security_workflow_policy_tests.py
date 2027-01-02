@@ -156,6 +156,9 @@ REVIEWED_UPLOAD_ACTIONS = {
     # Copies only test.log, test.xml and test.outputs, without following symlinks; pinned by
     # test_artifact_collection_omits_nested_symlinks.
     "./.github/actions/upload-bazel-test-artifacts": "${{ runner.temp }}/bazel-test-artifacts",
+    # Copies only bounded regular WebKit/Playwright crash reports without following symlinks;
+    # called only by ephemeral hosted macOS jobs.
+    "./.github/actions/upload-webkit-crash-reports": "${{ runner.temp }}/webkit-crash-reports",
     # _upload_paths reads the path at each caller.
     RETRYING_UPLOAD_ACTION: "${{ inputs.path }}",
 }
@@ -5498,12 +5501,17 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
 
     def test_reviewed_collector_must_upload_only_its_collected_tree(self):
         files = self.supply_chain_files
-        path = ".github/actions/upload-bazel-test-artifacts/action.yml"
-        for upload in (".", "${{ github.workspace }}", "${{ runner.temp }}/other-tree"):
-            with self.subTest(upload=upload):
-                changed = files[path].replace("${{ runner.temp }}/bazel-test-artifacts", upload)
-                self.assertNotEqual(changed, files[path])
-                self.assertTrue(_artifact_upload_violations({**files, path: changed}))
+        for path, reviewed in (
+            (".github/actions/upload-bazel-test-artifacts/action.yml",
+             "${{ runner.temp }}/bazel-test-artifacts"),
+            (".github/actions/upload-webkit-crash-reports/action.yml",
+             "${{ runner.temp }}/webkit-crash-reports"),
+        ):
+            for upload in (".", "${{ github.workspace }}", "${{ runner.temp }}/other-tree"):
+                with self.subTest(path=path, upload=upload):
+                    changed = files[path].replace(reviewed, upload)
+                    self.assertNotEqual(changed, files[path])
+                    self.assertTrue(_artifact_upload_violations({**files, path: changed}))
         # One attempt of the retrying action must not upload anything but its caller's path.
         path = RETRYING_UPLOAD_ACTION.removeprefix("./") + "/action.yml"
         changed = files[path].replace("${{ inputs.path }}", "${{ runner.temp }}", 1)

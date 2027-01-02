@@ -1,0 +1,39 @@
+load("//build_defs:rules.bzl", "ci_darwin_targets")
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "fuzzing_tools",
+    srcs = glob(["*.py"]),
+)
+
+py_library(
+    name = "tool_test_case",
+    testonly = True,
+    srcs = ["tests/tool_test_case.py"],
+)
+
+# They start trigger_fuzz.sh, which runs on Linux only, like the sandbox of the fuzzers. Each case
+# starts many short processes, so they take longer than the others on a busy host.
+_LINUX_TESTS = [
+    "tests/test_reporting_safety.py",
+    "tests/test_trigger_fuzz.py",
+]
+
+# One target for each test file, so a new file runs in CI without a change here.
+[
+    py_test(
+        name = test_file.removeprefix("tests/").removesuffix(".py"),
+        size = "medium" if test_file in _LINUX_TESTS else "small",
+        srcs = [test_file],
+        data = ["trigger_fuzz.sh"] if test_file in _LINUX_TESTS else [],
+        main = test_file,
+        target_compatible_with = ["@platforms//os:linux"] if test_file in _LINUX_TESTS else [],
+        deps = [
+            ":fuzzing_tools",
+            ":tool_test_case",
+        ],
+    )
+    for test_file in glob(["tests/test_*.py"])
+]
+
+ci_darwin_targets()

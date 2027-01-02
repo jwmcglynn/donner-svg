@@ -2843,6 +2843,8 @@ TEST(Path, StrokeToFillDashedPointHasCapsOnlyInsideADash) {
       {"dash without a length before the point", {0, 5}, 1, false},
       {"end of a gap, then a dash without a length", {5, 5, 0, 5}, 10, false},
       {"gap without a length", {5, 0}, 2, true},
+      {"start of a very long gap", {1, 1e15}, 100, false},
+      {"end of a very long gap", {1, 1e15}, -100, false},
       {"path length, dash", {1, 1}, 0.5, true, 100},
       {"path length, gap", {1, 1}, 1.5, false, 100},
   };
@@ -2862,7 +2864,89 @@ TEST(Path, StrokeToFillDashedPointHasCapsOnlyInsideADash) {
 
       EXPECT_THAT(closed.strokeToFill(dashed, kFlattenTolerance), testing::Eq(expected));
       EXPECT_THAT(line.strokeToFill(dashed, kFlattenTolerance), testing::Eq(expected));
+      EXPECT_THAT(StrokeStyle::GapAtStart(testCase.dashes, testCase.offset).has_value(),
+                  testing::Ne(testCase.hasCaps));
     }
+  }
+}
+
+TEST(StrokeStyle, GapAtStartReachesToTheNextDash) {
+  const auto gap = [](const std::vector<double>& dashes, double offset) {
+    return StrokeStyle::GapAtStart(dashes, offset);
+  };
+  const auto isGapOf = [](double length) {
+    return testing::Optional(testing::DoubleNear(length, 1e-9));
+  };
+  EXPECT_THAT(gap({1, 3}, 0.5), testing::Eq(std::nullopt));
+  EXPECT_THAT(gap({1, 3}, 1.5), isGapOf(2.5));
+  EXPECT_THAT(gap({1, 3}, 4.0), testing::Eq(std::nullopt)) << "a whole pattern";
+  EXPECT_THAT(gap({1, 3}, -0.5), isGapOf(0.5));
+  EXPECT_THAT(gap({1, 2, 3, 4}, 3.0), isGapOf(0.0)) << "the end of a gap";
+  EXPECT_THAT(gap({1, 2, 4}, 7.5), isGapOf(0.5)) << "the pattern is 1 2 4 1 2 4";
+  EXPECT_THAT(gap({1, 1e15}, -100.0), isGapOf(100.0));
+  EXPECT_THAT(gap({}, 1.5), testing::Eq(std::nullopt));
+  EXPECT_THAT(gap({0, 0}, 1.5), testing::Eq(std::nullopt));
+}
+
+TEST(Path, WithoutSubpathsUpToKeepsLongerSubpaths) {
+  const Path path = PathBuilder()
+                        .moveTo({50, 50})
+                        .lineTo({52, 50})
+                        .moveTo({0, 0})
+                        .quadTo({5, 5}, {10, 0})
+                        .closePath()
+                        .moveTo({7, 7})
+                        .moveTo({20, 0})
+                        .curveTo({20, 1}, {20, 2}, {20, 3})
+                        .build();
+  const Path longOnly = PathBuilder().moveTo({0, 0}).quadTo({5, 5}, {10, 0}).closePath().build();
+  EXPECT_THAT(path.withoutSubpathsUpTo(3.5), testing::Eq(longOnly));
+  EXPECT_THAT(path.withoutSubpathsUpTo(2.5).pathLength(),
+              testing::DoubleNear(longOnly.pathLength() + 3.0, 1e-6));
+  EXPECT_THAT(countSubpaths(path.withoutSubpathsUpTo(2.0)), testing::Eq(2u)) << "the same length";
+  EXPECT_THAT(countSubpaths(path.withoutSubpathsUpTo(0.0)), testing::Eq(3u));
+  EXPECT_THAT(path.withoutSubpathsUpTo(1000.0).empty(), testing::IsTrue());
+}
+
+// A curve of 0.0006 that goes back to its start, so no vertex shows how long it is.
+TEST(Path, WithoutSubpathsUpToMeasuresSmallCurvesRelativeToTheLength) {
+  const Path curve = PathBuilder().moveTo({32, 32}).quadTo({32.0006, 32}, {32, 32}).build();
+  EXPECT_THAT(curve.withoutSubpathsUpTo(0.0), testing::Eq(curve));
+  EXPECT_THAT(curve.withoutSubpathsUpTo(0.00059), testing::Eq(curve));
+  EXPECT_THAT(curve.withoutSubpathsUpTo(0.00061).empty(), testing::IsTrue());
+}
+
+// Loops that go back to their start and are very large against the length. To measure one of them
+// relative to this length would take a million steps.
+TEST(Path, WithoutSubpathsUpToKeepsLargeLoopsWithoutMeasuringThem) {
+  PathBuilder builder;
+  for (int i = 0; i < 100; ++i) {
+    builder.moveTo({32, 32}).curveTo({131, 32}, {32, 131}, {32, 32});
+  }
+  const Path loops = builder.build();
+  EXPECT_THAT(loops.withoutSubpathsUpTo(0.001), testing::Eq(loops));
+}
+
+TEST(Path, StrokeToFillLeavesOutSubpathsInTheGapAtTheStart) {
+  const Path line = PathBuilder().moveTo({0, 0}).lineTo({7, 0}).build();
+  const Path both = PathBuilder()
+                        .moveTo({50, 50})
+                        .lineTo({50, 50})
+                        .moveTo({0, 0})
+                        .lineTo({7, 0})
+                        .moveTo({90, 50})
+                        .closePath()
+                        .moveTo({90, 90})
+                        .lineTo({90, 92})
+                        .build();
+  for (const LineCap cap : {LineCap::Round, LineCap::Square}) {
+    SCOPED_TRACE(testing::Message() << "cap " << static_cast<int>(cap));
+    StrokeStyle style{.width = 4.0, .cap = cap};
+    EXPECT_THAT(countSubpaths(both.strokeToFill(style, kFlattenTolerance)),
+                testing::Gt(countSubpaths(line.strokeToFill(style, kFlattenTolerance)) + 2u));
+    const Path lineOutline = line.strokeToFill(style, kFlattenTolerance);
+    style.gapAtStart = 2.5;
+    EXPECT_THAT(both.strokeToFill(style, kFlattenTolerance), testing::Eq(lineOutline));
   }
 }
 

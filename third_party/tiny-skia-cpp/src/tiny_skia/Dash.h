@@ -67,7 +67,19 @@ struct ContourMeasure {
   [[nodiscard]] bool takeMeasureStep() const;
 
   /// Push a sub-range of this contour [startD, stopD] into a PathBuilder.
-  void pushSegment(float startD, float stopD, bool startWithMoveTo, PathBuilder& pb) const;
+  /// @param contourDirections If not null, gets the direction at \p startD if a new contour starts
+  ///   there (a Donner addition; see Path::dash).
+  void pushSegment(float startD, float stopD, bool startWithMoveTo, PathBuilder& pb,
+                   std::vector<Point>* contourDirections = nullptr) const;
+
+  /// Donner addition: unit direction at parameter \p t of the segment \p segIndex, or zero if it
+  /// has none. The end of a curve or line that another one follows has the direction of that one.
+  [[nodiscard]] Point directionAt(std::size_t segIndex, NormalizedF32 t) const;
+
+  /// Starts a contour of \p pb at parameter \p t of the segment \p segIndex.
+  /// @param contourDirections See pushSegment.
+  void startDash(std::size_t segIndex, NormalizedF32 t, PathBuilder& pb,
+                 std::vector<Point>* contourDirections) const;
 
   /// Map a distance value to a (segmentIndex, NormalizedF32 t) pair.
   [[nodiscard]] std::optional<std::pair<std::size_t, NormalizedF32>> distanceToSegment(
@@ -111,8 +123,9 @@ class ContourMeasureIter {
 /// or when the final path has an invalid bounding box.
 /// With \p limits, also returns std::nullopt once the curve measurement passes
 /// `limits->maxMeasureSteps`, or when `limits->exceeded` is already set (a Donner addition; see
-/// StrokeLimits).
+/// StrokeLimits). \p contourDirections is the parameter of Path::dash.
 [[nodiscard]] std::optional<Path> dashImpl(const Path& src, const StrokeDash& dash, float resScale,
-                                           StrokeLimits* limits = nullptr);
+                                           StrokeLimits* limits = nullptr,
+                                           std::vector<Point>* contourDirections = nullptr);
 
 }  // namespace tiny_skia

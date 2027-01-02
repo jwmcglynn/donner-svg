@@ -21,6 +21,10 @@ bool IsContextualScalarAttribute(std::string_view attribute);
 /// @param attribute Presentation property name.
 bool IsContextualPaintAttribute(std::string_view attribute);
 
+/// Whether \p attribute holds a color or a paint, so that names such as `red` are colors in it.
+/// @param attribute Animated attribute or property name.
+bool IsColorAttribute(std::string_view attribute);
+
 /// Serialize an escaped, quoted CSS URL within the animation output envelope.
 /// @param href Raw URL. The caller admits copying/escaping work before calling.
 /// @return Owned CSS representation, or nullopt when it exceeds the output envelope.
@@ -51,6 +55,9 @@ struct AnimationValueContext {
   /// Integer values above this stay unrounded, so a value over an integer limit stays over it
   /// instead of rounding down to the limit.
   double maximumInteger = std::numeric_limits<double>::infinity();
+  /// Operands may be colors, which are blended. Otherwise a name such as `red` is a keyword, or a
+  /// font family.
+  bool colorValue = false;
   bool linearRgb = false;  ///< Interpolate colors in linear-light RGB when requested.
   /// Map mixed-unit filter lengths to user-space pixels while keeping additive offsets origin-free.
   bool mappedLengths = false;
@@ -58,6 +65,9 @@ struct AnimationValueContext {
   /// properties whose parsers reject nonzero unitless lengths (such as `mask-size` and
   /// `mask-position`).
   bool emitPxForMixedLengths = false;
+  /// Treat unitless `<number>` operands as incompatible with `<length>`/`<percentage>` operands so
+  /// properties like `line-height` step discretely instead of treating numbers as pixels.
+  bool distinguishUnitlessNumberAndLength = false;
   /// Preserve top-level comma layer separators and require matching per-layer structure for CSS
   /// comma-separated layer lists (such as `mask-size` and `mask-position`).
   bool preserveCommaLayers = false;
@@ -74,7 +84,9 @@ struct AnimationValueContext {
   bool keepFontUnits = false;
   /// Set when a font-metric unit is resolved while `FontMetricsProvider` is absent.
   bool* usedFallbackFontMetrics = nullptr;
-  Lengthd::Extent extent = Lengthd::Extent::Mixed;   ///< Percentage reference axis.
+  Lengthd::Extent extent = Lengthd::Extent::Mixed;  ///< Percentage reference axis.
+  /// Length of 100% in user units, if percentages do not refer to the viewport.
+  std::optional<double> percentageBasis;
   css::RGBA currentColor = css::RGBA::RGB(0, 0, 0);  ///< Resolved currentColor.
   /// Used color scheme of the target, which selects the values of system colors.
   css::ColorScheme colorScheme = css::ColorScheme::Light;
@@ -125,7 +137,8 @@ std::string ClampCombinedAnimationValue(std::string_view attribute, std::string 
 /// font-unit combination.
 bool CanParseAnimationLengthSum(std::string_view input);
 
-/** Combine compatible numeric, length-list, or color values with linear weights.
+/** Combine compatible numeric or length-list values, or colors if \p context allows them, with
+ * linear weights.
  * @param first First value.
  * @param second Second value.
  * @param firstWeight Multiplier of the first value.

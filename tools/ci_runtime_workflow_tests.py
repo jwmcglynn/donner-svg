@@ -488,6 +488,55 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
             self.assertNotIn(name, body)
             self.assertNotIn("log show", body)
 
+    def test_webkit_crash_reports_are_hosted_only_and_follow_the_failure_archive(self):
+        hosted = self._job_body("macos")
+        step_name = "Upload WebKit crash reports"
+        self.assertIn("runs-on: xcode-27", hosted)
+        macos_step = self._step_body(hosted, step_name)
+        position = hosted.index("      - name: " + step_name)
+        self.assertGreater(position, hosted.index("      - name: Upload Bazel test failure artifacts"))
+        # Comparison reruns overwrite test state, so crash collection runs before them.
+        self.assertLess(position, hosted.index("      - name: Compare browser GPU tests (serial)"))
+        self.assertIn("if: ${{ !cancelled() && (steps.test.outcome == 'failure' || "
+                      "steps.browser_test.outcome == 'failure') }}", macos_step)
+        self.assertIn("continue-on-error: true", macos_step)
+        self.assertIn("timeout-minutes: 5", macos_step)
+        self.assertIn("uses: ./.github/actions/upload-webkit-crash-reports", macos_step)
+        self.assertIn("name: webkit-crash-reports-${{ github.job }}", macos_step)
+
+        editor_build = self._job_body("build", self.editor_wasm)
+        self.assertIn("runs-on: xcode-27", editor_build)
+        editor_step = self._step_body(editor_build, step_name)
+        editor_pos = editor_build.index("      - name: " + step_name)
+        self.assertGreater(editor_pos,
+                           editor_build.index("      - name: Collect Bazel browser evidence"))
+        self.assertLess(editor_pos,
+                        editor_build.index("      - name: Snapshot the browser-tested release files"))
+        self.assertIn("if: ${{ !cancelled() && steps.wasm_graph.outcome == 'failure' }}",
+                      editor_step)
+        self.assertIn("continue-on-error: true", editor_step)
+        self.assertIn("timeout-minutes: 5", editor_step)
+        self.assertIn("uses: ./.github/actions/upload-webkit-crash-reports", editor_step)
+        self.assertIn(
+            "name: editor-wasm-webkit-crash-reports-${{ github.sha }}-${{ github.run_attempt }}",
+            editor_step,
+        )
+
+        action = _repository_text(".github/actions/upload-webkit-crash-reports/action.yml")
+        self.assertIn("uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+                      action)
+        self.assertIn("path: ${{ runner.temp }}/webkit-crash-reports", action)
+        self.assertIn("if-no-files-found: ignore", action)
+        self.assertIn("retention-days: 14", action)
+
+        # DiagnosticReports belongs to the whole host; persistent self-hosted jobs never publish it.
+        for job in ("linux", "linux-self-hosted"):
+            body = self._job_body(job)
+            self.assertNotIn(step_name, body)
+            self.assertNotIn("upload-webkit-crash-reports", body)
+            self.assertNotIn("webkit-crash-reports", body)
+            self.assertNotIn("DiagnosticReports", body)
+
     def test_macos_build_and_test_builds_the_complete_selection_once(self):
         hosted = self._job_body("macos")
         self.assertNotIn("      - name: Build\n", hosted)
@@ -848,6 +897,66 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
             )
             self.assertIn("2026-10-04 03:51:00+0000", (out / "window-4.log").read_text())
             self.assertEqual(list(root.glob("browser-stall-window-*.raw")), [])
+
+    def test_webkit_crash_reports_action_copies_only_bounded_regular_webkit_reports(self):
+        action = _repository_text(".github/actions/upload-webkit-crash-reports/action.yml")
+        collect = action.split("    - name: Collect WebKit crash reports\n", 1)[1].split(
+            "\n    - name: ", 1)[0]
+        script = textwrap.dedent(collect.split("run: |\n", 1)[1])
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            fake_home = root / "home"
+            user_diag = fake_home / "Library" / "Logs" / "DiagnosticReports"
+            sys_diag = root / "sys-diag"
+            outside = root / "outside"
+            user_diag.mkdir(parents=True)
+            sys_diag.mkdir()
+            outside.mkdir()
+
+            (user_diag / "com.apple.WebKit.WebContent-2026-12-20-184512.ips").write_text("ips\n")
+            (user_diag / "Playwright-2026-12-20-184513.crash").write_text("crash\n")
+            (user_diag / "Finder-2026-12-20-184514.ips").write_text("other\n")
+            (user_diag / "com.apple.WebKit.WebContent-2026-12-20-184517.txt").write_text("txt\n")
+            (outside / "target.ips").write_text("secret\n")
+            os.symlink(outside / "target.ips",
+                       user_diag / "com.apple.WebKit.GPU-2026-12-20-184515.ips")
+            (user_diag / "com.apple.WebKit.Networking-2026-12-20-184516.ips").write_bytes(
+                b"x" * (4 * 1024 * 1024))
+
+            (sys_diag / "MiniBrowser-2026-12-20-184518.ips").write_text("mini\n")
+            for idx in range(1, 8):
+                (sys_diag / f"WebKitWebProcess-{idx:02d}.ips").write_text(f"proc-{idx}\n")
+
+            env = dict(os.environ, RUNNER_TEMP=str(root), HOME=str(fake_home),
+                       WEBKIT_SYSTEM_CRASH_DIR=str(sys_diag))
+            result = subprocess.run(["/bin/bash", "-c", script], cwd=temp_dir, env=env,
+                                    capture_output=True, text=True,
+                                    timeout=test_timing.STALL_GUARD_SECONDS)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Collected 8 WebKit crash report(s).", result.stdout)
+            out = root / "webkit-crash-reports"
+            self.assertEqual(sorted(p.name for p in out.iterdir()), [
+                "1-Playwright-2026-12-20-184513.crash",
+                "2-com.apple.WebKit.WebContent-2026-12-20-184512.ips",
+                "3-MiniBrowser-2026-12-20-184518.ips",
+                "4-WebKitWebProcess-01.ips",
+                "5-WebKitWebProcess-02.ips",
+                "6-WebKitWebProcess-03.ips",
+                "7-WebKitWebProcess-04.ips",
+                "8-WebKitWebProcess-05.ips",
+            ])
+
+            empty_temp = root / "empty-run"
+            empty_temp.mkdir()
+            missing_env = dict(os.environ, RUNNER_TEMP=str(empty_temp),
+                               HOME=str(root / "no-home"),
+                               WEBKIT_SYSTEM_CRASH_DIR=str(root / "no-sys-diag"))
+            missing = subprocess.run(["/bin/bash", "-c", script], cwd=temp_dir, env=missing_env,
+                                     capture_output=True, text=True,
+                                     timeout=test_timing.STALL_GUARD_SECONDS)
+            self.assertEqual(missing.returncode, 0, missing.stderr)
+            self.assertIn("Collected 0 WebKit crash report(s).", missing.stdout)
+            self.assertEqual(list((empty_temp / "webkit-crash-reports").iterdir()), [])
 
     def _heartbeat_script(self):
         return self.bazel_watchdog

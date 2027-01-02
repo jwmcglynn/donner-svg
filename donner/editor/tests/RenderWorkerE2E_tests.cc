@@ -122,6 +122,7 @@ TEST(RenderWorkerE2ETest, AffineScaleDragTileTracksLiveTransformInLockstep) {
   ASSERT_TRUE(target.has_value());
   const Entity targetEntity = target->entity();
   app.setSelection(*target);
+  app.setScaleStrokes(true);
 
   SelectTool selectTool;
   // Grab the selection's bottom-right corner handle to start a resize/scale.

@@ -93,7 +93,8 @@ public:
   /// Serialize the in-memory recording to the configured output path.
   /// Called from the editor's shutdown path (or invoked manually from
   /// a signal handler); safe to call more than once (subsequent calls
-  /// overwrite the file atomically).
+  /// overwrite the file atomically). Warns on `stderr` if the recording
+  /// is too long to be replayed to its end.
   ///
   /// Returns `true` on success.
   [[nodiscard]] bool flush();

@@ -22,7 +22,10 @@ load(
 # The pinned-Chromium WGSL compilation test reads the shipped artifact targets from this file.
 exports_files(
     ["BUILD.bazel"],
-    visibility = ["//donner/gpu/shader/browser_tests:__pkg__"],
+    visibility = [
+        "//build_defs:__pkg__",
+        "//donner/gpu/shader/browser_tests:__pkg__",
+    ],
 )
 
 donner_cc_library(
@@ -2554,6 +2557,7 @@ donner_cc_library(
 
 donner_cc_test(
     name = "filter_compositing_parity_tests_impl",
+    opens_gpu_device = True,
     # Compatible only with Geode enabled.
     variant_neutral = False,
     srcs = ["tests/FilterCompositingParity_tests.cc"],

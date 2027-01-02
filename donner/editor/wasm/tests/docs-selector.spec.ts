@@ -324,24 +324,34 @@ test('mobile code wraps between tokens without changing source text', async ({pa
   }
 });
 
-for (const width of [1401, 1600, 1920]) {
-  for (const stored of [6, 150, 230, 259, 275, 335, 500]) {
-    test(`the selector never covers the edge of the page outline: ${width}, outline ${stored}`, async ({page}) => {
+const windowWidths = [1401, 1600, 1920];
+for (const [index, stored] of [6, 150, 230, 259, 275, 335, 500].entries()) {
+  test(`the selector never covers the edge of a page outline of ${stored} pixels`, async ({page}) => {
+    // One load serves all window widths: in this page only style sheets depend on them. Each case
+    // loads at another width than the one before.
+    const first = index % windowWidths.length;
+    const widths = [...windowWidths.slice(first), ...windowWidths.slice(0, first)];
+    await page.setViewportSize({width: widths[0], height: 900});
+    await storeOutlineWidth(page, stored);
+    await page.goto(`${site}main/outline.html`);
+    await expect(page.locator('#page-nav-contents a').first()).toBeVisible();
+    for (const width of widths) {
       await page.setViewportSize({width, height: 900});
-      await storeOutlineWidth(page, stored);
-      await page.goto(`${site}main/outline.html`);
-      await expect(page.locator('#page-nav-contents a').first()).toBeVisible();
+      const message = `window width ${width}`;
       const selector = await boxOf(page, '.docs-version');
       const handle = await boxOf(page, '#page-nav-resize-handle');
       const outline = await boxOf(page, '#page-nav');
-      expect(selector.x).toBeGreaterThan(handle.x + handle.width);
-      expect(outline.x + outline.width).toBeCloseTo(width, 0);
-      expect(overlaps(selector, await boxOf(page, '.github-corner svg'))).toBe(false);
-      expect(overlaps(selector, await boxOf(page, '#page-nav-contents .item'))).toBe(false);
-      expect(overlaps(selector, await boxOf(page, '.headertitle .title'))).toBe(false);
-    });
-  }
+      expect(outline.width, message).toBe(Math.max(276, stored));
+      expect(outline.x + outline.width, message).toBeCloseTo(width, 0);
+      expect(selector.x, message).toBeGreaterThan(handle.x + handle.width);
+      for (const other of ['.github-corner svg', '#page-nav-contents .item', '.headertitle .title']) {
+        expect(overlaps(selector, await boxOf(page, other)), `${message}, ${other}`).toBe(false);
+      }
+    }
+  });
+}
 
+for (const width of windowWidths) {
   test(`dragging the edge of the page outline stops before the selector: ${width}`, async ({page}) => {
     await page.setViewportSize({width, height: 900});
     await storeOutlineWidth(page, 500);

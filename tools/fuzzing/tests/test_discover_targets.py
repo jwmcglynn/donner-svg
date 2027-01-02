@@ -3,6 +3,7 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -11,7 +12,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from run_continuous_fuzz import discover_targets
 
@@ -115,6 +116,8 @@ class DiscoverTargetsTest(unittest.TestCase):
 
         def bazel_query(command, **kwargs):
             assert command[:2] == ["bazel", "query"]
+            environment = kwargs.pop("env")
+            assert "GH_TOKEN" not in environment and "GITHUB_TOKEN" not in environment
             assert kwargs == {"cwd": self.repo_root, "capture_output": True, "text": True}
             query = command[2]
             if "--output=streamed_jsonproto" in command:
@@ -240,6 +243,88 @@ class DiscoverTargetsTest(unittest.TestCase):
         self.assertEqual([(t.name, t.corpus_files) for t in targets], [("font_decoder_fuzzer", [])])
         self.assertIn("WARNING", stderr.getvalue())
         self.assertIn("no such package", stderr.getvalue())
+
+    def test_declared_corpus_query_strips_github_tokens(self):
+        declared_query_envs: list[object] = []
+
+        def bazel_query(command, **kwargs):
+            if "--output=streamed_jsonproto" in command:
+                declared_query_envs.append(kwargs.get("env"))
+                return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+            return subprocess.CompletedProcess(
+                command, 0, stdout="//donner/svg/text:font_decoder_fuzzer_bin\n", stderr=""
+            )
+
+        tokens = {"GH_TOKEN": "secret-gh-token", "GITHUB_TOKEN": "secret-github-token"}
+        with mock.patch.dict(os.environ, tokens), mock.patch(
+            "run_continuous_fuzz.subprocess.run", side_effect=bazel_query
+        ), contextlib.redirect_stderr(io.StringIO()):
+            discover_targets(self.repo_root)
+
+        self.assertEqual(
+            len(declared_query_envs),
+            1,
+            f"input={tokens!r}: declared corpus query ran {len(declared_query_envs)} times, expected 1",
+        )
+        env = declared_query_envs[0]
+        self.assertIsNotNone(
+            env,
+            f"input={tokens!r}: declared corpus query received env=None, expected dict without tokens",
+        )
+        for token_name in ("GH_TOKEN", "GITHUB_TOKEN"):
+            self.assertNotIn(
+                token_name,
+                env,
+                f"input={tokens!r}: declared corpus query env contained {token_name}={env.get(token_name)!r}, "
+                f"expected {token_name} to be absent",
+            )
+
+    def test_declared_corpus_files_filled_for_suffixed_configuration(self):
+        seed_rel = "donner/svg/text/tests/font_decoder_corpus/bitmap_emoji_subset.ttf"
+        seed_path = self.repo_root / seed_rel
+        seed_path.parent.mkdir(parents=True, exist_ok=True)
+        seed_path.write_bytes(b"seed")
+
+        soak_jsonproto = "\n".join(
+            json.dumps(entry)
+            for entry in [
+                _soak_rule_target(
+                    "//donner/svg/text:font_decoder_fuzzer_soak",
+                    binary="//donner/svg/text:font_decoder_fuzzer_bin",
+                    corpus="//donner/svg/text:font_decoder_fuzzer_corpus",
+                ),
+                _filegroup_rule_target(
+                    "//donner/svg/text:font_decoder_fuzzer_corpus",
+                    srcs=[f"//donner/svg/text:{seed_rel.removeprefix('donner/svg/text/')}"],
+                ),
+                _source_file_target(
+                    f"//donner/svg/text:{seed_rel.removeprefix('donner/svg/text/')}",
+                ),
+            ]
+        ) + "\n"
+
+        def bazel_query(command, **kwargs):
+            if "--output=streamed_jsonproto" in command:
+                return subprocess.CompletedProcess(command, 0, stdout=soak_jsonproto, stderr="")
+            return subprocess.CompletedProcess(
+                command, 0, stdout="//donner/svg/text:font_decoder_fuzzer_bin\n", stderr=""
+            )
+
+        with mock.patch("run_continuous_fuzz.subprocess.run", side_effect=bazel_query):
+            targets = discover_targets(self.repo_root, configuration="text-full")
+
+        self.assertEqual(
+            [t.name for t in targets],
+            ["font_decoder_fuzzer.text-full"],
+            f"configuration='text-full': got names {[t.name for t in targets]!r}, "
+            "expected ['font_decoder_fuzzer.text-full']",
+        )
+        self.assertEqual(
+            targets[0].corpus_files,
+            [seed_path],
+            f"configuration='text-full', target.name={targets[0].name!r}: "
+            f"got corpus_files={targets[0].corpus_files!r}, expected {[seed_path]!r}",
+        )
 
 
 if __name__ == "__main__":

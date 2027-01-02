@@ -413,9 +413,17 @@ public:
   /**
    * Create a shadow tree for an feImage fragment reference, allowing elements inside `<defs>`
    * to be rendered offscreen.
+   *
+   * @param hostEntity Element with the filter.
+   * @param targetEntity Element that the `<feImage>` refers to.
+   * @param verbose If true, enable verbose logging.
+   * @param reserveRebuild Called before the copy is built, with the number of entities of the copy
+   *   that was destroyed for it, patterns inside it included, or zero. If it returns false, nothing
+   *   is built.
    */
-  std::optional<FeImageSubtreeResult> createFeImageShadowTree(Entity hostEntity,
-                                                              Entity targetEntity, bool verbose);
+  std::optional<FeImageSubtreeResult> createFeImageShadowTree(
+      Entity hostEntity, Entity targetEntity, bool verbose,
+      const std::function<bool(std::size_t)>& reserveRebuild = {});
 
   /// How many masks, markers and patterns can contain each other.
   static constexpr std::size_t kMaximumOffscreenReferenceDepth = 64;

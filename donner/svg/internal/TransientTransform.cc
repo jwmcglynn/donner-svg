@@ -1,6 +1,7 @@
 #include "donner/svg/internal/TransientTransform.h"
 
 #include <optional>
+#include <string_view>
 #include <tuple>
 
 #include "donner/base/ParseWarningSink.h"
@@ -47,31 +48,35 @@ void RestoreUnanimatedTransform(const SVGElement& element) {
   });
 }
 
-CssTransformCascade ClassifyCssCascadedTransform(const SVGElement& element) {
-  return element.withWriteAccess([](DocumentWriteAccess&, EntityHandle handle) {
+CssCascade ClassifyCssCascadedProperty(const SVGElement& element, std::string_view name) {
+  return element.withWriteAccess([name](DocumentWriteAccess&, EntityHandle handle) {
     components::ExternalUseStyleRetention::RestoreStandaloneForRead(*handle.registry());
     components::StyleSystem::preparePendingStylesForPublicQuery(*handle.registry());
     ParseWarningSink disabledSink = ParseWarningSink::Disabled();
     const components::ComputedStyleComponent& style =
         components::StyleSystem().computeStyle(handle, disabledSink);
     if (!style.properties()) {
-      return CssTransformCascade::None;
+      return CssCascade::None;
     }
     const auto& properties = style.properties()->unparsedProperties;
-    const auto it = properties.find("transform");
+    const auto it = properties.find(RcString(name));
     if (it == properties.end() || it->second.variableFromPresentation) {
-      return CssTransformCascade::None;
+      return CssCascade::None;
     }
     const css::Specificity::SpecialType special = it->second.specificity.specialValue();
     const bool important = it->second.declaration.important ||
                            special == css::Specificity::SpecialType::Important ||
                            special == css::Specificity::SpecialType::ImportantStyleAttribute;
-    return important ? CssTransformCascade::Important : CssTransformCascade::Normal;
+    return important ? CssCascade::Important : CssCascade::Normal;
   });
 }
 
+CssCascade ClassifyCssCascadedTransform(const SVGElement& element) {
+  return ClassifyCssCascadedProperty(element, "transform");
+}
+
 bool HasCssCascadedTransform(const SVGElement& element) {
-  return ClassifyCssCascadedTransform(element) != CssTransformCascade::None;
+  return ClassifyCssCascadedTransform(element) != CssCascade::None;
 }
 
 }  // namespace donner::svg::internal
