@@ -153,6 +153,7 @@ struct GeodeCounters {
 
   /// `Path::strokeToFill` calls this frame whose outline was refused, for any cause of
   /// `StrokeRefusal`. Such a call can cost as much as the largest outline that is not refused.
+  /// Counts an outline too that could not be divided into tiles that the path encoder accepts.
   uint64_t strokeOutlinesRefused = 0;
 
   /// `Path::strokeToFill` calls this frame whose outline was empty without being refused, such as a

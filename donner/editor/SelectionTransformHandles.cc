@@ -31,6 +31,36 @@ bool ResizeBoxContains(const Vector2d& cornerDoc, const Vector2d& pointDoc, doub
          std::abs(pointDoc.y - cornerDoc.y) <= halfHandleDoc;
 }
 
+SelectionTransformHandleIntent HitTestResizeHandles(const Box2d& shapeBounds,
+                                                    const Vector2d& documentPoint, double scale) {
+  const double halfHandleDoc = (kHandleSizePixels * 0.5) / scale;
+  for (SelectionTransformCorner corner : AllCorners()) {
+    if (ResizeBoxContains(SelectionTransformCornerPoint(shapeBounds, corner), documentPoint,
+                          halfHandleDoc)) {
+      return {.kind = SelectionTransformHandleKind::Resize, .corner = corner};
+    }
+  }
+  return {};
+}
+
+SelectionTransformHandleIntent HitTestRotateRing(const Box2d& paintBounds,
+                                                 const Vector2d& documentPoint, double scale) {
+  if (paintBounds.contains(documentPoint)) {
+    return {};
+  }
+
+  const double innerRadiusDoc = kRotateInnerRadiusPixels / scale;
+  const double outerRadiusDoc = kRotateOuterRadiusPixels / scale;
+  for (SelectionTransformCorner corner : AllCorners()) {
+    const double distance =
+        (documentPoint - SelectionTransformCornerPoint(paintBounds, corner)).length();
+    if (distance > innerRadiusDoc && distance <= outerRadiusDoc) {
+      return {.kind = SelectionTransformHandleKind::Rotate, .corner = corner};
+    }
+  }
+  return {};
+}
+
 }  // namespace
 
 std::array<Vector2d, 4> TransformedBoxCorners(const Box2d& box,
@@ -99,9 +129,9 @@ SelectionTransformHandleBoxes SelectionTransformHandleBoxesForBounds(const Box2d
 }
 
 SelectionTransformHandleIntent HitTestSelectionTransformHandles(
-    std::span<const Box2d> selectionBoundsDoc, const Vector2d& documentPoint,
-    double pixelsPerDocUnit, bool includeRotate) {
-  if (selectionBoundsDoc.empty() || !IsFinite(documentPoint)) {
+    const SelectionBoxes& selectionBoxes, const Vector2d& documentPoint, double pixelsPerDocUnit,
+    bool includeRotate) {
+  if (selectionBoxes.shapeDoc.empty() || !IsFinite(documentPoint)) {
     return {};
   }
 
@@ -110,45 +140,23 @@ SelectionTransformHandleIntent HitTestSelectionTransformHandles(
     return {};
   }
 
-  const Box2d bounds = CombinedSelectionBounds(selectionBoundsDoc);
-  if (bounds.isEmpty()) {
+  const Box2d bounds = CombinedSelectionBounds(selectionBoxes.shapeDoc);
+  if (NearZero(bounds.width()) && NearZero(bounds.height())) {
     return {};
   }
 
-  const double halfHandleDoc = (kHandleSizePixels * 0.5) / scale;
-  const std::array<SelectionTransformCorner, 4> corners = AllCorners();
-  for (SelectionTransformCorner corner : corners) {
-    const Vector2d cornerDoc = SelectionTransformCornerPoint(bounds, corner);
-    if (ResizeBoxContains(cornerDoc, documentPoint, halfHandleDoc)) {
-      return SelectionTransformHandleIntent{
-          .kind = SelectionTransformHandleKind::Resize,
-          .corner = corner,
-      };
-    }
+  const SelectionTransformHandleIntent resize = HitTestResizeHandles(bounds, documentPoint, scale);
+  if (resize.kind != SelectionTransformHandleKind::None || !includeRotate) {
+    return resize;
   }
+  return HitTestRotateRing(CombinedSelectionBounds(selectionBoxes.paintDoc), documentPoint, scale);
+}
 
-  if (!includeRotate) {
-    return {};
-  }
-
-  const double innerRadiusDoc = kRotateInnerRadiusPixels / scale;
-  const double outerRadiusDoc = kRotateOuterRadiusPixels / scale;
-  if (bounds.contains(documentPoint)) {
-    return {};
-  }
-
-  for (SelectionTransformCorner corner : corners) {
-    const Vector2d cornerDoc = SelectionTransformCornerPoint(bounds, corner);
-    const double distance = (documentPoint - cornerDoc).length();
-    if (distance > innerRadiusDoc && distance <= outerRadiusDoc) {
-      return SelectionTransformHandleIntent{
-          .kind = SelectionTransformHandleKind::Rotate,
-          .corner = corner,
-      };
-    }
-  }
-
-  return {};
+SelectionTransformHandleIntent HitTestSelectionTransformHandles(
+    std::span<const Box2d> selectionBoundsDoc, const Vector2d& documentPoint,
+    double pixelsPerDocUnit, bool includeRotate) {
+  return HitTestSelectionTransformHandles(SelectionBoxes{selectionBoundsDoc, selectionBoundsDoc},
+                                          documentPoint, pixelsPerDocUnit, includeRotate);
 }
 
 double PixelsPerDocUnitFromTransform(const Transform2d& canvasFromDoc) {

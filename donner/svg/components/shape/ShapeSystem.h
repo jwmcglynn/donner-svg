@@ -115,7 +115,8 @@ public:
 
   /// Return the local object bounding box (`includeStroke == false`) or stroke bounding box
   /// (`includeStroke == true`) in \p handle's own coordinate space without evaluating \p handle's
-  /// own `transform`, or `std::nullopt` when nothing contributes.
+  /// own `transform`, or `std::nullopt` when nothing contributes. Inside a
+  /// \ref ScopedTransformReferenceBoxPass, each box is measured once.
   /// @param handle Element whose transform reference box is required.
   /// @param includeStroke Whether to include stroke outlines in the returned box.
   std::optional<Box2d> getLocalTransformReferenceBox(EntityHandle handle, bool includeStroke);
@@ -361,6 +362,10 @@ public:
   bool pathStrokeIntersects(EntityHandle handle, const Vector2d& point, double strokeWidth);
 
 private:
+  /// Measure the box that \ref getLocalTransformReferenceBox returns.
+  /// @param handle Element to measure. @param includeStroke Whether to include stroke outlines.
+  std::optional<Box2d> measureTransformReferenceBox(EntityHandle handle, bool includeStroke);
+
   /// Prepare one shadow's contextual geometry at most once in the current shape pass.
   /// @param handle Shadow entity. @param warningSink Diagnostic sink.
   void instantiateShadowComputedPath(EntityHandle handle, ParseWarningSink& warningSink);
