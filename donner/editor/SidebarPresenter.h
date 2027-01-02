@@ -206,11 +206,6 @@ public:
     return inspectorSnapshot_.computedStyleSwatches;
   }
 
-  /// Return painted-bounds evaluations used by the active resize edit.
-  [[nodiscard]] std::size_t resizeBoundsEvaluationCountForTesting() const {
-    return transformEdit_.has_value() ? transformEdit_->boundsEvaluationCount : 0;
-  }
-
   /// Return document-space bounds captured for the inspector selection.
   [[nodiscard]] const std::optional<Box2d>& inspectorBoundsForTesting() const {
     return inspectorSnapshot_.bounds;
@@ -432,10 +427,7 @@ private:
     const char* undoLabel = "";            ///< Undo timeline label for the completed edit.
     Transform2d startTransform;            ///< Local transform at activation.
     Transform2d currentTransform;          ///< Last transform queued via SetTransformCommand.
-    std::function<std::optional<Box2d>(const Transform2d&)> boundsAfterAxisScale;
-    mutable std::size_t boundsEvaluationCount =
-        0;                             ///< Work performed by the last painted size solve.
-    std::optional<Box2d> startBounds;  ///< Document-space bounds at activation, if any.
+    std::optional<Box2d> startBounds;      ///< Document-space bounds at activation, if any.
     std::optional<DecomposedTransform> startDecomposed;  ///< Decomposition of `startTransform`.
     /// Parent coordinates to document coordinates at activation.
     Transform2d documentFromParent;
@@ -482,10 +474,10 @@ private:
   void carryCommittedTransformBaseline(const svg::SVGElement& element,
                                        const TransformEditState& completed,
                                        TransformEditState& next);
-  void prepareTransformBoundsEvaluator(const svg::SVGElement& element, TransformField field,
-                                       TransformEditState& state);
-  static std::function<std::optional<Box2d>(const Transform2d&)> captureAdjustedTransformBounds(
-      const svg::SVGElement& element, const TransformEditState& state, bool includeOrdinaryBounds);
+  /// Bounds of @p element with the start transform of @p state, which the document may not have
+  /// yet.
+  static std::optional<Box2d> SettledTransformBounds(const svg::SVGElement& element,
+                                                     const TransformEditState& state);
   static void initializeTransformField(TransformEditState& state, TransformField field,
                                        int matrixIndex, const char* undoLabel);
   void beginTransformWidgetEdit(EditorApp& app, TransformField field, int matrixIndex,

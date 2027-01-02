@@ -67,6 +67,7 @@ TRACKED_CI_SCRIPTS = {
     # //tools:ci_macos_remote_shadow_tests, which bazel-diff selects when the script changes. It is
     # not workflow logic: a change to it must not send every gating lane to full coverage.
     "tools/ci/macos_remote_shadow.py": "//tools/ci:macos_remote_shadow",
+    "tools/ci/main_settle.py": "//tools/ci:main_settle",
     "tools/ci/remote_priority.py": "//tools/ci:remote_priority_tests",
     "tools/ci/verify_unified_tests.py": "//tools/ci:verify_unified_tests_tests",
     "tools/ci_bazel_test.sh": "//tools:ci_bazel_test_tests",

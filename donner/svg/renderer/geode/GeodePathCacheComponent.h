@@ -126,7 +126,8 @@ struct GeodePathCacheComponent {
     /// Cached `Path::strokeToFill` output.
     Path strokedPath;
 
-    /// Cached encode of `strokedPath`, produced with `strokeFillRule`.
+    /// Cached encode of `strokedPath`, produced with `strokeFillRule`. If the encoder's limits
+    /// rejected the outline, each frame encodes parts of `strokedPath`.
     EncodedPath strokedEncode;
 
     /// Fill rule of the cached stroke geometry. `strokeToFill` produces consistently wound

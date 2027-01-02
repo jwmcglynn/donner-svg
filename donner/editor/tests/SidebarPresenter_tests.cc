@@ -614,7 +614,7 @@ TEST(SidebarTransformEditTest, EditsUnderTransformedParentApplyInDocumentSpace) 
 // The Rotation field shows the rotation of the element's own transform, so an
 // edit must produce exactly the typed local angle even under a reflected or
 // non-uniformly scaled ancestor, keeping the transform decomposable.
-TEST(SidebarTransformEditTest, GroupSizeEditsPreserveNonScalingStrokeAndPaintedOrigin) {
+TEST(SidebarTransformEditTest, GroupSizeEditsIgnoreTheNonScalingStrokeAndKeepTheOrigin) {
   constexpr std::string_view kSvg =
       R"SVG(<svg xmlns="http://www.w3.org/2000/svg" width="500" height="400">
         <g id="target"><rect x="20" y="30" width="100" height="50" fill="red"
@@ -625,7 +625,7 @@ TEST(SidebarTransformEditTest, GroupSizeEditsPreserveNonScalingStrokeAndPaintedO
   ASSERT_NO_FATAL_FAILURE(LoadAndSelectTarget(app, presenter, kSvg));
   ASSERT_THAT(presenter.inspectorBoundsForTesting(), testing::Ne(std::nullopt));
   const Box2d start = *presenter.inspectorBoundsForTesting();
-  EXPECT_THAT(start.width(), testing::DoubleNear(110.0, 1e-6));
+  EXPECT_THAT(start.width(), testing::DoubleNear(100.0, 1e-6));
   ASSERT_NO_FATAL_FAILURE(
       EditTransformField(app, presenter, SidebarPresenter::TransformField::Width, 220.0));
   const Box2d wide = *presenter.inspectorBoundsForTesting();
@@ -639,7 +639,7 @@ TEST(SidebarTransformEditTest, GroupSizeEditsPreserveNonScalingStrokeAndPaintedO
   EXPECT_THAT(tall.topLeft, testing::Eq(start.topLeft));
 }
 
-TEST(SidebarTransformEditTest, MixedGroupResizeUnderAffineParentAttainsPaintedSize) {
+TEST(SidebarTransformEditTest, MixedGroupResizeUnderAffineParentAttainsTheSize) {
   for (const std::string_view parent :
        {"translate(80 40) rotate(25) scale(2 1)", "translate(200 40) scale(-1 2) skewX(20)"}) {
     SCOPED_TRACE(parent);
@@ -677,7 +677,7 @@ TEST(SidebarTransformEditTest, MixedGroupResizeUnderAffineParentAttainsPaintedSi
   }
 }
 
-TEST(SidebarTransformEditTest, GroupResizePredictsLocallyExpandedNonScalingStrokes) {
+TEST(SidebarTransformEditTest, GroupResizeWithPatternAndTextStrokesAttainsTheSize) {
   constexpr std::string_view kSvg =
       R"SVG(<svg xmlns="http://www.w3.org/2000/svg" width="500" height="400">
         <defs><pattern id="p" width="4" height="4" patternUnits="userSpaceOnUse">
@@ -699,7 +699,7 @@ TEST(SidebarTransformEditTest, GroupResizePredictsLocallyExpandedNonScalingStrok
   EXPECT_THAT(resized.topLeft.y, testing::DoubleNear(start.topLeft.y, 1e-6));
 }
 
-TEST(SidebarTransformEditTest, SelectedTextSizePreservesNonScalingStrokeAndPaintedOrigin) {
+TEST(SidebarTransformEditTest, StrokedTextSizeEditsKeepTheOrigin) {
   constexpr std::string_view kSvg =
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="500" height="400">
         <text id="target" x="40" y="80" font-size="24" stroke="black" stroke-width="10"
@@ -722,7 +722,7 @@ TEST(SidebarTransformEditTest, SelectedTextSizePreservesNonScalingStrokeAndPaint
   EXPECT_THAT(tall.topLeft.y, testing::DoubleNear(start.topLeft.y, 1e-6));
 }
 
-TEST(SidebarTransformEditTest, ManyLeafGroupResizePreservesPaintedBounds) {
+TEST(SidebarTransformEditTest, ManyLeafGroupResizeAttainsTheSize) {
   std::string source =
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1000"><g id="target">)";
   for (int i = 0; i < 128; ++i) {
@@ -738,7 +738,6 @@ TEST(SidebarTransformEditTest, ManyLeafGroupResizePreservesPaintedBounds) {
   const Box2d start = *presenter.inspectorBoundsForTesting();
   presenter.beginTransformEditForTesting(app, SidebarPresenter::TransformField::Width);
   EXPECT_THAT(presenter.applyTransformEditForTesting(app, start.width() * 2.0), testing::IsTrue());
-  EXPECT_THAT(presenter.resizeBoundsEvaluationCountForTesting(), testing::Le(6u));
   presenter.commitTransformEditForTesting(app);
   app.flushFrame();
   presenter.refreshSnapshot(app);
@@ -748,23 +747,76 @@ TEST(SidebarTransformEditTest, ManyLeafGroupResizePreservesPaintedBounds) {
   EXPECT_THAT(resized.topLeft.y, testing::DoubleNear(start.topLeft.y, 1e-6));
 }
 
-TEST(SidebarTransformEditTest, OrdinaryGroupSizeUsesTheDirectAffinePath) {
-  constexpr std::string_view kSvg =
-      R"(<svg xmlns="http://www.w3.org/2000/svg" width="500" height="400">
-        <g id="target"><rect width="100" height="50" stroke="black" stroke-width="10"/></g></svg>)";
-  EditorApp app;
-  SidebarPresenter presenter;
-  ASSERT_NO_FATAL_FAILURE(LoadAndSelectTarget(app, presenter, kSvg));
-  presenter.beginTransformEditForTesting(app, SidebarPresenter::TransformField::Width);
-  EXPECT_THAT(presenter.applyTransformEditForTesting(app, 220.0), testing::IsTrue());
-  EXPECT_THAT(presenter.resizeBoundsEvaluationCountForTesting(), testing::Eq(0u));
-  presenter.commitTransformEditForTesting(app);
-  app.flushFrame();
-  presenter.refreshSnapshot(app);
-  EXPECT_THAT(presenter.inspectorBoundsForTesting()->width(), testing::DoubleNear(220.0, 1e-6));
+TEST(SidebarTransformEditTest, SizeFieldsShowTheSelectionBoxWithoutTheStroke) {
+  struct Case {
+    std::string_view name;
+    std::string_view content;
+    std::optional<Box2d> expected;
+  };
+  const Box2d box = Box2d::FromXYWH(20, 30, 100, 50);
+  const Case cases[] = {
+      {"shape",
+       R"(<rect id="target" x="20" y="30" width="100" height="50" stroke="black"
+            stroke-width="10"/>)",
+       box},
+      {"group",
+       R"(<g id="target" stroke="black" stroke-width="10">
+            <rect x="20" y="30" width="100" height="50"/></g>)",
+       box},
+      {"use",
+       R"(<defs><rect id="part" width="100" height="50" stroke="black" stroke-width="10"/></defs>
+          <use id="target" href="#part" x="20" y="30"/>)",
+       box},
+      {"text",
+       R"(<text id="target" x="20" y="80" font-size="24" stroke="black"
+            stroke-width="10">Label</text>)",
+       std::nullopt},
+      {"horizontal line",
+       R"(<line id="target" x1="20" y1="30" x2="120" y2="30" stroke="black" stroke-width="10"/>)",
+       Box2d::FromXYWH(20, 30, 100, 0)},
+  };
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testCase.name);
+    EditorApp app;
+    SidebarPresenter presenter;
+    ASSERT_NO_FATAL_FAILURE(
+        LoadAndSelectTarget(app, presenter,
+                            R"(<svg xmlns="http://www.w3.org/2000/svg" width="500" height="400">)" +
+                                std::string(testCase.content) + "</svg>"));
+    const std::vector<Box2d> selectionBox =
+        SnapshotSelectionWorldBounds(std::span<const svg::SVGElement>(app.selectedElements()));
+    ASSERT_THAT(selectionBox, testing::SizeIs(1u));
+    EXPECT_THAT(presenter.inspectorBoundsForTesting(), testing::Optional(selectionBox.front()));
+    if (testCase.expected.has_value()) {
+      EXPECT_THAT(presenter.inspectorBoundsForTesting(), testing::Optional(*testCase.expected));
+    }
+  }
 }
 
-TEST(SidebarTransformEditTest, UnattainablePaintedGroupSizeDoesNotMutateTheDocument) {
+TEST(SidebarTransformEditTest, StrokedGroupCanBecomeNarrowerThanItsStroke) {
+  for (const std::string_view vectorEffect : {"none", "non-scaling-stroke"}) {
+    SCOPED_TRACE(vectorEffect);
+    EditorApp app;
+    SidebarPresenter presenter;
+    ASSERT_NO_FATAL_FAILURE(
+        LoadAndSelectTarget(app, presenter,
+                            R"(<svg xmlns="http://www.w3.org/2000/svg" width="500" height="400">
+          <g id="target"><rect x="20" y="30" width="100" height="50" stroke="black"
+            stroke-width="10" vector-effect=")" +
+                                std::string(vectorEffect) + R"("/></g></svg>)"));
+
+    ASSERT_NO_FATAL_FAILURE(
+        EditTransformField(app, presenter, SidebarPresenter::TransformField::Width, 5.0));
+    ASSERT_THAT(presenter.inspectorBoundsForTesting(), testing::Optional(testing::_));
+    const Box2d narrow = *presenter.inspectorBoundsForTesting();
+    EXPECT_THAT(narrow.topLeft.x, testing::DoubleNear(20.0, 1e-6));
+    EXPECT_THAT(narrow.topLeft.y, testing::DoubleNear(30.0, 1e-6));
+    EXPECT_THAT(narrow.width(), testing::DoubleNear(5.0, 1e-6));
+    EXPECT_THAT(narrow.height(), testing::DoubleNear(50.0, 1e-6));
+  }
+}
+
+TEST(SidebarTransformEditTest, UnattainableGroupSizeDoesNotMutateTheDocument) {
   constexpr std::string_view kSvg =
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="500" height="400">
         <g id="target"><rect width="100" height="50" stroke="black" stroke-width="10"
@@ -774,7 +826,7 @@ TEST(SidebarTransformEditTest, UnattainablePaintedGroupSizeDoesNotMutateTheDocum
   ASSERT_NO_FATAL_FAILURE(LoadAndSelectTarget(app, presenter, kSvg));
   const auto originalTransform = presenter.inspectorTransformForTesting();
   const std::string originalSource(app.cleanSourceText());
-  for (const double value : {5.0, 0.0, std::numeric_limits<double>::infinity()}) {
+  for (const double value : {0.0, std::numeric_limits<double>::infinity()}) {
     SCOPED_TRACE(value);
     presenter.beginTransformEditForTesting(app, SidebarPresenter::TransformField::Width);
     EXPECT_THAT(presenter.applyTransformEditForTesting(app, value), testing::IsFalse());

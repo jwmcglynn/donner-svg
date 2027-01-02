@@ -7,10 +7,12 @@ surfaces later, somewhere else. That loss is acceptable for exactly three kinds 
   head's run replaces it and the old commit can no longer merge.
 - A pull_request run of a merged or closed pull request, because its verdict can no longer stop a
   merge, and a change merged into main is tested again by the push.
-- A run of a push to main that has not started yet, in a workflow that checks the whole tree. The
-  run of the newer push checks the older change too. A run that has started always finishes.
+- A run of a push to main that has not started its work yet, in a workflow that checks the whole
+  tree. The run of the newer push checks the older change too. A run first waits two minutes for
+  more merges, in the step that calls tools/ci/main_settle.py. After that it always finishes.
 
-Two GitHub settings cancel runs:
+main_settle.yml cancels the runs in that step. It is the only workflow that cancels runs through the
+API. Two GitHub settings cancel runs as well:
 
 - `cancel-in-progress: true` (or an expression) cancels the running run of the same group.
 - Any concurrency group shared between runs also cancels a run that is still queued in that group
@@ -43,6 +45,7 @@ import re
 import unittest
 
 from python.runfiles import runfiles
+from tools.ci import main_settle
 
 # Pull request activity types that carry a new or restored head commit.
 HEAD_COMMIT_ACTIONS = ("opened", "synchronize", "reopened")
@@ -68,6 +71,7 @@ EVERY_MAIN_PUSH_WORKFLOWS = {
     "badges.yaml": "Takes seconds.",
     "build_docs.yaml": "Takes two minutes and builds the site that deploy_docs.yaml publishes.",
     "lint.yml": "Lints only the files that changed since the previous push.",
+    "main_settle.yml": "Takes seconds and cancels the older runs that still wait for more merges.",
 }
 
 # Pull request CI workflows that cancel the runs of a superseded head, by file name.
@@ -85,6 +89,18 @@ SUPERSEDED_HEAD_WORKFLOWS = {
 # job stands in for one superseded-head workflow, by name.
 CLOSED_WORKFLOW = "pr_closed.yml"
 CLOSED_GROUP = "ci-${{ matrix.workflow }}-pr-${{ github.event.pull_request.number }}"
+
+# The step in which a run for a push to main waits for more merges, character for character, and the
+# workflow that cancels the runs in it. RERUN_WORKFLOW is the only other one that may change runs.
+SETTLE_STEP = """\
+      - name: Wait for more merges
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/ci/main_settle.py wait
+"""
+SETTLE_WORKFLOW = "main_settle.yml"
+RERUN_WORKFLOW = "rerun_runner_loss.yml"
 
 # Triggers whose runs must never share the head-commit group: publication and privileged runs.
 _FORBIDDEN_TRIGGERS = ("release", "pull_request_target", "workflow_run")
@@ -232,6 +248,28 @@ class ConcurrencyPolicyTest(unittest.TestCase):
                 cancel = HEAD_COMMIT_CANCEL if name in SUPERSEDED_HEAD_WORKFLOWS else "false"
                 self.assertEqual(list(_settings(self.workflows[name])),
                                  [(CONTINUOUS_MAIN_GROUP, cancel)])
+
+    def test_continuous_runs_wait_for_more_merges_before_their_work(self):
+        self.assertEqual(set(main_settle.WORKFLOWS), CONTINUOUS_MAIN_WORKFLOWS)
+        for name in sorted(CONTINUOUS_MAIN_WORKFLOWS):
+            with self.subTest(workflow=name):
+                workflow = self.workflows[name]
+                self.assertEqual(workflow.count(SETTLE_STEP), 1)
+                # Nothing but checkouts comes before the wait in its job.
+                job = workflow[:workflow.index(SETTLE_STEP)].rsplit("\n    steps:\n", 1)[1]
+                self.assertEqual(set(re.findall(r"(?m)^ +(?:- )?(?:run|uses): ([^@\n]+)", job)),
+                                 {"actions/checkout"})
+
+    def test_only_the_settle_workflow_cancels_runs_through_the_api(self):
+        settle = self.workflows[SETTLE_WORKFLOW]
+        self.assertEqual(re.findall(r"(?m)^  (\w+):", _triggers(settle)), ["push"])
+        self.assertIn("  push:\n    branches: [main]\n", _triggers(settle))
+        self.assertIn("    if: github.run_attempt == '1'\n", settle)
+        self.assertEqual({name for name, workflow in self.workflows.items()
+                          if re.search(r"(?m)^ +actions: write\b", workflow)},
+                         {SETTLE_WORKFLOW, RERUN_WORKFLOW})
+        self.assertEqual({name for name, workflow in self.workflows.items()
+                          if "main_settle.py cancel" in workflow}, {SETTLE_WORKFLOW})
 
     def test_superseded_head_workflows_run_pull_requests_only_on_head_commits(self):
         # Other activity types already get a group of their own; restricting the triggers keeps
