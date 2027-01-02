@@ -1,6 +1,7 @@
 #include "donner/svg/components/shadow/ShadowTreeSystem.h"
 
 #include <algorithm>
+#include <atomic>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -122,6 +123,22 @@ void InvalidateStyleOccurrenceIndex(Registry& registry) {
 void ReleaseShadowGeometry(Registry& registry, Entity entity) {
   if (auto* budget = registry.ctx().find<GeometryPreparationResourceBudget>()) {
     budget->release(entity);
+  }
+}
+
+ShadowTreeResourceBudget::ReservationId NextShadowTreeBudgetReservationId() {
+  static std::atomic<ShadowTreeResourceBudget::ReservationId> nextId{1};
+  return nextId.fetch_add(1, std::memory_order_relaxed);
+}
+
+void ReleaseShadowBudget(Registry& registry,
+                         ShadowTreeResourceBudget::ReservationId& reservationId) {
+  const ShadowTreeResourceBudget::ReservationId id = std::exchange(reservationId, 0);
+  if (id == 0) {
+    return;
+  }
+  if (auto* budget = registry.ctx().find<ShadowTreeResourceBudget>()) {
+    budget->release(id);
   }
 }
 
@@ -248,13 +265,13 @@ std::set<Entity> CollectShadowHostParents(EntityHandle entity) {
   return parents;
 }
 
-bool AdmitShadowExpansion(Registry& registry, Entity lightTarget,
-                          const std::set<Entity>& shadowHostParents,
-                          ShadowTreeResourceBudget& resourceBudget) {
+std::optional<ShadowTreeResourceBudget::ReservationId> AdmitShadowExpansion(
+    Registry& registry, Entity lightTarget, const std::set<Entity>& shadowHostParents,
+    ShadowTreeResourceBudget& resourceBudget) {
   if (resourceBudget.rejected() ||
       resourceBudget.instances() >= ShadowTreeResourceBudget::kMaximumInstances) {
     resourceBudget.reject();
-    return false;
+    return std::nullopt;
   }
   const std::size_t remainingEntities =
       ShadowTreeResourceBudget::kMaximumGeneratedEntities - resourceBudget.generatedEntities();
@@ -262,23 +279,21 @@ bool AdmitShadowExpansion(Registry& registry, Entity lightTarget,
       PreflightShadowExpansion(registry, lightTarget, shadowHostParents, remainingEntities);
   if (!cost) {
     resourceBudget.reject();
-    return false;
+    return std::nullopt;
   }
-  if (!resourceBudget.reserve(cost->generatedEntities, cost->maximumReferenceDepth,
-                              cost->maximumTraversalDepth)) {
-    resourceBudget.reject();
-    return false;
-  }
-  return true;
+  return resourceBudget.reserveBranch(cost->generatedEntities, cost->maximumReferenceDepth,
+                                      cost->maximumTraversalDepth);
 }
 
 /// Calls AdmitShadowExpansion() and warns about the first shadow tree that the budget refuses.
-bool AdmitShadowExpansionOrWarn(Registry& registry, Entity lightTarget, const RcString& href,
-                                const std::set<Entity>& shadowHostParents,
-                                ShadowTreeResourceBudget& budget, ParseWarningSink& warningSink) {
+std::optional<ShadowTreeResourceBudget::ReservationId> AdmitShadowExpansionOrWarn(
+    Registry& registry, Entity lightTarget, const RcString& href,
+    const std::set<Entity>& shadowHostParents, ShadowTreeResourceBudget& budget,
+    ParseWarningSink& warningSink) {
   const bool wasRejected = budget.rejected();
-  if (AdmitShadowExpansion(registry, lightTarget, shadowHostParents, budget)) {
-    return true;
+  if (const std::optional<ShadowTreeResourceBudget::ReservationId> reservationId =
+          AdmitShadowExpansion(registry, lightTarget, shadowHostParents, budget)) {
+    return reservationId;
   }
   // INVARIANT: Every later tree of the rebuild is refused too, so warn only about the first one.
   if (!wasRejected) {
@@ -286,7 +301,7 @@ bool AdmitShadowExpansionOrWarn(Registry& registry, Entity lightTarget, const Rc
     err.reason = "Shadow tree resource budget exceeded for '" + std::string(href) + "'";
     warningSink.add(std::move(err));
   }
-  return false;
+  return std::nullopt;
 }
 
 bool PrepareShadowHostParents(EntityHandle entity, ShadowBranchType branchType, Entity lightTarget,
@@ -327,6 +342,34 @@ bool ShadowTreeResourceBudget::reserve(std::size_t generatedEntities, std::size_
   ++instances_;
   generatedEntities_ += generatedEntities;
   return true;
+}
+
+std::optional<ShadowTreeResourceBudget::ReservationId> ShadowTreeResourceBudget::reserveBranch(
+    std::size_t generatedEntities, std::size_t referenceDepth, std::size_t traversalDepth) {
+  if (!reserve(generatedEntities, referenceDepth, traversalDepth)) {
+    return std::nullopt;
+  }
+
+  const ReservationId reservationId = NextShadowTreeBudgetReservationId();
+  reservations_.emplace(reservationId, generatedEntities);
+  return reservationId;
+}
+
+void ShadowTreeResourceBudget::release(ReservationId reservationId) {
+  if (reservationId == 0) {
+    return;
+  }
+  const auto it = reservations_.find(reservationId);
+  if (it == reservations_.end()) {
+    return;
+  }
+  const std::size_t generatedEntities = it->second;
+  reservations_.erase(it);
+  // INVARIANT: Every entry in reservations_ came from reserveBranch(), so the live counters cover
+  // its share and cannot underflow.
+  UTILS_RELEASE_ASSERT(instances_ >= 1 && generatedEntities_ >= generatedEntities);
+  --instances_;
+  generatedEntities_ -= generatedEntities;
 }
 
 namespace {
@@ -556,6 +599,7 @@ void ShadowTreeSystem::teardown(Registry& registry, ComputedShadowTreeComponent&
         registry.get<donner::components::TreeComponent>(entity).remove(registry);
       }
       registry.destroy(branch.shadowEntities.begin(), branch.shadowEntities.end());
+      ReleaseShadowBudget(registry, branch.budgetReservationId);
     }
   }
 }
@@ -603,12 +647,14 @@ std::optional<size_t> ShadowTreeSystem::populateInstance(EntityHandle entity,
   auto& resourceBudget = registry.ctx().contains<ShadowTreeResourceBudget>()
                              ? registry.ctx().get<ShadowTreeResourceBudget>()
                              : registry.ctx().emplace<ShadowTreeResourceBudget>();
-  const bool admitted = AdmitShadowExpansionOrWarn(registry, lightTarget, href, shadowHostParents,
-                                                   resourceBudget, warningSink);
-  shadow.setRefused(branchType, !admitted);
-  if (!admitted) {
+  const std::optional<ShadowTreeResourceBudget::ReservationId> reservationId =
+      AdmitShadowExpansionOrWarn(registry, lightTarget, href, shadowHostParents, resourceBudget,
+                                 warningSink);
+  shadow.setRefused(branchType, !reservationId.has_value());
+  if (!reservationId.has_value()) {
     return std::nullopt;
   }
+  storage.budgetReservationId = *reservationId;
 
   InvalidateStyleOccurrenceIndex(registry);
   RecursionGuard guard;
