@@ -1,0 +1,28 @@
+load("//build_defs:rules.bzl", "donner_cc_library", "donner_cc_test")
+
+package(default_visibility = ["//visibility:public"])
+
+donner_cc_library(
+    name = "assets",
+    srcs = [
+        "AssetDatabase.cc",
+    ],
+    hdrs = [
+        "AssetDatabase.h",
+    ],
+    deps = [
+        "//donner/base",
+        "//donner/base/json",
+    ],
+)
+
+donner_cc_test(
+    name = "assets_tests",
+    srcs = [
+        "tests/AssetDatabase_tests.cc",
+    ],
+    deps = [
+        ":assets",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
