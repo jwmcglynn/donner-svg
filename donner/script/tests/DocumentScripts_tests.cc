@@ -336,6 +336,20 @@ TEST_F(DocumentScriptsTest, KeepsTheErrorThatStoppedAllScriptsAfterOneHundredOth
   EXPECT_THAT(std::string(diagnostics.back().reason), HasSubstr("takes too long"));
 }
 
+TEST_F(DocumentScriptsTest, ErrorThatStoppedAllScriptsNeedsNoPlaceAmongTheWarnings) {
+  SVGParser::Options tooLittleMemory = TestOptions();
+  tooLittleMemory.scriptLimits.memoryBytes = 1024;
+  const std::string source = Source("<script>throw 1</script><script>for (;;) {}</script>");
+  for (const auto& [options, reason] :
+       {std::pair(TestOptions(), "takes too long"), std::pair(tooLittleMemory, "to start")}) {
+    SCOPED_TRACE(reason);
+    ParseWarningSink full = ParseWarningSink::Bounded(0, 0);
+    EXPECT_THAT(SVGParser::ParseSVG(source, full, options), NoParseError());
+    ASSERT_THAT(Reasons(full.warnings()), ElementsAre(HasSubstr(reason)));
+    EXPECT_EQ(full.warnings().front().kind, DiagnosticKind::ScriptsStopped);
+  }
+}
+
 TEST_F(DocumentScriptsTest, LoadTimeCoversAllElements) {
   SVGParser::Options options = TestOptions();
   options.scriptLimits.loadTime = std::chrono::milliseconds(0);

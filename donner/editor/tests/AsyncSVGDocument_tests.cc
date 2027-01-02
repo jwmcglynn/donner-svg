@@ -1019,6 +1019,21 @@ TEST(AsyncSVGDocumentTest, PreviewErrorThatStoppedTheScriptsStays) {
   EXPECT_THAT(doc.previewScriptError(), testing::Eq(std::nullopt)) << "This is another document";
 }
 
+TEST(AsyncSVGDocumentTest, PreviewSaysWhyScriptsStoppedInAFileWithManyWarnings) {
+  std::string source = "<svg xmlns='http://www.w3.org/2000/svg'><style>";
+  for (std::size_t i = 0; i <= ParseWarningSink::kMaximumWarnings; ++i) {
+    source += "@import 'hidden.css' supports(!);";
+  }
+  source += "</style><script>for (;;) {}</script></svg>";
+  AsyncSVGDocument doc;
+  ASSERT_TRUE(doc.loadFromString(source));
+  doc.setPreviewScriptLimits(PreviewScriptTestLimits());
+
+  doc.startPreview();
+  EXPECT_THAT(doc.previewScriptError(),
+              ScriptDiagnosticIs(DiagnosticKind::ScriptsStopped, "takes too long"));
+}
+
 TEST(AsyncSVGDocumentTest, PreviewSaysThatScriptsCannotStart) {
   AsyncSVGDocument doc;
   ASSERT_TRUE(doc.loadFromString(kScriptedSource));
