@@ -61,6 +61,24 @@ donner_cc_library(
     ],
 )
 
+donner_cc_library(
+    name = "tile_painter",
+    srcs = [
+        "TilePainter.cc",
+    ],
+    hdrs = [
+        "TilePainter.h",
+    ],
+    deps = [
+        ":editor_model",
+        ":editor_panels",
+        ":scene_viewport",
+        "//donner/editor:editor_theme",
+        "//donner/editor:imgui_headers",
+        "@imgui",
+    ],
+)
+
 donner_cc_test(
     name = "editor_model_tests",
     srcs = [
@@ -93,6 +111,17 @@ donner_cc_test(
     ],
     deps = [
         ":scene_viewport",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "tile_painter_tests",
+    srcs = [
+        "tests/TilePainter_tests.cc",
+    ],
+    deps = [
+        ":tile_painter",
         "@com_google_gtest//:gtest_main",
     ],
 )
