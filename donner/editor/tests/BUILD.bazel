@@ -280,11 +280,11 @@ _EDITOR_SHELL_TEST_DEPS = [
     ":bitmap_golden_compare",
     ":compositor_debug_panel_test_access",
     ":imgui_popup_test_utils",
+    ":in_memory_clipboard",
     ":render_coordinator_test_access",
     "//donner/base:base_test_utils",
     "//donner/base:optional_test_utils",
     "//donner/base/encoding:base64",
-    "//donner/editor:clipboard_interface",
     "//donner/editor:editor_dock_layout",
     "//donner/editor:editor_shell",
     "//donner/editor:embedded_svg_icon",
@@ -1991,6 +1991,13 @@ donner_cc_test(
         "//donner/editor/gui:imgui_frame_starter",
         "@com_google_gtest//:gtest_main",
     ],
+)
+
+donner_cc_library(
+    name = "in_memory_clipboard",
+    testonly = 1,
+    hdrs = ["InMemoryClipboard.h"],
+    deps = ["//donner/editor:clipboard_interface"],
 )
 
 donner_cc_test(

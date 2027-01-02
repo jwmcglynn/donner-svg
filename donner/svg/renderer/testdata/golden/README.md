@@ -2090,10 +2090,11 @@ regenerates or adds a golden.
 
 A golden's file name starts with the renderer that produced it: `donner-` for a Donner rendering,
 `resvg-` for a resvg rendering, `firefox-` for a Firefox rendering; goldens only the Geode
-comparison uses live in `geode/`. Three older files predate this rule and their renderer is not
-recorded: `resvg-tspan-with-absolute-position.png` and `resvg-with-underline.png` (see "Legacy
-PNGs") and `resvg-complex-transform.png`, which an independent model reproduces (see
-`filters/feSpotLight/complex-transform`).
+comparison uses live in `geode/`. Three older names predate this rule. The renderer is not
+recorded for `resvg-tspan-with-absolute-position.png` (see "Legacy PNG") and
+`resvg-complex-transform.png`, which an independent model reproduces (see
+`filters/feSpotLight/complex-transform`). `resvg-with-underline.png` is a Donner rendering that
+keeps its name (see "Underline on a curved text path").
 
 | Golden | SHA-256 | Provenance |
 | --- | --- | --- |
@@ -2184,6 +2185,6 @@ PNGs") and `resvg-complex-transform.png`, which an independent model reproduces 
 | `resvg-half-box-blur.png` | `0832ea8ff38488e742fcabc57b5ab408fb6ae85f852a310cda57674e7192a130` | Gaussian blur primitive subregions |
 | `resvg-nested-rectangles.png` | `ce5bdadc7ee47341ac56618873b538017f97ad32532f228f0915536590b715bf` | Explicit tile geometry for nested and skewed patterns |
 | `resvg-skewed-text-tiles.png` | `11804d5374ecb1b2777cae2540d0493764f47b9117e4bd9e837bb65651f6f477` | Explicit tile geometry for nested and skewed patterns |
-| `resvg-tspan-with-absolute-position.png` | `754eba7cfe125e9ae873187015247f89d7e9f5e8614f604a0ef7880c8c03eaa7` | Legacy PNGs (renderer and generation command not recorded) |
-| `resvg-with-underline.png` | `3ff550f2200e10a348a24a74aef99196e867fbd4a9249c7c109ea85aca982af2` | Legacy PNGs (renderer and generation command not recorded) |
+| `resvg-tspan-with-absolute-position.png` | `754eba7cfe125e9ae873187015247f89d7e9f5e8614f604a0ef7880c8c03eaa7` | Legacy PNG (renderer and generation command not recorded) |
+| `resvg-with-underline.png` | `d60951d7f81121c205045339b99816f7cf4e63958af7cd79e4b380f60eb43afe` | Underline on a curved text path |
 | `resvg-xlink-filter-bounds.png` | `9ebb7922a3da396ec9a892db7850c929acf2f1af071c7a0db672e38be1ad18e9` | Filter input clipping and a narrower primitive subregion |
