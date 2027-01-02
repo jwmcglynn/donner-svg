@@ -20970,8 +20970,8 @@ TEST_F(RendererRegressionTests, MaskWithATextOnAPathOverTheLimitDoesNotShowWhatI
 }
 
 /// A part of a text without its path is missing in the box of the text, also if the part would not
-/// be seen. A paint that the box places can then lie elsewhere. The visible part of the text lies
-/// beside the middle pixel, so that pixel shows only whether the loss counts.
+/// be seen. A paint that the box places can then lie elsewhere. A white rectangle covers the
+/// visible part of the text, so the image shows only whether the loss counts.
 TEST_F(RendererRegressionTests, MaskWithATextPaintOnAnIncompleteBoxHidesItsElement) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   constexpr std::string_view kPaints =
@@ -20994,15 +20994,12 @@ TEST_F(RendererRegressionTests, MaskWithATextPaintOnAnIncompleteBoxHidesItsEleme
       SCOPED_TRACE(testing::Message() << c.paint << ", refused=" << refused);
       const std::string line =
           refused ? LineOverTheLimit() : R"svg(<defs><path id="line" d="M0 40H64"/></defs>)svg";
-      SVGDocument document = DocumentWithMask(
-          R"svg(<rect width="64" height="64" fill="white"/>)svg" + std::string(kPaints) + line +
-          R"svg(<text x="44" y="20" font-size="8" )svg" + std::string(c.paint) +
-          R"svg(>M<textPath href="#line" fill="none" stroke="none">a</textPath></text>)svg");
-      const auto& budget = LimitPreparedPaths(document, kPreparedPathBytes);
-      ExpectMiddlePixelInEachFrame(document, refused && c.usesBox
-                                                 ? std::array<uint8_t, 4>{0, 0, 0, 0}
-                                                 : std::array<uint8_t, 4>{0, 128, 0, 255});
-      EXPECT_THAT(budget.rejected(), testing::Eq(refused));
+      ExpectMaskedImageWithFewPathBytes(
+          std::string(kPaints) + line + R"svg(<text x="44" y="20" font-size="8" )svg" +
+              std::string(c.paint) +
+              R"svg(>M<textPath href="#line" fill="none" stroke="none">a</textPath></text>
+                    <rect x="40" width="24" height="40" fill="white"/>)svg",
+          refused, /*shown=*/!refused || !c.usesBox);
     }
   }
 }
