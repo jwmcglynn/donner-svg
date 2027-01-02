@@ -104,7 +104,8 @@ acquire_lock() {
     mkdir -p "$FUZZ_STATE_DIR"
     # The kernel releases the lock when this process ends, however it ends.
     exec 9>>"$LOCK_FILE"
-    if ! flock --nonblock 9; then
+    # The dashboard takes the lock for a moment to see if a trigger runs, so this waits a little.
+    if ! flock --timeout 0.2 9; then
         log "Another trigger is running. Exiting."
         exit 0
     fi

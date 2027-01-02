@@ -11,9 +11,9 @@ Usage:
 """
 
 import argparse
+import fcntl
 import html
 import json
-import os
 import sys
 import time
 from datetime import datetime, timezone
@@ -38,13 +38,25 @@ TRIGGER_LOGS_DIR = STATE_DIR / "trigger-logs"
 # Data helpers
 # ---------------------------------------------------------------------------
 
+def trigger_is_running() -> bool:
+    """Whether a trigger holds its lock. It can run in another container than the dashboard."""
+    try:
+        with open(STATE_DIR / "trigger.lock", encoding="utf-8") as lock:
+            # A shared lock, so that two dashboards do not see each other. Closing the file ends it.
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
 def get_trigger_status() -> dict:
-    """Get status of the trigger (last run time, next expected, lock)."""
+    """The last run of the trigger, and whether it runs now."""
     status = {
         "last_run_time": None,
         "last_run_commit": None,
-        "lock_pid": None,
-        "is_running": False,
+        "is_running": trigger_is_running(),
     }
 
     ts_file = STATE_DIR / "last_run_timestamp"
@@ -60,20 +72,6 @@ def get_trigger_status() -> dict:
     commit_file = STATE_DIR / "last_run_commit"
     if commit_file.exists():
         status["last_run_commit"] = commit_file.read_text().strip()[:12]
-
-    lock_file = STATE_DIR / "trigger.lock"
-    if lock_file.exists():
-        try:
-            pid = int(lock_file.read_text().strip())
-            status["lock_pid"] = pid
-            # Check if process is actually running
-            try:
-                os.kill(pid, 0)
-                status["is_running"] = True
-            except OSError:
-                pass
-        except (ValueError, OSError):
-            pass
 
     return status
 
