@@ -1937,21 +1937,15 @@ TEST(ReproFileTest, ResizeEventsCannotUnderchargeImmutableReplaySurface) {
 }
 
 /// Returns a recording of \p frameCount frames of \p width x \p height pixels. Frame N is at
-/// N times \p secondsPerFrame and has \p eventsPerFrame resize events.
+/// N times \p secondsPerFrame.
 std::string RecordingWithFrames(std::size_t frameCount, int width, int height,
-                                double secondsPerFrame, std::size_t eventsPerFrame) {
-  std::string events;
-  for (std::size_t i = 0; i < eventsPerFrame; ++i) {
-    events += i == 0 ? "" : ",";
-    events += R"({"k":"resize","w":1,"h":1})";
-  }
+                                double secondsPerFrame) {
   std::string input = "{\"v\":3,\"wnd\":[" + std::to_string(width) + "," + std::to_string(height) +
                       "],\"scale\":1,\"exp\":0}\n";
   for (std::size_t frame = 0; frame < frameCount; ++frame) {
     input += "{\"f\":" + std::to_string(frame) +
              ",\"t\":" + std::to_string(static_cast<double>(frame) * secondsPerFrame) +
-             ",\"dt\":0,\"mx\":0,\"my\":0,\"btn\":0,\"mod\":0";
-    input += events.empty() ? "}\n" : ",\"e\":[" + events + "]}\n";
+             ",\"dt\":0,\"mx\":0,\"my\":0,\"btn\":0,\"mod\":0}\n";
   }
   return input;
 }
@@ -1963,13 +1957,9 @@ TEST(ReproFileTest, TooLongRecordingsNameTheLimitAndTheFrame) {
     std::string frame;
     std::string limit;
   } cases[] = {
-      {"duration", RecordingWithFrames(5, 1, 1, 10.0, 0), "frame 4 ", "30 seconds"},
-      {"pixels", RecordingWithFrames(513, 8192, 2048, 0.0, 0), "frame 512 ",
+      {"duration", RecordingWithFrames(5, 1, 1, 10.0), "frame 4 ", "30 seconds"},
+      {"pixels", RecordingWithFrames(513, 8192, 2048, 0.0), "frame 512 ",
        std::to_string(kMaximumParsedReproPixelFrames) + " pixels"},
-      {"frames", RecordingWithFrames(kMaximumReproFrames + 1, 1, 1, 0.0, 0), "frame 10000 ",
-       "10000 frames"},
-      {"events", RecordingWithFrames(98, 1, 1, 0.0, 1024), "frame 97 ",
-       "100000 actions and events"},
   };
   for (const auto& testCase : cases) {
     SCOPED_TRACE(testCase.label);
@@ -1982,6 +1972,29 @@ TEST(ReproFileTest, TooLongRecordingsNameTheLimitAndTheFrame) {
     EXPECT_THAT(message, testing::Not(testing::HasSubstr("malformed")))
         << "the line is correct, only the recording is too long";
   }
+}
+
+TEST(ReproFileTest, TooManyFramesOrEventsNameTheLimitAndTheFrame) {
+  // Parsing has the same counter. Files that reach these two limits take about a second to parse.
+  const auto problemOf = [](std::size_t frameCount, std::size_t eventsPerFrame) {
+    ReproFile file;
+    file.metadata.windowWidth = 1;
+    file.metadata.windowHeight = 1;
+    file.frames.resize(frameCount);
+    for (std::size_t frame = 0; frame < frameCount; ++frame) {
+      file.frames[frame].index = frame;
+      file.frames[frame].events.resize(eventsPerFrame);
+    }
+    return DescribeReplayLengthProblem(file);
+  };
+
+  EXPECT_THAT(problemOf(kMaximumReproFrames + 1, 0),
+              testing::Optional(testing::StrEq("it cannot be read, because frame 10000 is over the "
+                                               "limit of 10000 frames for a recording")));
+  EXPECT_THAT(problemOf(98, 1024), testing::Optional(testing::StrEq(
+                                       "it cannot be read, because frame 97 is over the "
+                                       "limit of 100000 actions and events for a recording")));
+  EXPECT_THAT(problemOf(97, 1024), testing::Eq(std::nullopt));
 }
 
 TEST(ReproFileTest, RecorderWarnsWhenTheRecordingIsTooLongToReplay) {
