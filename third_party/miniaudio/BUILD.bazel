@@ -1,0 +1,56 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+exports_files(["LICENSE"])
+
+cc_library(
+    name = "miniaudio",
+    srcs = [
+        "miniaudio_impl.c",
+    ],
+    hdrs = ["miniaudio.h"],
+    textual_hdrs = ["stb_vorbis.c"],
+    copts = [
+        "-Wno-unused-function",
+        "-Wno-unused-variable",
+        "-Wno-unused-but-set-variable",
+        "-Wno-unused-value",
+        "-Wno-sign-compare",
+        "-Wno-implicit-fallthrough",
+        "-Wno-deprecated-declarations",
+        "-Wno-null-pointer-subtraction",
+        "-Wno-tautological-compare",
+        "-Wno-self-assign",
+    ],
+    defines = [
+        "MA_NO_FLAC",
+        "MA_NO_ENCODING",
+        "MA_NO_GENERATION",
+        "MA_NO_ENGINE",
+        "MA_NO_NODE_GRAPH",
+        "MA_NO_RESOURCE_MANAGER",
+    ] + select({
+        "@platforms//os:emscripten": [
+            "MA_NO_DEVICE_IO",
+            "MA_NO_THREADING",
+        ],
+        "//conditions:default": [],
+    }),
+    includes = ["."],
+    linkopts = select({
+        "@platforms//os:linux": [
+            "-lpthread",
+            "-lm",
+            "-ldl",
+        ],
+        "@platforms//os:macos": [
+            "-framework",
+            "CoreFoundation",
+            "-framework",
+            "CoreAudio",
+            "-framework",
+            "AudioToolbox",
+        ],
+        "//conditions:default": [],
+    }),
+    visibility = ["//visibility:public"],
+)
