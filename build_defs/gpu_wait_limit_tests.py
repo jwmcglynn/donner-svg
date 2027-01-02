@@ -63,6 +63,33 @@ class GpuWaitLimitPolicyTest(unittest.TestCase):
         """)
         self.assertEqual([], check.problems({"donner/example/macros.bzl": good_cc_macro}))
 
+    def test_text_that_names_the_limit_does_not_add_it(self):
+        label = "//donner/svg/renderer/geode:test_gpu_wait_limit"
+        docstring_only = textwrap.dedent("""\
+            def custom_gpu_test(name, deps = [], opens_gpu_device = False, product_gpu_wait_limits = None):
+                \'\'\'Adds %s.\'\'\'
+                cc_test(name = name, deps = deps)
+        """) % label
+        fail_only = textwrap.dedent("""\
+            def custom_editor_test(name, deps = [], opens_gpu_device = False):
+                if not deps:
+                    fail("needs %s")
+                donner_cc_test(name = name + "_impl", deps = deps)
+        """) % label
+        for macro, source in (("custom_gpu_test", docstring_only), ("custom_editor_test", fail_only)):
+            with self.subTest(macro=macro):
+                found = check.problems({"donner/example/macros.bzl": source})
+                self.assertEqual(1, len(found), found)
+                self.assertIn("//donner/example:macros.bzl:" + macro, found[0])
+
+        documented = textwrap.dedent("""\
+            def custom_gpu_test(name, deps = [], opens_gpu_device = False, product_gpu_wait_limits = None):
+                \'\'\'Adds %s.\'\'\'
+                neutral = variant_neutral_test_lib(name = name, deps = deps)
+                cc_test(name = name, deps = deps + [Label("%s")])
+        """) % (label, label)
+        self.assertEqual([], check.problems({"donner/example/macros.bzl": documented}))
+
     def test_multi_transitioned_gpu_test_requires_dep_with_opens_gpu_device(self):
         bad_build = textwrap.dedent("""            donner_cc_test(
                 name = "foo_tests_impl",
@@ -107,6 +134,16 @@ class GpuWaitLimitPolicyTest(unittest.TestCase):
             )
         """)
         self.assertEqual([], check.problems({"donner/example/BUILD.bazel": good_build}))
+
+    def test_written_reason_may_name_the_limit(self):
+        build = textwrap.dedent("""\
+            donner_cc_test(
+                name = "limit_tests",
+                opens_gpu_device = True,
+                product_gpu_wait_limits = "Checks the product limit, without test_gpu_wait_limit.",
+            )
+        """)
+        self.assertEqual([], check.problems({"donner/example/BUILD.bazel": build}))
 
     def test_manual_test_gpu_wait_limit_in_build_file_is_rejected(self):
         bad_build = textwrap.dedent("""            donner_cc_test(
