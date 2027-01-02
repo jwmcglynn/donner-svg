@@ -1403,6 +1403,181 @@ TEST(RendererDrawAccessConcurrentTest, CancelledLoadOfAnimatedHrefKeepsTheAuthor
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+namespace {
+
+/// Ways a draw at time 1 can stop or fail after animated references are applied for loading.
+enum class AnimatedHrefEarlyExit {
+  CancelAtTopOfLoop,
+  CancelledLoad,
+  LoaderFails,
+  RequestLimit,
+  PreparationCancelled,
+};
+
+struct AnimatedHrefEarlyExitCase {
+  std::string_view name;
+  AnimatedHrefEarlyExit way;
+  bool firstDrawAtOneCompletes = false;
+  bool secondDrawAtOneRequestsBlue = false;
+  bool secondDrawAtOneShowsAnimated = true;
+};
+
+constexpr AnimatedHrefEarlyExitCase kAnimatedHrefEarlyExitCases[] = {
+    {"CancelAtTopOfLoop", AnimatedHrefEarlyExit::CancelAtTopOfLoop, false, false, true},
+    {"CancelledLoad", AnimatedHrefEarlyExit::CancelledLoad, false, true, true},
+    {"LoaderFails", AnimatedHrefEarlyExit::LoaderFails, true, false, false},
+    {"RequestLimit", AnimatedHrefEarlyExit::RequestLimit, true, false, false},
+    {"PreparationCancelled", AnimatedHrefEarlyExit::PreparationCancelled, false, false, true},
+};
+
+/// Build the SVG fragment for an \ref AnimatedHrefEarlyExit case.
+std::string AnimatedHrefEarlyExitFragment(AnimatedHrefEarlyExit way) {
+  std::string fragment;
+  if (way == AnimatedHrefEarlyExit::RequestLimit) {
+    for (std::size_t i = 1; i < components::ResourceManagerContext::kMaximumResourceFetchAttempts;
+         ++i) {
+      fragment += "<image width=\"1\" height=\"1\" href=\"" + std::to_string(i) + ".png\"/>";
+    }
+  }
+  fragment += R"(<image href="green.svg" width="20" height="20">
+           <set attributeName="href" to="blue.svg" begin="1s"/></image>)";
+  return fragment;
+}
+
+/// Parse an \ref AnimatedHrefEarlyExit document; omits `blue.svg` when the loader should fail it.
+SVGDocument ParseAnimatedHrefEarlyExit(AnimatedHrefEarlyExit way,
+                                       std::function<void(std::string_view)> onFetch) {
+  const auto square = [](std::string_view color) {
+    return ToBytes(R"(<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">
+        <rect id="shape" width="20" height="20" fill=")" +
+                   std::string(color) + R"("/></svg>)");
+  };
+  std::vector<std::pair<std::string, std::vector<uint8_t>>> files = {
+      {"green.svg", square("green")},
+  };
+  if (way != AnimatedHrefEarlyExit::LoaderFails) {
+    files.emplace_back("blue.svg", square("blue"));
+  }
+  return ParseWithExternalResources(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">)" +
+          AnimatedHrefEarlyExitFragment(way) + "</svg>",
+      std::make_unique<MapResourceLoader>(std::move(files), std::move(onFetch)),
+      ThreadingMode::ConcurrentDom);
+}
+
+/// Cancellation predicate active only during the first draw at time 1 for \ref way.
+struct EarlyExitCancelState {
+  AnimatedHrefEarlyExit way;
+  bool active = false;
+  bool fetchedBlue = false;
+  int checksAfterBlue = 0;
+
+  void onFetch(std::string_view url) {
+    if (active && url == "blue.svg") {
+      fetchedBlue = true;
+    }
+  }
+
+  bool shouldCancel(const SVGDocument& document) {
+    if (!active) {
+      return false;
+    }
+    if (way == AnimatedHrefEarlyExit::CancelledLoad) {
+      return fetchedBlue;
+    }
+    if (way == AnimatedHrefEarlyExit::CancelAtTopOfLoop) {
+      return fetchedBlue && ++checksAfterBlue >= 2;
+    }
+    if (way == AnimatedHrefEarlyExit::PreparationCancelled) {
+      return document.handle()->currentThreadHasWriteAccess();
+    }
+    return false;
+  }
+};
+
+RendererBitmap DrawAnimatedHrefReference(std::string_view href) {
+  SVGDocument reference =
+      ParseAnimatedHref("<image href=\"" + std::string(href) + "\" width=\"20\" height=\"20\"/>",
+                        ThreadingMode::SingleThreaded, [](std::string_view) {});
+  RendererTinySkia backend;
+  RendererDriver driver(backend);
+  driver.draw(reference, RenderViewport{.size = Vector2d(20, 20)}, Transform2d());
+  return backend.takeSnapshot();
+}
+
+class RendererAnimatedHrefEarlyExitTest : public testing::TestWithParam<AnimatedHrefEarlyExitCase> {
+};
+
+TEST_P(RendererAnimatedHrefEarlyExitTest, KeepsAuthoredReferencesForNextDraw) {
+  const AnimatedHrefEarlyExitCase& testCase = GetParam();
+  SCOPED_TRACE(testCase.name);
+
+  std::vector<std::string> requests;
+  EarlyExitCancelState cancelState{.way = testCase.way};
+  SVGDocument document = ParseAnimatedHrefEarlyExit(testCase.way, [&](std::string_view url) {
+    requests.emplace_back(url);
+    cancelState.onFetch(url);
+  });
+
+  RendererTinySkia backend;
+  RendererDriver driver(backend);
+  const auto draw = [&](double time) {
+    document.setTime(time);
+    return driver.drawInterruptibly(document, RenderViewport{.size = Vector2d(20, 20)},
+                                    Transform2d(),
+                                    [&] { return cancelState.shouldCancel(document); });
+  };
+
+  ASSERT_TRUE(draw(0)) << testCase.name << ": initial draw at time 0 must complete";
+  const RendererBitmap authored = backend.takeSnapshot();
+  ASSERT_TRUE(DrawsAnything(authored)) << testCase.name << ": authored picture must draw";
+
+  requests.clear();
+  cancelState.active = true;
+  EXPECT_EQ(draw(1), testCase.firstDrawAtOneCompletes)
+      << testCase.name << ": first draw at time 1 completion";
+  cancelState.active = false;
+  if (testCase.way == AnimatedHrefEarlyExit::CancelAtTopOfLoop) {
+    EXPECT_EQ(cancelState.checksAfterBlue, 2)
+        << testCase.name << ": expected cancellation at top of prefetch loop after fetch";
+  }
+
+  requests.clear();
+  ASSERT_TRUE(draw(0)) << testCase.name << ": follow-up draw at time 0 must complete";
+  EXPECT_THAT(requests, testing::IsEmpty())
+      << testCase.name << ": follow-up draw at time 0 must not request animated files";
+  editor::tests::CompareBitmapToBitmap(backend.takeSnapshot(), authored,
+                                       "animated_href_early_exit_" + std::string(testCase.name),
+                                       editor::tests::PixelmatchIdentityParams());
+
+  requests.clear();
+  ASSERT_TRUE(draw(1)) << testCase.name << ": second draw at time 1 must complete";
+  if (testCase.secondDrawAtOneRequestsBlue) {
+    EXPECT_THAT(requests, testing::ElementsAre("blue.svg"))
+        << testCase.name << ": second draw at time 1 must request blue.svg again";
+  } else {
+    EXPECT_THAT(requests, testing::IsEmpty())
+        << testCase.name << ": second draw at time 1 must not request blue.svg again";
+  }
+  if (testCase.secondDrawAtOneShowsAnimated) {
+    editor::tests::CompareBitmapToBitmap(
+        backend.takeSnapshot(), DrawAnimatedHrefReference("blue.svg"),
+        "animated_href_early_exit_second_draw_" + std::string(testCase.name),
+        editor::tests::PixelmatchIdentityParams());
+  } else {
+    EXPECT_FALSE(DrawsAnything(backend.takeSnapshot()))
+        << testCase.name << ": second draw at time 1 must draw nothing when blue.svg failed";
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(WaysOut, RendererAnimatedHrefEarlyExitTest,
+                         testing::ValuesIn(kAnimatedHrefEarlyExitCases),
+                         [](const testing::TestParamInfo<AnimatedHrefEarlyExitCase>& info) {
+                           return std::string(info.param.name);
+                         });
+
+}  // namespace
+
 TEST(RendererDrawAccessConcurrentTest, SeveralThreadsDrawAnimatedHref) {
   constexpr int kThreads = 4;
   constexpr std::string_view kFragment =
