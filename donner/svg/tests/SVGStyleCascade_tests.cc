@@ -2248,6 +2248,52 @@ TEST(SVGStyleCascadeTests, SubstringAttributeSelectorsBuildPrefixTableOnceAcross
   EXPECT_EQ(after - before, 4u);
 }
 
+TEST(SVGStyleCascadeTests, ImportantWhitespaceCommentUpperCaseAndTrailingBang) {
+  for (const std::string_view priority : {
+           "! important",
+           "!   important",
+           "! /* comment */ important",
+           "! IMPORTANT",
+       }) {
+    SCOPED_TRACE(priority);
+
+    // Style sheet: lower-specificity rule with `!important` overrides `#r`.
+    SVGDocument sheetDoc = instantiateSubtree(
+        "<style>.low { fill: lime " + std::string(priority) +
+        "; } #r { fill: red; }</style><rect id=\"r\" class=\"low\" width=\"10\" height=\"10\"/>");
+    EXPECT_THAT(RectStyle(sheetDoc), StyleFillIs(kLimeColor)) << "stylesheet priority=" << priority;
+
+    // Style attribute: inline `!important` overrides author stylesheet `!important`.
+    SVGDocument attrDoc = instantiateSubtree(
+        "<style>rect { fill: red !important; }</style><rect id=\"r\" style=\"fill: lime " +
+        std::string(priority) + "\" width=\"10\" height=\"10\"/>");
+    EXPECT_THAT(RectStyle(attrDoc), StyleFillIs(kLimeColor))
+        << "style attribute priority=" << priority;
+
+    // Element::setStyle(): inline `!important` overrides author stylesheet `!important`.
+    SVGDocument apiDoc = instantiateSubtree(
+        "<style>rect { fill: red !important; }</style><rect id=\"r\" width=\"10\" height=\"10\"/>");
+    apiDoc.querySelector("#r")->setStyle("fill: lime " + std::string(priority));
+    EXPECT_THAT(RectStyle(apiDoc), StyleFillIs(kLimeColor)) << "setStyle priority=" << priority;
+  }
+
+  // A value that genuinely ends with `!` is invalid and must not override an earlier declaration.
+  SVGDocument invalidSheet = instantiateSubtree(
+      "<style>rect { fill: lime; fill: red !; }</style>"
+      "<rect id=\"r\" width=\"10\" height=\"10\"/>");
+  EXPECT_THAT(RectStyle(invalidSheet), StyleFillIs(kLimeColor))
+      << "stylesheet trailing `!` must be rejected";
+
+  SVGDocument invalidAttr = StyledRectDocument("fill: lime; fill: red !");
+  EXPECT_THAT(RectStyle(invalidAttr), StyleFillIs(kLimeColor))
+      << "style attribute trailing `!` must be rejected";
+
+  SVGDocument invalidApi = instantiateSubtree("<rect id=\"r\" width=\"10\" height=\"10\"/>");
+  invalidApi.querySelector("#r")->setStyle("fill: lime; fill: red !");
+  EXPECT_THAT(RectStyle(invalidApi), StyleFillIs(kLimeColor))
+      << "setStyle trailing `!` must be rejected";
+}
+
 }  // namespace
 TEST(SVGStyleCascadeTests, CustomPropertySourceChargesEncodedInlineOwnerOnlyOncePerBatch) {
   constexpr std::string_view encodedName = "--o&#110;e";

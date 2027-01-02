@@ -620,6 +620,23 @@ TEST(SelectorParser, ParseRelativeComponents) {
       SelectorParser::ParseRelativeComponents(TokenizeString("> rect, :unknown")).hasError());
 }
 
+TEST(SelectorParser, CommentsBetweenSpacesAfterDescendant) {
+  EXPECT_THAT(SelectorParser::Parse("a b /* */ > c"),
+              ParseResultIs(ComplexSelectorIs(EntryIs(TypeSelectorIs("a")),
+                                              EntryIs(Combinator::Descendant, TypeSelectorIs("b")),
+                                              EntryIs(Combinator::Child, TypeSelectorIs("c")))));
+  EXPECT_THAT(SelectorParser::Parse("a b /* */ , d"),
+              ParseResultIs(SelectorsAre(
+                  ComplexSelectorIs(EntryIs(TypeSelectorIs("a")),
+                                    EntryIs(Combinator::Descendant, TypeSelectorIs("b"))),
+                  ComplexSelectorIs(EntryIs(TypeSelectorIs("d"))))));
+  EXPECT_THAT(
+      SelectorParser::Parse("a b /* */ "),
+      ParseResultIs(ComplexSelectorIs(EntryIs(TypeSelectorIs("a")),
+                                      EntryIs(Combinator::Descendant, TypeSelectorIs("b")))));
+  EXPECT_THAT(SelectorParser::Parse(":is(a b /* */ )"), NoParseError());
+}
+
 // TODO: Add more tests from
 // http://test.csswg.org/suites/selectors-4_dev/nightly-unstable/html/toc.htm
 

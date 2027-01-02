@@ -926,4 +926,20 @@ TEST(TransformParserCss, IsConstantUnlessLengthsAreDeferred) {
   EXPECT_THAT(isConstant("scale(2) translate(1em)"), testing::IsFalse());
 }
 
+TEST(TransformParserCss, CommentsBetweenSpaces) {
+  EXPECT_THAT(parseAsCss("translate(1px) /* */ scale(2)"),
+              ParseResultIs(TransformIs(2, 0, 0, 2, 1, 0)));
+  EXPECT_THAT(parseAsCss("translate(1px /* */ , 2px)"),
+              ParseResultIs(TransformIs(1, 0, 0, 1, 1, 2)));
+  EXPECT_THAT(parseAsCss("translate(1px, /* */ 2px)"),
+              ParseResultIs(TransformIs(1, 0, 0, 1, 1, 2)));
+  EXPECT_THAT(parseAsCss("translate( /* */ 1px /* */ )"),
+              ParseResultIs(TransformIs(1, 0, 0, 1, 1, 0)));
+  EXPECT_THAT(parseAsCss("scale(2 /* */ , /* */ 3)"), ParseResultIs(TransformIs(2, 0, 0, 3, 0, 0)));
+  EXPECT_THAT(parseAsCss("skew(45deg /* */ , /* */ 0deg)"),
+              ParseResultIs(TransformIs(1, 0, 1, 1, 0, 0)));
+  EXPECT_THAT(parseAsCss("matrix(1 /* */ , /* */ 0, 0, 1, 2, 3)"),
+              ParseResultIs(TransformIs(1, 0, 0, 1, 2, 3)));
+}
+
 }  // namespace donner::svg::parser

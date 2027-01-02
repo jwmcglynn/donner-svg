@@ -85,38 +85,73 @@ ParseResult<std::vector<std::string>> parseSemicolonList(std::string_view str,
   return result;
 }
 
-/// Parse the whitespace/comma-separated numbers of one list item and add them to \p result.
+bool SkipAsciiWhitespace(std::string_view& view) {
+  bool skipped = false;
+  while (!view.empty() && StringUtils::IsAsciiWhitespace(view.front())) {
+    view.remove_prefix(1);
+    skipped = true;
+  }
+  return skipped;
+}
+
+/// Skip one separator (whitespace, a single comma, or both) between numbers in a group.
+bool SkipNumberSeparator(std::string_view& view) {
+  const bool skippedWhitespace = SkipAsciiWhitespace(view);
+  bool skippedComma = false;
+  if (!view.empty() && view.front() == ',') {
+    view.remove_prefix(1);
+    skippedComma = true;
+    SkipAsciiWhitespace(view);
+  }
+  return skippedWhitespace || skippedComma;
+}
+
+/// Parse \p expectedCount numbers from one trimmed semicolon-list item and append them to
+/// \p result.
 std::optional<ParseDiagnostic> AppendDoubles(std::string_view item, size_t itemOffset,
-                                             std::vector<double>& result) {
+                                             size_t expectedCount, std::vector<double>& result) {
+  if (item.empty()) {
+    return ParseDiagnostic::Error("Wrong number count in animation list item",
+                                  FileOffset::Offset(itemOffset));
+  }
+
   std::string_view remaining = item;
-  while (!remaining.empty()) {
-    if (remaining.front() == ' ' || remaining.front() == '\t' || remaining.front() == ',') {
-      remaining.remove_prefix(1);
-      continue;
+  for (size_t index = 0; index < expectedCount; ++index) {
+    if (index > 0 && !SkipNumberSeparator(remaining)) {
+      return ParseDiagnostic::Error(
+          remaining.empty() ? "Wrong number count in animation list item"
+                            : "Invalid animation numeric list",
+          FileOffset::Offset(itemOffset + item.size() - remaining.size()));
+    }
+    if (remaining.empty()) {
+      return ParseDiagnostic::Error("Invalid animation numeric list",
+                                    FileOffset::Offset(itemOffset + item.size()));
     }
 
+    const size_t numberOffset = itemOffset + item.size() - remaining.size();
     const auto maybeNumber = donner::parser::NumberParser::Parse(remaining);
     if (maybeNumber.hasError()) {
       return ParseDiagnostic::Error("Invalid animation numeric list",
-                                    FileOffset::Offset(itemOffset));
+                                    FileOffset::Offset(numberOffset));
     }
     if (result.size() >= ListParser::kMaximumItems) {
-      return ParseDiagnostic::Error(
-          "Animation numeric list item limit exceeded",
-          FileOffset::Offset(itemOffset + item.size() - remaining.size()));
+      return ParseDiagnostic::Error("Animation numeric list item limit exceeded",
+                                    FileOffset::Offset(numberOffset));
     }
     result.push_back(maybeNumber.result().number);
     remaining.remove_prefix(maybeNumber.result().consumedChars);
   }
+
+  if (!remaining.empty()) {
+    return ParseDiagnostic::Error("Invalid animation numeric list",
+                                  FileOffset::Offset(itemOffset + item.size() - remaining.size()));
+  }
   return std::nullopt;
 }
 
-/// Parse a semicolon-separated list of doubles. Each semicolon group may contain multiple
-/// whitespace/comma-separated numbers (e.g., keyTimes "0; 0.5; 1"). With \p numbersPerItem, each
-/// group must have exactly that many.
-ParseResult<std::vector<double>> parseDoubleList(
-    std::string_view str, std::optional<size_t> numbersPerItem = std::nullopt) {
-  auto itemResult = parseSemicolonList(str, numbersPerItem ? EmptyItems::Keep : EmptyItems::Skip);
+/// Parse a semicolon-separated list of doubles, with \p numbersPerItem numbers in each group.
+ParseResult<std::vector<double>> parseDoubleList(std::string_view str, size_t numbersPerItem) {
+  auto itemResult = parseSemicolonList(str, EmptyItems::Keep);
   if (itemResult.hasError()) {
     return std::move(itemResult.error());
   }
@@ -129,13 +164,8 @@ ParseResult<std::vector<double>> parseDoubleList(
       itemOffset = searchOffset;
     }
     searchOffset = std::min(str.size(), itemOffset + item.size());
-    const size_t previousCount = result.size();
-    if (auto error = AppendDoubles(item, itemOffset, result)) {
+    if (auto error = AppendDoubles(item, itemOffset, numbersPerItem, result)) {
       return std::move(*error);
-    }
-    if (numbersPerItem && result.size() - previousCount != *numbersPerItem) {
-      return ParseDiagnostic::Error("Wrong number count in animation list item",
-                                    FileOffset::Offset(itemOffset));
     }
   }
   return result;
@@ -158,9 +188,10 @@ void ParseCalculationMode(components::AnimationInterpolation& options, std::stri
 void ParseInterpolationList(AnimationParseContext& context,
                             components::AnimationInterpolation& options,
                             const XMLQualifiedNameRef& name, std::string_view value) {
+  constexpr size_t kNumbersPerKeyTime = 1;
   constexpr size_t kNumbersPerSpline = 4;
   const bool isKeyTimes = name == XMLQualifiedNameRef("keyTimes");
-  auto result = isKeyTimes ? parseDoubleList(value) : parseDoubleList(value, kNumbersPerSpline);
+  auto result = parseDoubleList(value, isKeyTimes ? kNumbersPerKeyTime : kNumbersPerSpline);
   auto& destination = isKeyTimes ? options.keyTimes : options.keySplines;
   if (result.hasResult() && !result.result().empty()) {
     destination = std::move(result.result());
@@ -355,7 +386,8 @@ bool ParseMotionAttribute(EntityHandle handle, AnimationParseContext& context,
   } else if (name == XMLQualifiedNameRef("rotate")) {
     motion.rotate = std::string(value);
   } else if (name == XMLQualifiedNameRef("keyPoints")) {
-    auto parsed = parseDoubleList(value);
+    constexpr size_t kNumbersPerKeyPoint = 1;
+    auto parsed = parseDoubleList(value, kNumbersPerKeyPoint);
     if (parsed.hasResult() && !parsed.result().empty()) {
       motion.keyPoints = std::move(parsed.result());
     } else {

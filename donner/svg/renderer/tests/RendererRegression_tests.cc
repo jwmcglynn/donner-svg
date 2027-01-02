@@ -31001,6 +31001,45 @@ TEST_F(RendererRegressionTests, NonScalingStrokeKeepsStrokeWidthMarkersUnscaled)
   }
 }
 
+TEST_F(RendererRegressionTests, FilterInvalidCommaAndNoneListPreservesEarlierDeclaration) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  const auto renderFilter = [](std::string_view styleValue) {
+    return RenderFullSvgDocument64(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+                <rect x="8" y="8" width="48" height="48" fill="red" style=")svg" +
+        std::string(styleValue) + R"svg("/>
+              </svg>)svg");
+  };
+
+  const RendererBitmap plainInvert = renderFilter("filter: invert(1)");
+  editor::tests::CompareBitmapToBitmap(
+      renderFilter("filter: invert(1); filter: blur(4px), blur(2px)"), plainInvert,
+      "filter_comma_preserves_earlier_declaration", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(renderFilter("filter: invert(1); filter: none blur(4px)"),
+                                       plainInvert,
+                                       "filter_none_with_function_preserves_earlier_declaration",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(renderFilter("filter: invert(1)brightness(0.5)"),
+                                       renderFilter("filter: invert(1) brightness(0.5)"),
+                                       "filter_adjacent_functions",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererRegressionTests, CssTransformWithCommentsBetweenSpacesMatchesPlain) {
+  const auto renderTransform = [](std::string_view transformValue) {
+    return RenderFullSvgDocument64(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+                <rect width="16" height="12" fill="green" style="transform: )svg" +
+        std::string(transformValue) + R"svg("/>
+              </svg>)svg");
+  };
+
+  editor::tests::CompareBitmapToBitmap(
+      renderTransform("translate(12px /* */ , 8px) /* */ scale(2)"),
+      renderTransform("translate(12px, 8px) scale(2)"), "css_transform_comments_between_spaces",
+      editor::tests::PixelmatchIdentityParams());
+}
+
 // An external document referenced at two sizes rebuilds only instances between sizes, which tears
 // down and recreates its <feImage> fragment shadow tree on every size switch. The output must stay
 // identical to the first frame also when the budget has room for only one more copy.

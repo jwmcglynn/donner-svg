@@ -1940,15 +1940,27 @@ ParseResult<StrokeLinejoin> ParseStrokeLinejoin(std::span<const css::ComponentVa
 
 std::optional<ParseDiagnostic> SkipDasharraySeparator(
     std::span<const css::ComponentValue>& components) {
-  if (TrySkipToken<css::Token::Whitespace>(components) ||
-      TrySkipToken<css::Token::Comma>(components) || components.empty()) {
-    TrySkipToken<css::Token::Whitespace>(components);
+  const bool skippedWhitespace = SkipWhitespace(components);
+  const FileOffset commaOffset =
+      !components.empty() ? components.front().sourceOffset() : FileOffset::EndOfString();
+  if (TrySkipToken<css::Token::Comma>(components)) {
+    SkipWhitespace(components);
+    // SPEC: SVG 2, section 13.5.7 and CSS Values 4, section 2.2 (#mult-comma): commas separate
+    // dasharray groups, so a trailing comma with no following value is invalid.
+    if (components.empty()) {
+      ParseDiagnostic err;
+      err.reason = "Unexpected token in dasharray";
+      err.range.start = commaOffset;
+      return err;
+    }
+    return std::nullopt;
+  }
+  if (skippedWhitespace || components.empty()) {
     return std::nullopt;
   }
   ParseDiagnostic err;
   err.reason = "Unexpected tokens after dasharray value";
-  err.range.start =
-      !components.empty() ? components.front().sourceOffset() : FileOffset::EndOfString();
+  err.range.start = components.front().sourceOffset();
   return err;
 }
 
@@ -2606,28 +2618,53 @@ ParseResult<FilterEffect> ParseFilterFunction(const css::Function& function, boo
   return err;
 }
 
+ParseResult<FilterEffect> ParseFilterComponent(const css::ComponentValue& component,
+                                               bool allowUserUnits) {
+  if (auto url = ParseUrlComponent(component)) {
+    return FilterEffect(FilterEffect::ElementReference(std::move(*url)));
+  }
+
+  if (component.is<css::Function>()) {
+    const auto& function = component.get<css::Function>();
+    // SPEC: CSS Values 4, section 4.5 (Resource Locators: the <url> type): url() with a string
+    // argument takes only that string and optional whitespace, so extra tokens invalidate filter.
+    if (!function.name.equalsLowercase("url")) {
+      return ParseFilterFunction(function, allowUserUnits);
+    }
+  }
+
+  ParseDiagnostic err;
+  err.reason = "Invalid filter value";
+  err.range.start = component.sourceOffset();
+  return err;
+}
+
 ParseResult<std::vector<FilterEffect>> ParseFilter(std::span<const css::ComponentValue> components,
                                                    bool allowUserUnits) {
-  if (components.empty()) {
+  std::span<const css::ComponentValue> remaining = components;
+  SkipWhitespace(remaining);
+  if (remaining.empty()) {
     ParseDiagnostic err;
     err.reason = "Invalid filter value";
     return err;
   }
 
-  std::span<const css::ComponentValue> remaining = components;
-  SkipWhitespace(remaining);
-
-  // Check for "none" keyword.
-  if (remaining.size() == 1 || (remaining.size() >= 1 && remaining.front().is<css::Token>())) {
-    const auto& first = remaining.front();
-    if (const auto* ident = first.tryGetToken<css::Token::Ident>()) {
-      if (ident->value.equalsLowercase("none")) {
-        return std::vector<FilterEffect>();
-      }
+  // SPEC: Filter Effects 1, section 3 (The 'filter' Property): `filter` is `none` alone or a
+  // whitespace-separated list of filter functions and URLs, with no commas.
+  if (const auto* ident = remaining.front().tryGetToken<css::Token::Ident>();
+      ident && ident->value.equalsLowercase("none")) {
+    remaining = remaining.subspan(1);
+    SkipWhitespace(remaining);
+    if (remaining.empty()) {
+      return std::vector<FilterEffect>();
     }
+
+    ParseDiagnostic err;
+    err.reason = "Invalid filter value";
+    err.range.start = remaining.front().sourceOffset();
+    return err;
   }
 
-  // Parse list of filter functions and/or url() references.
   std::vector<FilterEffect> effects;
   while (!remaining.empty()) {
     SkipWhitespace(remaining);
@@ -2635,55 +2672,12 @@ ParseResult<std::vector<FilterEffect>> ParseFilter(std::span<const css::Componen
       break;
     }
 
-    const css::ComponentValue& component = remaining.front();
-
-    if (component.is<css::Token>()) {
-      const auto& token = component.get<css::Token>();
-      if (token.is<css::Token::Url>()) {
-        const auto& url = token.get<css::Token::Url>();
-        effects.emplace_back(FilterEffect::ElementReference(url.value));
-        remaining = remaining.subspan(1);
-        continue;
-      }
-      // url("...") with quotes is parsed as a function token.
+    auto effect = ParseFilterComponent(remaining.front(), allowUserUnits);
+    if (effect.hasError()) {
+      return std::move(effect.error());
     }
-
-    if (component.is<css::Function>()) {
-      const auto& function = component.get<css::Function>();
-      // Handle url("...") with quoted argument.
-      if (function.name.equalsLowercase("url")) {
-        if (!function.values.empty()) {
-          std::span<const css::ComponentValue> funcValues = function.values;
-          SkipWhitespace(funcValues);
-          if (!funcValues.empty()) {
-            if (const auto* str = funcValues.front().tryGetToken<css::Token::String>()) {
-              effects.emplace_back(FilterEffect::ElementReference(str->value));
-              remaining = remaining.subspan(1);
-              continue;
-            }
-          }
-        }
-      }
-
-      auto result = ParseFilterFunction(function, allowUserUnits);
-      if (result.hasError()) {
-        return std::move(result.error());
-      }
-      effects.push_back(std::move(result.result()));
-      remaining = remaining.subspan(1);
-      continue;
-    }
-
-    // Skip comma separators if present.
-    if (component.isToken<css::Token::Comma>()) {
-      remaining = remaining.subspan(1);
-      continue;
-    }
-
-    ParseDiagnostic err;
-    err.reason = "Invalid filter value";
-    err.range.start = component.sourceOffset();
-    return err;
+    effects.push_back(std::move(effect.result()));
+    remaining = remaining.subspan(1);
   }
 
   if (effects.empty()) {

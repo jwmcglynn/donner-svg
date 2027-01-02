@@ -47,7 +47,7 @@ public:
   }
 
   void skipWhitespace() {
-    if (!components_.empty() && components_.front().isToken<css::Token::Whitespace>()) {
+    while (!components_.empty() && components_.front().isToken<css::Token::Whitespace>()) {
       components_ = components_.subspan(1);
     }
   }

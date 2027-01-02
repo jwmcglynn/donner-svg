@@ -231,9 +231,7 @@ private:
     // combinator only when a compound selector follows, so "one two" is one selector but "one ,
     // two" is two.
     while (!isEOF()) {
-      if (nextTokenIs<Token::Whitespace>()) {
-        advance();
-      }
+      skipWhitespace();
 
       if (isEOF() || nextTokenIs<Token::Comma>()) {
         break;

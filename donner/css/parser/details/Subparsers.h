@@ -1,8 +1,10 @@
 #pragma once
 
 #include <concepts>
+#include <cstddef>
 #include <functional>
 #include <limits>
+#include <span>
 
 #include "donner/css/Declaration.h"
 #include "donner/css/Token.h"
@@ -107,17 +109,75 @@ inline std::size_t RelativeDeclarationOffset(FileOffset name, FileOffset point,
   return *point.offset - *name.offset + width;
 }
 
-inline void RecordAuthoredComponent(Declaration& declaration, const ComponentValue& component,
-                                    std::size_t& bangStart) {
+inline void RecordAuthoredComponent(Declaration& declaration, const ComponentValue& component) {
   const auto span = component.authoredRange();
   declaration.authored.end = declaration.authored.end && span
                                  ? RelativeDeclarationOffset(declaration.sourceOffset, span->end)
                                  : 0;
-  const auto* token = std::get_if<Token>(&component.value);
-  const auto* delim = token ? token->tryGet<Token::Delim>() : nullptr;
-  if (delim && delim->value == '!') {
-    bangStart = RelativeDeclarationOffset(declaration.sourceOffset, token->offset());
+}
+
+inline bool IsBudgetExceeded(const ComponentValueParsingBudget* aggregateBudget) {
+  return aggregateBudget != nullptr && aggregateBudget->resourceLimitExceeded();
+}
+
+inline std::optional<std::size_t> FindLastNonWhitespaceIndex(std::span<const ComponentValue> values,
+                                                             std::size_t limit) {
+  while (limit > 0) {
+    --limit;
+    if (!values[limit].isToken<Token::Whitespace>()) {
+      return limit;
+    }
   }
+  return std::nullopt;
+}
+
+inline std::optional<std::size_t> FindImportantBangIndex(std::span<const ComponentValue> values) {
+  const auto lastIndex = FindLastNonWhitespaceIndex(values, values.size());
+  if (!lastIndex) {
+    return std::nullopt;
+  }
+  const auto* ident = values[*lastIndex].tryGetToken<Token::Ident>();
+  if (!ident || !ident->value.equalsLowercase("important")) {
+    return std::nullopt;
+  }
+  const auto bangIndex = FindLastNonWhitespaceIndex(values, *lastIndex);
+  if (!bangIndex) {
+    return std::nullopt;
+  }
+  const auto* delim = values[*bangIndex].tryGetToken<Token::Delim>();
+  return (delim && delim->value == '!') ? bangIndex : std::nullopt;
+}
+
+inline void StripImportantAndTrailingWhitespace(Declaration& declaration) {
+  // SPEC: CSS Syntax 3, section 5.5.6 (Consume a declaration): remove a trailing `!` and ASCII
+  // case-insensitive `important` (ignoring whitespace between or after them), then trim trailing
+  // whitespace.
+  if (const auto bangIndex = FindImportantBangIndex(declaration.values)) {
+    declaration.important = true;
+    declaration.authored.importantStart = RelativeDeclarationOffset(
+        declaration.sourceOffset, declaration.values[*bangIndex].sourceOffset());
+    declaration.values.erase(declaration.values.begin() + static_cast<std::ptrdiff_t>(*bangIndex),
+                             declaration.values.end());
+  }
+
+  while (!declaration.values.empty() && declaration.values.back().isToken<Token::Whitespace>()) {
+    declaration.values.pop_back();
+  }
+}
+
+template <DeclarationTokenizer T>
+std::optional<std::size_t> ConsumeDeclarationColon(T& tokenizer, const FileOffset& offset) {
+  while (!tokenizer.isEOF()) {
+    typename T::Item item = tokenizer.next();
+    if (item.template isToken<Token::Whitespace>()) {
+      continue;
+    }
+    if (!item.template isToken<Token::Colon>()) {
+      return std::nullopt;
+    }
+    return RelativeDeclarationOffset(offset, item.offset(), 1);
+  }
+  return std::nullopt;
 }
 
 /// Consume a declaration, per https://www.w3.org/TR/css-syntax-3/#consume-declaration
@@ -125,100 +185,41 @@ template <DeclarationTokenizer T>
 std::optional<Declaration> consumeDeclarationGeneric(
     T& tokenizer, Token::Ident&& ident, const FileOffset& offset,
     ComponentValueParsingBudget* aggregateBudget = nullptr) {
-  std::size_t colonEnd = 0;
-  {
-    bool hadColon = false;
-
-    while (!tokenizer.isEOF() && !hadColon) {
-      typename T::Item item = tokenizer.next();
-
-      if (item.template isToken<Token::Whitespace>()) {
-        continue;
-      } else if (!item.template isToken<Token::Colon>()) {
-        return std::nullopt;
-      } else {
-        hadColon = true;
-        colonEnd = RelativeDeclarationOffset(offset, item.offset(), 1);
-      }
-    }
-
-    if (!hadColon) {
-      return std::nullopt;
-    }
+  const std::optional<std::size_t> colonEnd = ConsumeDeclarationColon(tokenizer, offset);
+  if (!colonEnd) {
+    return std::nullopt;
   }
 
   Declaration declaration(NormalizePropertyName(std::move(ident.value)), {}, offset);
   declaration.nameSourceByteLength = ident.sourceByteLength;
-  declaration.authored.colonEnd = colonEnd;
-  declaration.authored.end = colonEnd;
-  std::size_t bangStart = 0;
+  declaration.authored.colonEnd = *colonEnd;
+  declaration.authored.end = *colonEnd;
 
-  bool lastWasImportantBang = false;
   bool hitNonWhitespace = false;
-  int trailingWhitespace = 0;
-  FileOffset lastConsumedNonWhitespaceOffset = offset;
-
   while (!tokenizer.isEOF()) {
     typename T::Item token = tokenizer.next();
-
-    if (token.template isToken<Token::Whitespace>()) {
-      if (hitNonWhitespace) {
-        ComponentValue componentValue = token.asComponentValue();
-        if (aggregateBudget != nullptr && aggregateBudget->resourceLimitExceeded()) {
-          return std::nullopt;
-        }
-        declaration.values.emplace_back(std::move(componentValue));
-        ++trailingWhitespace;
-      }
-    } else {
-      hitNonWhitespace = true;
-      const FileOffset tokenOffset = token.offset();
-
-      auto componentValue = token.asComponentValue();
-      if (aggregateBudget != nullptr && aggregateBudget->resourceLimitExceeded()) {
-        return std::nullopt;
-      }
-
-      RecordAuthoredComponent(declaration, componentValue, bangStart);
-      if (Token* valueToken = std::get_if<Token>(&componentValue.value)) {
-        if (lastWasImportantBang && valueToken->is<Token::Ident>() &&
-            valueToken->get<Token::Ident>().value.equalsLowercase("important")) {
-          declaration.important = true;
-          declaration.authored.importantStart = bangStart;
-          lastWasImportantBang = false;
-        } else {
-          lastWasImportantBang =
-              (valueToken->is<Token::Delim>() && valueToken->get<Token::Delim>().value == '!');
-          if (!lastWasImportantBang || declaration.important) {
-            trailingWhitespace = 0;
-            lastConsumedNonWhitespaceOffset = tokenOffset;
-          }
-          declaration.important = false;
-        }
-      } else {
-        lastWasImportantBang = false;
-        declaration.important = false;
-        trailingWhitespace = 0;
-        lastConsumedNonWhitespaceOffset = tokenOffset;
-      }
-
-      declaration.values.emplace_back(std::move(componentValue));
+    const bool isWhitespace = token.template isToken<Token::Whitespace>();
+    if (isWhitespace && !hitNonWhitespace) {
+      continue;
     }
+    hitNonWhitespace = true;
+
+    ComponentValue componentValue = token.asComponentValue();
+    if (IsBudgetExceeded(aggregateBudget)) {
+      return std::nullopt;
+    }
+    if (!isWhitespace) {
+      RecordAuthoredComponent(declaration, componentValue);
+    }
+    declaration.values.emplace_back(std::move(componentValue));
   }
 
-  if (declaration.important) {
-    assert(declaration.values.size() >= 2);
-    declaration.values.pop_back();
-    declaration.values.pop_back();
-  }
+  StripImportantAndTrailingWhitespace(declaration);
 
-  while (trailingWhitespace > 0) {
-    --trailingWhitespace;
-    declaration.values.pop_back();
-  }
-
+  const FileOffset lastConsumedNonWhitespaceOffset =
+      declaration.values.empty() ? offset : declaration.values.back().sourceOffset();
   declaration.sourceRange = SourceRange{offset, lastConsumedNonWhitespaceOffset};
-  if (aggregateBudget != nullptr && aggregateBudget->resourceLimitExceeded()) {
+  if (IsBudgetExceeded(aggregateBudget)) {
     return std::nullopt;
   }
   declaration.sourceByteSize = declaration.toCssText().size();

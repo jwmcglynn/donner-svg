@@ -324,4 +324,42 @@ TEST(DeclarationListParser, ParseBlockContentsDiscardsInvalidSemicolonTerminated
               testing::Pointee(DeclarationIs("display", ElementsAre(TokenIsIdent("block")))));
 }
 
+TEST(DeclarationListParser, ImportantWhitespaceCommentUpperCaseAndTrailingBang) {
+  // CSS Syntax 3, section 5.5.6 (Consume a declaration): the last two non-whitespace tokens are
+  // `!` and ASCII case-insensitive `important`; both are removed along with surrounding whitespace.
+  for (const std::string_view input : {
+           "name: value ! important",
+           "name: value !   important",
+           "name: value ! /* comment */ important",
+           "name: value ! IMPORTANT",
+           "name: value ! /* comment */ IMPORTANT ",
+       }) {
+    SCOPED_TRACE(input);
+    EXPECT_THAT(DeclarationListParser::Parse(input),
+                ElementsAre(DeclarationIs("name", ElementsAre(TokenIsIdent("value")), true)))
+        << "input=" << input;
+    EXPECT_THAT(DeclarationListParser::ParseOnlyDeclarations(input),
+                ElementsAre(DeclarationIs("name", ElementsAre(TokenIsIdent("value")), true)))
+        << "input=" << input;
+  }
+
+  // A value that genuinely ends with `!` is not `!important`; the `!` token must stay in values.
+  for (const std::string_view input : {"name: value !", "name: value !  "}) {
+    SCOPED_TRACE(input);
+    EXPECT_THAT(
+        DeclarationListParser::Parse(input),
+        ElementsAre(DeclarationIs(
+            "name", ElementsAre(TokenIsIdent("value"), TokenIsWhitespace(" "), TokenIsDelim('!')),
+            false)))
+        << "input=" << input;
+  }
+
+  EXPECT_THAT(
+      DeclarationListParser::Parse("name: value ! !important"),
+      ElementsAre(DeclarationIs(
+          "name", ElementsAre(TokenIsIdent("value"), TokenIsWhitespace(" "), TokenIsDelim('!')),
+          true)))
+      << "input=name: value ! !important";
+}
+
 }  // namespace donner::css::parser

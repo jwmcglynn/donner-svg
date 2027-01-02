@@ -4385,7 +4385,7 @@ TEST(PropertyRegistry, PaintReferenceTransformOriginAndFilterFunctionEdges) {
 
   {
     PropertyRegistry registry;
-    registry.parseStyle("filter: url(#a), url(#b)");
+    registry.parseStyle("filter: url(#a) url(#b)");
     const auto& effects = (*registry.filter.getStoredValue());
     EXPECT_THAT(effects, testing::ElementsAre(FilterReferenceIs("#a"), FilterReferenceIs("#b")));
   }
@@ -6713,6 +6713,173 @@ TEST(PropertyRegistry, SidewaysWritingModes) {
     registry.parseStyle("writing-mode: sideways-lr");
     EXPECT_TRUE(registry.writingMode.isSpecified());
     EXPECT_THAT(registry.writingMode.get(), Optional(WritingMode::SidewaysLr));
+  }
+}
+
+TEST(PropertyRegistry, FilterRejectsCommasAndTrailingTokensAfterNone) {
+  for (const std::string_view invalid : {
+           "blur(1px), blur(2px)",
+           ",,blur(1px)",
+           "blur(1px),",
+           "url(#a), url(#b)",
+           "none blur(1px)",
+           "none, blur(1px)",
+           "none none",
+           "blur(1px) none",
+       }) {
+    SCOPED_TRACE(invalid);
+    PropertyRegistry registry;
+    registry.parseStyle("filter: invert(1)");
+    const css::Declaration declaration =
+        css::CSS::ParseStyleAttribute("filter: " + std::string(invalid)).at(0);
+    EXPECT_THAT(registry.parseProperty(declaration, css::Specificity::StyleAttribute()),
+                Optional(ParseErrorIs("Invalid filter value")));
+    ASSERT_TRUE(registry.filter.isSpecified());
+    EXPECT_THAT(*registry.filter.getStoredValue(), testing::ElementsAre(FilterInvertIs(1.0)));
+
+    PropertyRegistry presentation;
+    EXPECT_THAT(presentation.parsePresentationAttribute("filter", invalid),
+                ParseErrorIs("Invalid filter value"));
+    EXPECT_FALSE(presentation.filter.isSpecified());
+  }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("filter: blur(1px)blur(2px)");
+    ASSERT_TRUE(registry.filter.isSpecified());
+    EXPECT_THAT(*registry.filter.getStoredValue(),
+                testing::ElementsAre(FilterBlurIs(1.0, Lengthd::Unit::Px),
+                                     FilterBlurIs(2.0, Lengthd::Unit::Px)));
+  }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("filter: none /* */ ");
+    ASSERT_TRUE(registry.filter.isSpecified());
+    EXPECT_THAT(*registry.filter.getStoredValue(), testing::IsEmpty());
+  }
+
+  {
+    PropertyRegistry presentation;
+    EXPECT_THAT(presentation.parsePresentationAttribute("filter", "blur(1)blur(2)"),
+                ParseResultIs(true));
+    ASSERT_TRUE(presentation.filter.isSpecified());
+    EXPECT_THAT(*presentation.filter.getStoredValue(),
+                testing::ElementsAre(FilterBlurIs(1.0, Lengthd::Unit::None),
+                                     FilterBlurIs(2.0, Lengthd::Unit::None)));
+  }
+}
+
+TEST(PropertyRegistry, StrokeDasharrayAcceptsCommentsBetweenSpaces) {
+  for (const std::string_view valid : {
+           "5 /* */ /* */ 10",
+           "5 /* */ , 10",
+           "5, /* */ 10",
+           "5 /* */ , /* */ 10",
+       }) {
+    SCOPED_TRACE(valid);
+    PropertyRegistry registry;
+    const css::Declaration declaration =
+        css::CSS::ParseStyleAttribute("stroke-dasharray: " + std::string(valid)).at(0);
+    EXPECT_THAT(registry.parseProperty(declaration, css::Specificity::StyleAttribute()),
+                testing::Eq(std::nullopt));
+    ASSERT_TRUE(registry.strokeDasharray.isSpecified());
+    EXPECT_THAT(*registry.strokeDasharray.getStoredValue(),
+                StrokeDasharrayIs(std::vector<Lengthd>{Lengthd(5, Lengthd::Unit::None),
+                                                       Lengthd(10, Lengthd::Unit::None)}));
+  }
+
+  for (const std::string_view invalid : {"5,,10", "5 /* */ , /* */ , 10"}) {
+    SCOPED_TRACE(invalid);
+    PropertyRegistry registry;
+    const css::Declaration declaration =
+        css::CSS::ParseStyleAttribute("stroke-dasharray: " + std::string(invalid)).at(0);
+    EXPECT_THAT(registry.parseProperty(declaration, css::Specificity::StyleAttribute()),
+                Optional(ParseErrorIs("Unexpected token in dasharray")));
+    EXPECT_FALSE(registry.strokeDasharray.isSpecified());
+  }
+}
+
+TEST(PropertyRegistry, FilterRejectsQuotedUrlWithExtraTokens) {
+  for (const std::string_view invalid : {
+           "url(\"#a\" extra)",
+           "url('#a' extra)",
+           "url(\"#a\" \"#b\")",
+           "url(\"#a\", \"#b\")",
+           "blur(1px) url(\"#a\" extra)",
+           "url(\"#a\" extra) blur(1px)",
+           // CSS Syntax 3, section 4.3.4: without a quote after `url(` and its spaces, this is an
+           // unquoted URL, in which a comment is text and a quote is an error.
+           "url( /* */ \"#a\" )",
+       }) {
+    SCOPED_TRACE(invalid);
+    PropertyRegistry registry;
+    registry.parseStyle("filter: invert(1)");
+    const css::Declaration declaration =
+        css::CSS::ParseStyleAttribute("filter: " + std::string(invalid)).at(0);
+    EXPECT_THAT(registry.parseProperty(declaration, css::Specificity::StyleAttribute()),
+                Optional(ParseErrorIs("Invalid filter value")))
+        << "input=" << invalid;
+    ASSERT_TRUE(registry.filter.isSpecified()) << "input=" << invalid;
+    EXPECT_THAT(*registry.filter.getStoredValue(), testing::ElementsAre(FilterInvertIs(1.0)))
+        << "input=" << invalid;
+
+    PropertyRegistry presentation;
+    EXPECT_THAT(presentation.parsePresentationAttribute("filter", invalid),
+                ParseErrorIs("Invalid filter value"))
+        << "attribute input=" << invalid;
+    EXPECT_FALSE(presentation.filter.isSpecified()) << "attribute input=" << invalid;
+  }
+
+  for (const std::string_view valid : {"url( \"#a\" )", "url( \"#a\" /* */ )"}) {
+    SCOPED_TRACE(valid);
+    PropertyRegistry registry;
+    const css::Declaration declaration =
+        css::CSS::ParseStyleAttribute("filter: " + std::string(valid)).at(0);
+    EXPECT_THAT(registry.parseProperty(declaration, css::Specificity::StyleAttribute()),
+                testing::Eq(std::nullopt))
+        << "input=" << valid;
+    ASSERT_TRUE(registry.filter.isSpecified()) << "input=" << valid;
+    EXPECT_THAT(*registry.filter.getStoredValue(), testing::ElementsAre(FilterReferenceIs("#a")))
+        << "input=" << valid;
+  }
+}
+
+TEST(PropertyRegistry, StrokeDasharrayRejectsTrailingCommaInCssAndAttribute) {
+  // SVG 2, section 13.5.7 (stroke-dasharray): "<dasharray> = [ [ <length-percentage> | <number> ]+
+  // ]#". SVG 2, section 6.6 (Presentation attributes): "These are attributes whose name matches (or
+  // is similar to) a given CSS property and whose value is parsed as a value of that property." CSS
+  // Values and Units Level 4, section 2.2 (#mult-comma): "A hash mark (#) indicates that the
+  // preceding type, word, or group occurs one or more times, separated by comma tokens (which may
+  // optionally be surrounded by white space and/or comments)."
+  // Both CSS declarations and presentation attributes therefore reject a trailing comma.
+  for (const std::string_view invalid : {
+           "5,",
+           "5, ",
+           "5 ,",
+           "5, 10,",
+           "5 10,",
+           "5, 10 /* */ , /* */",
+       }) {
+    SCOPED_TRACE(invalid);
+    PropertyRegistry registry;
+    registry.parseStyle("stroke-dasharray: 2 4");
+    const css::Declaration declaration =
+        css::CSS::ParseStyleAttribute("stroke-dasharray: " + std::string(invalid)).at(0);
+    EXPECT_THAT(registry.parseProperty(declaration, css::Specificity::StyleAttribute()),
+                Optional(ParseErrorIs("Unexpected token in dasharray")))
+        << "css input=" << invalid;
+    ASSERT_TRUE(registry.strokeDasharray.isSpecified()) << "css input=" << invalid;
+    EXPECT_THAT(*registry.strokeDasharray.getStoredValue(),
+                StrokeDasharrayIs(std::vector<Lengthd>{Lengthd(2, Lengthd::Unit::None),
+                                                       Lengthd(4, Lengthd::Unit::None)}))
+        << "css input=" << invalid;
+
+    PropertyRegistry presentation;
+    EXPECT_THAT(presentation.parsePresentationAttribute("stroke-dasharray", invalid),
+                ParseErrorIs("Unexpected token in dasharray"))
+        << "attribute input=" << invalid;
+    EXPECT_FALSE(presentation.strokeDasharray.isSpecified()) << "attribute input=" << invalid;
   }
 }
 
