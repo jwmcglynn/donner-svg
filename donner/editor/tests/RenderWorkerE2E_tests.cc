@@ -35,8 +35,9 @@ TEST(RenderWorkerE2ETest, BackgroundStickerDragPresentsLiveDeltaFromStaleCache) 
 
   SelectTool selectTool;
   const Box2d selectedBounds = Box2d::FromXYWH(230.0, 80.0, 470.0, 410.0);
+  const std::span<const Box2d> selectedBoundsDoc(&selectedBounds, 1);
   ASSERT_TRUE(selectTool.tryStartRedragOnSelected(app, Vector2d(300.0, 200.0), MouseModifiers{},
-                                                  std::span<const Box2d>(&selectedBounds, 1)));
+                                                  {selectedBoundsDoc, selectedBoundsDoc}));
   ASSERT_TRUE(selectTool.activeDragPreview().has_value());
 
   svg::Renderer renderer;

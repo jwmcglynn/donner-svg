@@ -5,7 +5,7 @@ function print_help() {
   cat <<EOF
 Usage: $0 [--quiet] [--no-html] [--coverage-target PERCENT]
           [--branch-target PERCENT] [--output-dir DIR]
-          [--codecov-reference-json PATH] [TARGETS...]
+          [--codecov-reference-json PATH] [--remote-cache] [TARGETS...]
 Run coverage analysis on the specified Bazel targets.
 If no targets are specified, coverage is run on '//donner/...'.
 
@@ -18,6 +18,8 @@ Options:
   --codecov-reference-json PATH
                             Use a Codecov coverage report API JSON file (/report/?sha=SHA)
                             as the processed file/line universe.
+  --remote-cache            Use the remote cache that the Bazel configuration names, if any.
+                            Without this option, a run uses no remote cache.
   --help                    Show this help message.
 EOF
   exit 0
@@ -183,12 +185,12 @@ function bazel_info() {
 
 TARGETS=()
 read -r -a BAZEL_CMD <<< "${DONNER_BAZEL:-bazel}"
+# Coverage always runs on this machine, whatever the Bazel configuration names.
 BAZEL_COVERAGE_FLAGS=(
   --remote_executor=
-  --remote_cache=
   --experimental_remote_downloader=
-  --noremote_upload_local_results
 )
+REMOTE_CACHE=false
 
 # Check for --quiet option
 QUIET=false
@@ -255,6 +257,10 @@ while [[ $# -gt 0 ]]; do
       CODECOV_REFERENCE_JSON="${1#--codecov-reference-json=}"
       shift
       ;;
+    --remote-cache)
+      REMOTE_CACHE=true
+      shift
+      ;;
     --help)
       print_help
       ;;
@@ -264,6 +270,10 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [ "$REMOTE_CACHE" = false ]; then
+  BAZEL_COVERAGE_FLAGS+=(--remote_cache= --noremote_upload_local_results)
+fi
 
 # Default to //donner/... if no targets are specified
 if [[ ${#TARGETS[@]} -eq 0 ]]; then

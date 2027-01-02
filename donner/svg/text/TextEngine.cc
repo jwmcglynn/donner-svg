@@ -3180,6 +3180,7 @@ Path::PointOnPath SampleTextPathCluster(const Path::MeasuredPath& path, double s
 void PlaceTextPathClusters(const Path::MeasuredPath& path, double startOffset, bool closed,
                            std::vector<TextRun>& runs, const std::vector<TextPathCluster>& clusters,
                            components::TextPathMethod method, bool vertical) {
+  uint32_t visualOrder = 0;
   for (const TextPathCluster& cluster : clusters) {
     const double halfAdvance = cluster.advance * 0.5;
     const auto sample = SampleTextPathCluster(path, startOffset, cluster.pathOffset + halfAdvance,
@@ -3205,7 +3206,10 @@ void PlaceTextPathClusters(const Path::MeasuredPath& path, double startOffset, b
           const double pathLocalY = localX * std::sin(localRotate) + localY * std::cos(localRotate);
           glyph.textPathOrigin = cluster.pathOffset + pathLocalX;
           glyph.textPathNormalOffset = cluster.baselineOffset + pathLocalY;
-          glyph.textPathLocalRotateDegrees = glyph.rotateDegrees;
+        }
+        glyph.textPathLocalRotateDegrees = glyph.rotateDegrees;
+        if (cluster.bidi) {
+          glyph.visualOrder = visualOrder++;
         }
         glyph.xPosition = origin.x + localX * std::cos(angle) - localY * std::sin(angle);
         glyph.yPosition = origin.y + localX * std::sin(angle) + localY * std::cos(angle);
@@ -15476,7 +15480,10 @@ std::vector<std::shared_ptr<const PropertyRegistry>>* PseudoStyleByRunOutput(
 const components::ComputedTextGeometryComponent& TextEngine::ensureComputedTextGeometryComponent(
     EntityHandle handle) const {
   const Entity textRootEntity = findTextRootEntity(handle);
-  UTILS_RELEASE_ASSERT_MSG(textRootEntity != entt::null, "Text content element has no text root");
+  if (textRootEntity == entt::null) {
+    static const components::ComputedTextGeometryComponent kNoGeometry;
+    return kNoGeometry;
+  }
   const ScopedTextPathMeasurementWorkEpoch textPathWorkEpoch(registry_);
 
   if (const auto* existing =

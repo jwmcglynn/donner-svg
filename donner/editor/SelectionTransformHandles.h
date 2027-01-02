@@ -65,15 +65,28 @@ struct SelectionTransformHandleBoxes {
 [[nodiscard]] SelectionTransformHandleBoxes SelectionTransformHandleBoxesForBounds(
     const Box2d& boundsDoc, double pixelsPerDocUnit);
 
+/// The boxes of one selection in document coordinates, one per selected element.
+struct SelectionBoxes {
+  std::span<const Box2d> shapeDoc;  //!< Without strokes: the selection box and its handles.
+  std::span<const Box2d> paintDoc;  //!< With strokes: the area where a press grabs the selection.
+};
+
 /// Hit-test resize and rotate corner zones using document-space bounds and scale.
 ///
-/// Resize wins over rotate when zones overlap. Rotate is intentionally outside
-/// the square handle, in a small ring around each corner.
+/// Resize wins over rotate when zones overlap. Resize handles sit on the corners of the box without
+/// strokes. Rotate is intentionally outside the square handle and the paint, in a small ring around
+/// each corner of the box with strokes. A selection without any extent has no handles; one zero
+/// side is enough for them.
 ///
-/// @param selectionBoundsDoc Selection bounds in document coordinates.
+/// @param selectionBoxes Selection boxes in document coordinates.
 /// @param documentPoint Point to hit test in document coordinates.
 /// @param pixelsPerDocUnit Current viewport scale.
 /// @param includeRotate Whether rotate ring zones should be considered.
+[[nodiscard]] SelectionTransformHandleIntent HitTestSelectionTransformHandles(
+    const SelectionBoxes& selectionBoxes, const Vector2d& documentPoint, double pixelsPerDocUnit,
+    bool includeRotate = true);
+
+/// The same hit test for a frame that has no stroke, such as a text frame.
 [[nodiscard]] SelectionTransformHandleIntent HitTestSelectionTransformHandles(
     std::span<const Box2d> selectionBoundsDoc, const Vector2d& documentPoint,
     double pixelsPerDocUnit, bool includeRotate = true);

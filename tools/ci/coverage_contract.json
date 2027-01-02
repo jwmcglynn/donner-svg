@@ -45,7 +45,7 @@
       "Test": {
         "native": {
           "when": "always",
-          "description": "The selected tests, run by the self-hosted ARM64 lane. Incremental PRs omit threading_disabled (ci_no_threads_*, the threading symbol check and peer_bench_variant_tests; Maintainer decisions 2026-12-24 and 2026-12-31) and sanitizer_asan (ci_asan_*; Maintainer decision 2026-12-31) variants, which remain covered on main pushes and fallback/full runs.",
+          "description": "The selected tests, run by the self-hosted ARM64 lane. Incremental PRs omit threading_disabled (ci_no_threads_*, the threading symbol check and peer_bench_variant_tests; Maintainer decisions 2026-12-24 and 2026-12-31), sanitizer_asan (ci_asan_*; Maintainer decision 2026-12-31) and sanitizer_tsan (ci_tsan_*; Maintainer decision 2027-01-01) variants, which remain covered on main pushes and fallback/full runs. The nightly Sanitizers workflow repeats the sanitizer_tsan variants.",
           "counterparts": [
             {
               "job": "linux-self-hosted",

@@ -502,14 +502,15 @@ public:
    * Compute a bounding box of the path's on-curve points, extended to include miter tips.
    *
    * The box is not expanded by half the stroke width, and curve control points and extrema are
-   * not included. At each join between segments, a miter tip is placed at a distance of
-   * `strokeWidth / sin(theta / 2)` from the join vertex, where theta is the angle between the two
-   * segments. The tip is included only when that distance is less than \p miterLimit and the join
-   * is not straight.
+   * not included. A join between segments with the angle theta between them has a miter length of
+   * `strokeWidth / sin(theta / 2)`, measured from its inner to its outer corner, so the miter tip
+   * is half of that length away from the join vertex. The tip is included unless the miter length
+   * is more than \p miterLimit times \p strokeWidth, the join is straight, or the path turns back
+   * on itself. Segments without length are ignored.
    *
    * @pre The path is not empty.
    * @param strokeWidth Width of the stroke.
-   * @param miterLimit Maximum miter length, compared directly against the tip distance above.
+   * @param miterLimit Largest ratio of miter length to stroke width, as in `stroke-miterlimit`.
    * @return Bounding box of the on-curve points and the included miter tips.
    */
   Box2d strokeMiterBounds(double strokeWidth, double miterLimit) const;

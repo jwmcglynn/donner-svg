@@ -40,7 +40,7 @@ DIRECT_GPU_TAGS = {
 # their results at 1 and at 4 concurrent tests.
 PARALLEL_LOCAL_TEST_JOBS_TARGETS = {"//tools/ci:browser_gpu_comparison"}
 # The nightly sanitizer lanes run GPU-opening and CPU-only tests in one command on a small runner.
-SANITIZER_LANE_CONFIGS = ("asan-lane", "asan-lane-no-leaks", "ubsan-lane")
+SANITIZER_LANE_CONFIGS = ("asan-lane", "asan-lane-no-leaks", "ubsan-lane", "tsan-lane")
 SANITIZER_WORKFLOW = ".github/workflows/sanitizers.yml"
 # In a replay of the UBSan lane's test phase on four CPUs, 64 slots finished as early as 256 and
 # 16% earlier than 4: by then the GPU tests, one at a time, set the length.

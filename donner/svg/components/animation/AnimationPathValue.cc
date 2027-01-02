@@ -22,7 +22,7 @@ bool ReserveArray(AnimationResourceBudget& budget, std::size_t count, std::size_
 }
 
 std::optional<PathValue> ParsePath(std::string_view source, AnimationResourceBudget& budget) {
-  if (source.size() > AnimationResourceBudget::kMaximumPathValueBytes ||
+  if (!budget.admitPathValue(source.size()) ||
       !ReserveArray(budget, source.size(), sizeof(parser::PathParser::Command) + sizeof(double))) {
     return std::nullopt;
   }
@@ -330,7 +330,7 @@ std::optional<std::string> SerializeAnimationPathGeometry(const Path& path,
     return std::nullopt;
   }
   auto result = SerializePath(value, budget);
-  if (!result || result->size() > AnimationResourceBudget::kMaximumPathValueBytes ||
+  if (!result || !budget.admitPathValue(result->size()) ||
       !budget.reserveSourceBytes(result->size())) {
     return std::nullopt;
   }

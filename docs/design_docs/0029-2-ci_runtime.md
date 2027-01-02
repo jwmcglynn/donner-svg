@@ -298,10 +298,10 @@ is reported alongside it. Speed is the target, never coverage: no test removed,
 no lane skipped, no required check made optional. Governing infra principle:
 all build/test executes on a shared remote-execution (RE)
 backend; runner hosts stay thin dispatchers; solve tail latency by shifting
-cores to the RE backend, not by multiplying runner hosts. An interactive
-development host has PRIORITY on shared RE capacity: if CI and interactive
-development contend, interactive development wins and the cost is paid in CI
-tail latency, stated here rather than eroding that priority.
+cores to the RE backend, not by multiplying runner hosts. Pull request runs and
+interactive development share the RE queue in one order, which
+`tools/ci/remote_priority.py` computes: older runs first, light runs before full
+ones. A large local build takes a place in that order with `--local`.
 
 ### Method
 
@@ -353,8 +353,8 @@ relevant structure, stated without private per-host capacity or identity:
   -> `--config=ci-re` -> `--remote_executor=...`.
 - The runner-side work runs on a runner host with limited shared cores; several
   Linux runners share that host.
-- An interactive development host with priority targets the SAME shared RE
-  backend for its interactive builds.
+- An interactive development host targets the SAME shared RE backend for its
+  interactive builds.
 - The macOS lanes use a SEPARATE macOS remote-execution backend, NOT the
   Linux/coverage backend.
 
@@ -459,7 +459,9 @@ self-hosted tail; matters for P90, not the P95/P99 gap.
    shared RE backend (encodes the priority in the scheduler instead of by luck);
    (b) cap the RE backend to leave core headroom for the interactive host; (c)
    if the RE backend supports action priority/queue tiers, give interactive
-   development a higher tier than CI. Requires operator access to the RE backend
+   development a higher tier than CI. The queue order of
+   `tools/ci/remote_priority.py` replaces (c): local builds and pull request
+   runs stand in one line. Requires operator access to the RE backend
    config. This is the lever that closes the burst tail once lever 1 caps CI
    concurrency.
 4. **Hosted full //... fallback cost (secondary, P90).** An internal

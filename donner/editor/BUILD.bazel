@@ -529,6 +529,7 @@ donner_cc_library(
         "//donner/base",
         "//donner/base/xml",
         "//donner/css",
+        "//donner/script:script_limits",
         "//donner/svg",
         "//donner/svg/internal:animation_schedule",
         "//donner/svg/internal:document_url",
@@ -626,7 +627,10 @@ donner_cc_library(
 donner_cc_library(
     name = "editor_parse_options",
     hdrs = ["EditorParseOptions.h"],
-    deps = ["//donner/svg/parser"],
+    deps = [
+        "//donner/script:script_limits",
+        "//donner/svg/parser",
+    ],
 )
 
 # INVARIANT: Prepare detached outlines without mutating the authored tree. Apply them
@@ -2010,10 +2014,7 @@ donner_cc_library(
 # INVARIANT: The clipboard interface must stay usable by headless tests without ImGui.
 donner_cc_library(
     name = "clipboard_interface",
-    hdrs = [
-        "ClipboardInterface.h",
-        "InMemoryClipboard.h",
-    ],
+    hdrs = ["ClipboardInterface.h"],
     deps = [],
 )
 

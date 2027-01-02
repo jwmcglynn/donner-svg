@@ -410,7 +410,10 @@ py_test(
     size = "small",
     srcs = ["ci_concurrency_policy_tests.py"],
     data = ["//:github_action_definitions"],
-    deps = ["@rules_python//python/runfiles"],
+    deps = [
+        "//tools/ci:main_settle",
+        "@rules_python//python/runfiles",
+    ],
 )
 
 py_test(
@@ -1521,6 +1524,7 @@ py_library(
     ],
 )
 
+# The cases write thousands of small files and flush many of them, which is slow on a busy disk.
 py_test(
     name = "docs_publish_tests",
     size = "small",
@@ -1529,7 +1533,11 @@ py_test(
         "docs_publish_tests.py",
     ],
     main = "docs_publish_tests.py",
-    deps = [":docs_publish"],
+    shard_count = 3,
+    deps = [
+        ":docs_publish",
+        ":py_test_sharding",
+    ],
 )
 
 py_binary(

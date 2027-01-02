@@ -48,6 +48,18 @@ update `_EMSCRIPTEN_VERSION` in `third_party/licenses/BUILD.bazel`:
 `//donner/svg/renderer/wasm:renderer_wasm_notice_tests` fail if a WebAssembly NOTICE loses one of
 the components. Check the release for runtime libraries that this list does not cover yet.
 
+Another compiler can also change how much of the browser's stack each function needs. The values in
+`donner/script/QuickJsCallStack.cc` leave about 5% of room for that, and only for the functions of
+today. So do this after each update:
+
+1. Run `//donner/script/tests/wasm:script_call_stack_test`. It notices when calls into Donner need more
+   stack, or when the compiler inlines other functions of the script engine.
+2. Run `chromium_script_call_stack_test`, `firefox_script_call_stack_test` and
+   `webkit_script_call_stack_test` in `//donner/editor/wasm/tests`. They fail if a browser does not have
+   the stack for twice the depth that the limit allows.
+3. Calculate the values again from the new modules, both with JSPI and with Asyncify, as step 5 under
+   "QuickJS-NG" below says. The tests run only some of the scripts that are possible.
+
 ## libwebp
 
 Donner builds the decoder and demuxer of libwebp from the upstream release archive with
@@ -73,13 +85,17 @@ release tag's source archive with `third_party/BUILD.quickjs`. A patch makes the
 time limit inside built-in functions, which upstream does not do, and adds `JS_RequestInterrupt` for
 the memory limit. A second patch lets the parser handle all levels of binary operators in a loop, so
 nested expressions need less stack. A third one makes the parser keep the error of a limit that it
-reaches while it looks ahead. To move to another release:
+reaches while it looks ahead. A fourth one gives Donner the address of `JS_CallInternal` and a check of
+the stack limit in WebAssembly. A fifth one lets the compiler put small functions of the parser into
+their callers there, and parses the first operand of `&&`, `||` and `??` with fewer calls. To move to
+another release:
 
 1. Update the archive in `MODULE.bazel`, and the source list from upstream's `CMakeLists.txt`. Apply
    `third_party/patches/quickjs-check-time-in-built-ins.patch` to the new source. If the release has
    new built-in functions that loop over a length, over text or over large integers, add them to the
-   patch and to `ScriptBuiltInTimeTest`. Then apply `quickjs-parse-operators-in-a-loop.patch` and
-   `quickjs-keep-limit-error-in-parser.patch`. If the release has a new binary operator, add it to
+   patch and to `ScriptBuiltInTimeTest`. Then apply `quickjs-parse-operators-in-a-loop.patch`,
+   `quickjs-keep-limit-error-in-parser.patch`, `quickjs-count-active-calls.patch`, and
+   `quickjs-inline-small-parser-functions.patch`. If the release has a new binary operator, add it to
    `donner/script/tests/ScriptExpressions_tests.cc`. If the parser looks ahead in a new place, add code
    for it to `ScriptParserStopTest`.
 2. Regenerate the names in `donner/script/QuickJsSymbols.h`: compile the listed `.c` files with the
@@ -91,7 +107,22 @@ reaches while it looks ahead. To move to another release:
    from the system, and `ScriptEngine` replaces it.
 4. Check that `OnlyTheseGlobalsExist` in `donner/script/tests/ScriptEngine_tests.cc` still passes,
    and read the upstream changes for each global that is new.
-5. Update the version and the text of the license in `third_party/licenses`.
+5. Run `//donner/script/tests/wasm:script_call_stack_test`. It finds functions of the engine that need
+   more of the browser's stack for calls than before. Then compare the depths that
+   `donner/editor/wasm/tests/script-call-stack.spec.ts` prints in each browser with the earlier ones, and
+   check the values in `donner/script/QuickJsCallStack.cc`. They depend on the number of local variables
+   in the engine's compiled functions, so do the same after a change of its compiler options. To
+   calculate the value for calls into Donner, search all ways from one function of a script to the next,
+   also those that go through a function twice. A search that keeps only the best way to each function
+   can miss a longer one, so its result is only a lower bound.
+6. Update the version and the text of the license in `third_party/licenses`.
+
+## rules_nodejs
+
+`MODULE.bazel` names the version of `rules_nodejs`, but not the one of Node. Tests that run Node use the
+newest Node 22 that the module lists, which is 22.23.4 in version 6.7.7. After an update, run
+`//donner/script/tests/wasm:script_call_stack_test`. One of its checks calculates with the stack that
+Node needs for a call, so another version of Node can change its result.
 
 ## clang-format
 

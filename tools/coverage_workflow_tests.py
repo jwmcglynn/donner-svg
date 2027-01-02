@@ -106,6 +106,8 @@ class CoverageWorkflowTest(unittest.TestCase):
         self.assertIn('--event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF"', proof)
 
     def test_pull_request_coverage_machinery_is_gone(self):
+        # The reviewed condition for the cache key names the event only to exclude it.
+        text = self.text.replace("github.event_name != 'pull_request'", "")
         for remnant in (
             "pull_request",
             "pr-incremental",
@@ -117,7 +119,7 @@ class CoverageWorkflowTest(unittest.TestCase):
             "concurrency:",
         ):
             with self.subTest(remnant=remnant):
-                self.assertNotIn(remnant, self.text)
+                self.assertNotIn(remnant, text)
 
     def test_build_hands_the_report_to_the_upload_job_as_its_last_step(self):
         build = self._job_body("build")

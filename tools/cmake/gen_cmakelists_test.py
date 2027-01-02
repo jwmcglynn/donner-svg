@@ -1221,15 +1221,17 @@ class QuickjsInEmittedCMakeTest(unittest.TestCase):
             '"SHELL:-include donner/script/QuickJsSymbols.h" -std=gnu11 -w',
             "QJS_DISABLE_OS_CLOCK",
             "QJS_ENABLE_REF_COUNT_SATURATION",
+            'message(FATAL_ERROR "DONNER_SCRIPTING is not supported with Emscripten.',
         ):
             self.assertIn(expected, contents)
+        self.assertNotIn("QuickJsCallStack", contents)
         # The patches are applied in this order.
         self.assertRegex(contents, r"(?s)\n  PATCH_COMMAND [^)]*/third_party/patches/"
                          r"quickjs-check-time-in-built-ins\.patch\"[^)]*\n  COMMAND [^)]*"
                          r"/third_party/patches/quickjs-parse-operators-in-a-loop\.patch\"[^)]*\n"
                          r"  COMMAND [^)]*/third_party/patches/"
                          r"quickjs-keep-limit-error-in-parser\.patch\"")
-        self.assertEqual(contents.count("-DPATCH_FILE="), 3)
+        self.assertEqual(contents.count("-DPATCH_FILE="), 5)
         # The part of upstream that opens files and starts processes.
         self.assertNotIn("quickjs-libc", contents)
 

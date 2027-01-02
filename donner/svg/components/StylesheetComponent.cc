@@ -232,12 +232,16 @@ void StylesheetComponent::installParsedStylesheet(const RcStringOrRef& str,
   rebuildSelectorCaches();
   contentId_ = contentRevision_;
   ownRules_ = std::nullopt;
+  textLacksRules_ = stylesheet.securityStats().rejected;
 }
 
-void StylesheetComponent::replaceRules(const RcStringOrRef& rules) {
-  const RcString elementText = std::move(text);
-  parseStylesheet(rules);
-  ownRules_ = std::exchange(text, elementText);
+StylesheetComponent StylesheetComponent::withRules(const RcStringOrRef& rules) const {
+  StylesheetComponent result = withoutContents();
+  result.disabled = disabled;
+  result.parseStylesheet(rules);
+  result.ownRules_ = std::exchange(result.text, text);
+  result.textLacksRules_ = textLacksRules_;
+  return result;
 }
 
 void StylesheetComponent::resetImports() {
@@ -245,6 +249,7 @@ void StylesheetComponent::resetImports() {
   importOrigins.clear();
   combinedFontFaces.clear();
   importGeneration.reset();
+  importsLackRules_ = false;
 }
 
 bool StylesheetComponent::setMedia(const RcString& value) {
@@ -292,10 +297,12 @@ StylesheetComponent StylesheetComponent::withoutContents() const {
 
 void StylesheetComponent::setImportedStylesheets(std::vector<css::Stylesheet>&& imported,
                                                  std::uint64_t generation,
-                                                 std::vector<StylesheetImportOrigin> origins) {
+                                                 std::vector<StylesheetImportOrigin> origins,
+                                                 bool lackRules) {
   importedStylesheets = std::move(imported);
   importOrigins = std::move(origins);
   importGeneration = generation;
+  importsLackRules_ = lackRules;
   combineFontFaces();
   rebuildSelectorCaches();
 }
