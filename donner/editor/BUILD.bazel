@@ -2014,10 +2014,7 @@ donner_cc_library(
 # INVARIANT: The clipboard interface must stay usable by headless tests without ImGui.
 donner_cc_library(
     name = "clipboard_interface",
-    hdrs = [
-        "ClipboardInterface.h",
-        "InMemoryClipboard.h",
-    ],
+    hdrs = ["ClipboardInterface.h"],
     deps = [],
 )
 

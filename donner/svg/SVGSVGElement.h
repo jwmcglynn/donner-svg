@@ -398,7 +398,8 @@ public:
    *
    * @param rect Rectangle to test, in the space described above.
    * @param referenceElement If set, return only elements that have this element as an ancestor.
-   * @return Matching elements in document order.
+   * @return Matching elements in document order. If the shapes near \p rect are too complex for one
+   *   query, this can include elements that only come near it.
    */
   std::vector<SVGGraphicsElement> getIntersectionList(
       const Box2d& rect, const std::optional<SVGElement>& referenceElement = std::nullopt) const;
@@ -408,7 +409,8 @@ public:
    *
    * @param rect Rectangle to test, in the space described above.
    * @param referenceElement If set, return only elements that have this element as an ancestor.
-   * @return Matching elements in document order.
+   * @return Matching elements in document order. If the shapes are too complex for one query, this
+   *   can miss an element whose path has parts without area outside \p rect.
    */
   std::vector<SVGGraphicsElement> getEnclosureList(
       const Box2d& rect, const std::optional<SVGElement>& referenceElement = std::nullopt) const;

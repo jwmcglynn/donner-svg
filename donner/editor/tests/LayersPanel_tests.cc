@@ -732,8 +732,8 @@ TEST(LayersPanelTest, EyeClickOnVisibilityHiddenRowKeepsEyeClosed) {
   const std::optional<LayerTreeRow> row = FindRow(panel, "rect1");
   ASSERT_TRUE(row.has_value());
   EXPECT_FALSE(row->isVisible)
-      << "the eye toggle writes `display` and cannot clear a `visibility` hide";
-  EXPECT_EQ(row->element.getAttribute("display"), "inline");
+      << "the eye toggle changes `display` and cannot clear a `visibility` hide";
+  EXPECT_THAT(row->element.getAttribute("display"), testing::Eq(std::nullopt));
 }
 
 TEST(LayersPanelTest, RefreshSnapshotPreservesVisibilityRenderInvalidation) {

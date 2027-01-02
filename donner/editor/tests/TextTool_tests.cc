@@ -1384,10 +1384,14 @@ TEST_F(TextToolExistingTextTest, FocusedUseFrameKeepsAuthoredBoxAndOccurrenceStr
   ASSERT_THAT(plainReference, testing::Ne(std::nullopt));
   ASSERT_THAT(strokedReference, testing::Ne(std::nullopt));
   const auto text = source->cast<svg::SVGTextElement>();
-  const auto plainFrame = TextOccurrenceFrameLocal(
-      text, *plainGeometry, text.elementFromWorld() * plainReference->instanceFromSource);
+  const Transform2d documentFromPlainText =
+      text.elementFromWorld() * plainReference->instanceFromSource;
+  const Transform2d documentFromStrokedText =
+      text.elementFromWorld() * strokedReference->instanceFromSource;
+  const auto plainFrame =
+      TextOccurrenceFrameLocal(text, *plainGeometry, documentFromPlainText, BoundsCoverage::Paint);
   const auto strokedFrame = TextOccurrenceFrameLocal(
-      text, *strokedGeometry, text.elementFromWorld() * strokedReference->instanceFromSource);
+      text, *strokedGeometry, documentFromStrokedText, BoundsCoverage::Paint);
   ASSERT_THAT(plainFrame, testing::Ne(std::nullopt));
   ASSERT_THAT(strokedFrame, testing::Ne(std::nullopt));
 
@@ -1395,6 +1399,11 @@ TEST_F(TextToolExistingTextTest, FocusedUseFrameKeepsAuthoredBoxAndOccurrenceStr
   EXPECT_TRUE(plainFrame->contains(Vector2d(32, 30)));
   EXPECT_GT(strokedFrame->width(), plainFrame->width());
   EXPECT_GT(strokedFrame->height(), plainFrame->height());
+
+  const auto plainShape = TextOccurrenceFrameLocal(text, *plainGeometry, documentFromPlainText);
+  ASSERT_THAT(plainShape, testing::Ne(std::nullopt));
+  EXPECT_THAT(TextOccurrenceFrameLocal(text, *strokedGeometry, documentFromStrokedText),
+              testing::Optional(*plainShape));
 }
 
 TEST_F(TextToolExistingTextTest, FocusedUseEmptyLineUsesOccurrenceLeadingAndHeight) {
