@@ -24,6 +24,7 @@ std::string_view TextureFormatName(TextureFormat value) {
     case TextureFormat::BGRA8Unorm: return "BGRA8Unorm";
     case TextureFormat::R8Unorm: return "R8Unorm";
     case TextureFormat::RGBA32Float: return "RGBA32Float";
+    case TextureFormat::Depth32Float: return "Depth32Float";
   }
   return "Unknown";
 }
@@ -321,6 +322,14 @@ Result<RenderPassEncoder*> CommandEncoder::beginRenderPass(const RenderPassDescr
       return fail(std::move(viewedTexture).error()).error();
     }
     const TextureDescriptor& textureDescriptor = viewedTexture.result()->descriptor;
+    if (IsDepthTextureFormat(textureDescriptor.format)) {
+      return fail(Err(GpuErrorType::InvalidDescriptor,
+                      std::format("beginRenderPass: color attachment {} view \"{}\" has depth "
+                                  "format {}",
+                                  i, viewRecord.result()->descriptor.label.str(),
+                                  TextureFormatName(textureDescriptor.format))))
+          .error();
+    }
     attachmentFormats.push_back(textureDescriptor.format);
 
     if (!HasAllFlags(textureDescriptor.usage, TextureUsage::RenderAttachment)) {
@@ -349,9 +358,80 @@ Result<RenderPassEncoder*> CommandEncoder::beginRenderPass(const RenderPassDescr
     }
   }
 
+  std::optional<TextureFormat> depthStencilFormat;
+  if (descriptor.depthStencilAttachment) {
+    const RenderPassDepthStencilAttachment& depthAttachment = *descriptor.depthStencilAttachment;
+    auto viewRecord =
+        device_->resolve(device_->textureViews_, depthAttachment.view, TextureViewTag::kName);
+    if (viewRecord.hasError()) {
+      return fail(std::move(viewRecord).error()).error();
+    }
+    const ResourceIdentity textureIdentity = viewRecord.result()->textureIdentity;
+    for (const ResourceIdentity& seenTexture : seenTextures) {
+      if (seenTexture == textureIdentity) {
+        return fail(Err(GpuErrorType::InvalidDescriptor,
+                        std::format("beginRenderPass: depth attachment texture viewed by \"{}\" "
+                                    "also appears as a color attachment of the same pass",
+                                    viewRecord.result()->descriptor.label.str())))
+            .error();
+      }
+    }
+    seenTextures.push_back(textureIdentity);
+
+    if (!IsKnownEnumValue(depthAttachment.depthLoadOp)) {
+      return fail(Err(GpuErrorType::InvalidDescriptor,
+                      std::format("beginRenderPass: depth attachment has an unknown depthLoadOp {}",
+                                  static_cast<uint32_t>(depthAttachment.depthLoadOp))))
+          .error();
+    }
+    if (!IsKnownEnumValue(depthAttachment.depthStoreOp)) {
+      return fail(
+                 Err(GpuErrorType::InvalidDescriptor,
+                     std::format("beginRenderPass: depth attachment has an unknown depthStoreOp {}",
+                                 static_cast<uint32_t>(depthAttachment.depthStoreOp))))
+          .error();
+    }
+    if (!std::isfinite(depthAttachment.depthClearValue) || depthAttachment.depthClearValue < 0.0f ||
+        depthAttachment.depthClearValue > 1.0f) {
+      return fail(Err(GpuErrorType::InvalidDescriptor,
+                      "beginRenderPass: depthClearValue must be finite and in [0, 1]"))
+          .error();
+    }
+    auto viewedTexture = device_->resolveViewedTexture(*viewRecord.result());
+    if (viewedTexture.hasError()) {
+      return fail(std::move(viewedTexture).error()).error();
+    }
+    const TextureDescriptor& textureDescriptor = viewedTexture.result()->descriptor;
+    if (!IsDepthTextureFormat(textureDescriptor.format)) {
+      return fail(Err(GpuErrorType::InvalidDescriptor,
+                      std::format("beginRenderPass: depth attachment view \"{}\" has non-depth "
+                                  "format {}",
+                                  viewRecord.result()->descriptor.label.str(),
+                                  TextureFormatName(textureDescriptor.format))))
+          .error();
+    }
+    if (!HasAllFlags(textureDescriptor.usage, TextureUsage::RenderAttachment)) {
+      return fail(Err(GpuErrorType::UsageMismatch,
+                      std::format("beginRenderPass: depth attachment view \"{}\" lacks the "
+                                  "RenderAttachment usage",
+                                  viewRecord.result()->descriptor.label.str())))
+          .error();
+    }
+    if (!(textureDescriptor.size == passExtent)) {
+      return fail(Err(GpuErrorType::InvalidDescriptor,
+                      std::format("beginRenderPass: depth attachment extent {}x{} differs from "
+                                  "color attachment extent {}x{}",
+                                  textureDescriptor.size.width, textureDescriptor.size.height,
+                                  passExtent.width, passExtent.height)))
+          .error();
+    }
+    depthStencilFormat = textureDescriptor.format;
+  }
+
   activePass_ = PassKind::Render;
   passExtent_ = passExtent;
   passAttachmentFormats_ = std::move(attachmentFormats);
+  passDepthStencilFormat_ = depthStencilFormat;
   resetPassBindings();
   passAttachmentTextures_ = std::move(seenTextures);
   commands_.push_back(BeginRenderPassCommand{descriptor});
@@ -389,6 +469,21 @@ Status CommandEncoder::passSetPipeline(const RenderPipeline& pipeline) {
                                   i, TextureFormatName(targets[i].format),
                                   TextureFormatName(passAttachmentFormats_[i]))));
     }
+  }
+  const std::optional<DepthStencilState>& pipelineDepth = record.result()->descriptor.depthStencil;
+  if (pipelineDepth.has_value() != passDepthStencilFormat_.has_value()) {
+    return fail(Err(GpuErrorType::InvalidState,
+                    pipelineDepth.has_value()
+                        ? "setPipeline: pipeline requires a depth attachment but the pass has none"
+                        : "setPipeline: pass has a depth attachment but the pipeline declares "
+                          "no depthStencil state"));
+  }
+  if (pipelineDepth.has_value() && pipelineDepth->format != *passDepthStencilFormat_) {
+    return fail(Err(GpuErrorType::InvalidState,
+                    std::format("setPipeline: depth format does not match the pass depth "
+                                "attachment format ({} vs {})",
+                                TextureFormatName(pipelineDepth->format),
+                                TextureFormatName(*passDepthStencilFormat_))));
   }
 
   currentPipeline_ =

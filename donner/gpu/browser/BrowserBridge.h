@@ -133,6 +133,13 @@ struct BrowserColorTarget {
   uint32_t writeMaskBits = 0;        //!< Encoded \ref ColorWriteMask.
 };
 
+/// Depth-stencil state of a render pipeline, with its format and compare operator encoded.
+struct BrowserDepthStencilState {
+  uint32_t formatCode = 0;        //!< Encoded depth \ref TextureFormat.
+  bool depthWriteEnabled = true;  //!< Whether passing fragments write depth.
+  uint32_t depthCompareCode = 0;  //!< Encoded \ref CompareFunction.
+};
+
 /// A render pipeline, with every referenced object named by identifier.
 struct BrowserRenderPipelineRequest {
   BrowserObjectId layoutId = kNoBrowserObject;           //!< Pipeline layout.
@@ -145,6 +152,7 @@ struct BrowserRenderPipelineRequest {
   std::vector<BrowserColorTarget> colorTargets;          //!< Color targets.
   uint32_t topologyCode = 0;                             //!< Encoded \ref PrimitiveTopology.
   uint32_t cullModeCode = 0;                             //!< Encoded \ref CullMode.
+  std::optional<BrowserDepthStencilState> depthStencil;  //!< Optional depth-stencil state.
 };
 
 /// A compute pipeline, with every referenced object named by identifier.
@@ -160,6 +168,14 @@ struct BrowserColorAttachment {
   uint32_t loadOpCode = 0;                    //!< Encoded \ref LoadOp.
   uint32_t storeOpCode = 0;                   //!< Encoded \ref StoreOp.
   std::array<double, 4> clearColor = {};      //!< Premultiplied RGBA clear color.
+};
+
+/// Depth attachment of a render pass, naming its view by identifier.
+struct BrowserDepthStencilAttachment {
+  BrowserObjectId viewId = kNoBrowserObject;  //!< Depth attachment view.
+  uint32_t loadOpCode = 0;                    //!< Encoded depth \ref LoadOp.
+  uint32_t storeOpCode = 0;                   //!< Encoded depth \ref StoreOp.
+  float clearDepth = 1.0f;                    //!< Depth clear value in [0, 1].
 };
 
 /// A rectangular region of texels, for the copy operations.
@@ -487,8 +503,9 @@ public:
                                           uint32_t commandBufferIndex) = 0;
 
   /// Begins a render pass. @param colorAttachments Attachments of the pass.
-  virtual BridgeStatus beginRenderPass(
-      std::span<const BrowserColorAttachment> colorAttachments) = 0;
+  virtual BridgeStatus beginRenderPass(std::span<const BrowserColorAttachment> colorAttachments,
+                                       const std::optional<BrowserDepthStencilAttachment>&
+                                           depthStencilAttachment = std::nullopt) = 0;
 
   /// Ends the open render pass.
   virtual BridgeStatus endRenderPass() = 0;

@@ -21,7 +21,8 @@ constexpr VkPipelineStageFlags kSampledReadStages = VK_PIPELINE_STAGE_VERTEX_SHA
 /// strictly more than the hazard requires.
 constexpr VkAccessFlags kWriteAccessMask =
     VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
-    VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_WRITE_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT |
+    VK_ACCESS_HOST_WRITE_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
 
 /// Whether this component is the one that put a texture in \p layout. A layout it never produces
 /// came from somewhere it does not model, so a transition out of it cannot claim to know what
@@ -31,6 +32,7 @@ bool IsTrackedLayout(VkImageLayout layout) {
     case VK_IMAGE_LAYOUT_UNDEFINED:
     case VK_IMAGE_LAYOUT_GENERAL:
     case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
+    case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:
     case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
     case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
     case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL: return true;
@@ -45,6 +47,7 @@ std::ostream& operator<<(std::ostream& os, TextureUsageKind value) {
   switch (value) {
     case TextureUsageKind::Undefined: return os << "Undefined";
     case TextureUsageKind::ColorAttachment: return os << "ColorAttachment";
+    case TextureUsageKind::DepthStencilAttachment: return os << "DepthStencilAttachment";
     case TextureUsageKind::SampledRead: return os << "SampledRead";
     case TextureUsageKind::StorageWrite: return os << "StorageWrite";
     case TextureUsageKind::TransferRead: return os << "TransferRead";
@@ -95,6 +98,8 @@ VkImageLayout LayoutForUsage(TextureUsageKind usage) {
   switch (usage) {
     case TextureUsageKind::Undefined: return VK_IMAGE_LAYOUT_UNDEFINED;
     case TextureUsageKind::ColorAttachment: return VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    case TextureUsageKind::DepthStencilAttachment:
+      return VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
     case TextureUsageKind::SampledRead: return VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     case TextureUsageKind::StorageWrite: return VK_IMAGE_LAYOUT_GENERAL;
     case TextureUsageKind::TransferRead: return VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
@@ -112,6 +117,12 @@ TextureSyncState StateAfterUsage(TextureUsageKind usage) {
       return TextureSyncState{
           VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
           VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT};
+    case TextureUsageKind::DepthStencilAttachment:
+      return TextureSyncState{
+          VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+          VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+          VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+              VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT};
     case TextureUsageKind::SampledRead:
       return TextureSyncState{VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, kSampledReadStages,
                               VK_ACCESS_SHADER_READ_BIT};

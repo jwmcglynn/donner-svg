@@ -42,6 +42,7 @@ std::ostream& operator<<(std::ostream& os, TextureFormat value) {
     case TextureFormat::BGRA8Unorm: return os << "BGRA8Unorm";
     case TextureFormat::R8Unorm: return os << "R8Unorm";
     case TextureFormat::RGBA32Float: return os << "RGBA32Float";
+    case TextureFormat::Depth32Float: return os << "Depth32Float";
   }
   return os << "Unknown";
 }
@@ -134,6 +135,20 @@ std::ostream& operator<<(std::ostream& os, CullMode value) {
   switch (value) {
     case CullMode::None: return os << "None";
     case CullMode::Back: return os << "Back";
+  }
+  return os << "Unknown";
+}
+
+std::ostream& operator<<(std::ostream& os, CompareFunction value) {
+  switch (value) {
+    case CompareFunction::Never: return os << "Never";
+    case CompareFunction::Less: return os << "Less";
+    case CompareFunction::Equal: return os << "Equal";
+    case CompareFunction::LessEqual: return os << "LessEqual";
+    case CompareFunction::Greater: return os << "Greater";
+    case CompareFunction::NotEqual: return os << "NotEqual";
+    case CompareFunction::GreaterEqual: return os << "GreaterEqual";
+    case CompareFunction::Always: return os << "Always";
   }
   return os << "Unknown";
 }
@@ -321,7 +336,8 @@ bool IsKnownEnumValue(TextureFormat value) {
     case TextureFormat::RGBA8Unorm:
     case TextureFormat::BGRA8Unorm:
     case TextureFormat::R8Unorm:
-    case TextureFormat::RGBA32Float: return true;
+    case TextureFormat::RGBA32Float:
+    case TextureFormat::Depth32Float: return true;
   }
   return false;
 }
@@ -379,6 +395,20 @@ bool IsKnownEnumValue(CullMode value) {
   switch (value) {
     case CullMode::None:
     case CullMode::Back: return true;
+  }
+  return false;
+}
+
+bool IsKnownEnumValue(CompareFunction value) {
+  switch (value) {
+    case CompareFunction::Never:
+    case CompareFunction::Less:
+    case CompareFunction::Equal:
+    case CompareFunction::LessEqual:
+    case CompareFunction::Greater:
+    case CompareFunction::NotEqual:
+    case CompareFunction::GreaterEqual:
+    case CompareFunction::Always: return true;
   }
   return false;
 }
@@ -467,7 +497,8 @@ bool IsValidBitmask(ColorWriteMask value) {
 uint32_t TextureFormatBytesPerTexel(TextureFormat format) {
   switch (format) {
     case TextureFormat::RGBA8Unorm:
-    case TextureFormat::BGRA8Unorm: return 4;
+    case TextureFormat::BGRA8Unorm:
+    case TextureFormat::Depth32Float: return 4;
     case TextureFormat::R8Unorm: return 1;
     case TextureFormat::RGBA32Float: return 16;
   }

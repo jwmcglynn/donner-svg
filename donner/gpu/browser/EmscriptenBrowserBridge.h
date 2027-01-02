@@ -100,7 +100,9 @@ public:
                             const BrowserCopyRegion& region) override;
 
   BridgeStatus beginCommandBuffer(uint64_t submissionSerial, uint32_t commandBufferIndex) override;
-  BridgeStatus beginRenderPass(std::span<const BrowserColorAttachment> colorAttachments) override;
+  BridgeStatus beginRenderPass(std::span<const BrowserColorAttachment> colorAttachments,
+                               const std::optional<BrowserDepthStencilAttachment>&
+                                   depthStencilAttachment = std::nullopt) override;
   BridgeStatus endRenderPass() override;
   BridgeStatus beginComputePass() override;
   BridgeStatus endComputePass() override;

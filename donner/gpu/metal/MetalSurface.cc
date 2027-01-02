@@ -33,7 +33,8 @@ std::optional<MTL::PixelFormat> PresentationPixelFormat(TextureFormat format) {
     case TextureFormat::BGRA8Unorm: return MTL::PixelFormatBGRA8Unorm;
     case TextureFormat::RGBA8Unorm:
     case TextureFormat::R8Unorm:
-    case TextureFormat::RGBA32Float: return std::nullopt;
+    case TextureFormat::RGBA32Float:
+    case TextureFormat::Depth32Float: return std::nullopt;
   }
   return std::nullopt;
 }

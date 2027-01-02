@@ -41,6 +41,7 @@ std::string_view TextureFormatName(TextureFormat value) {
     case TextureFormat::BGRA8Unorm: return "BGRA8Unorm";
     case TextureFormat::R8Unorm: return "R8Unorm";
     case TextureFormat::RGBA32Float: return "RGBA32Float";
+    case TextureFormat::Depth32Float: return "Depth32Float";
   }
   return "Unknown";
 }
@@ -108,11 +109,15 @@ Status ValidateSamplerDescriptor(const SamplerDescriptor& descriptor) {
   return OkStatus();
 }
 
-/// Keeps floating-point filter intermediates out of rendering and presentation.
+/// Keeps floating-point filter intermediates and depth buffers out of color render targets.
 Status ValidateRenderTargetFormat(TextureFormat format) {
   if (format == TextureFormat::RGBA32Float) {
     return Err(GpuErrorType::Unsupported,
                "RGBA32Float supports sampled/storage textures and copies, not render targets");
+  }
+  if (IsDepthTextureFormat(format)) {
+    return Err(GpuErrorType::Unsupported,
+               "Depth32Float supports depth attachments only, not color render targets");
   }
   return OkStatus();
 }
@@ -126,7 +131,12 @@ Status ValidateTextureDescriptor(const TextureDescriptor& descriptor) {
       status.hasError()) {
     return status;
   }
-  if (HasAllFlags(descriptor.usage, TextureUsage::RenderAttachment)) {
+  if (IsDepthTextureFormat(descriptor.format)) {
+    if (descriptor.usage != TextureUsage::RenderAttachment) {
+      return Err(GpuErrorType::Unsupported,
+                 "Depth32Float textures support only TextureUsage::RenderAttachment");
+    }
+  } else if (HasAllFlags(descriptor.usage, TextureUsage::RenderAttachment)) {
     if (Status status = ValidateRenderTargetFormat(descriptor.format); status.hasError()) {
       return status;
     }
@@ -366,6 +376,22 @@ Status ValidateRenderPipelineDescriptor(const RenderPipelineDescriptor& descript
                std::format("RenderPipelineDescriptor.multisampleCount {} is not supported; only "
                            "1 sample per pixel is available",
                            descriptor.multisampleCount));
+  }
+  if (descriptor.depthStencil) {
+    if (Status status = CheckEnum(descriptor.depthStencil->format, "DepthStencilState.format");
+        status.hasError()) {
+      return std::move(status).error();
+    }
+    if (!IsDepthTextureFormat(descriptor.depthStencil->format)) {
+      return Err(GpuErrorType::InvalidDescriptor,
+                 std::format("DepthStencilState.format {} is not a depth format",
+                             TextureFormatName(descriptor.depthStencil->format)));
+    }
+    if (Status status =
+            CheckEnum(descriptor.depthStencil->depthCompare, "DepthStencilState.depthCompare");
+        status.hasError()) {
+      return std::move(status).error();
+    }
   }
   return OkStatus();
 }
@@ -2516,6 +2542,16 @@ Status Device::checkSubmissionRenderPass(const RenderPassDescriptor& descriptor,
     const ResourceIdentity viewIdentity{attachment.view.slotIndex(), attachment.view.generation()};
     if (Status attachmentStatus =
             checkSubmissionTextureView(viewIdentity, "render pass attachment", uses);
+        attachmentStatus.hasError()) {
+      return attachmentStatus;
+    }
+  }
+  if (descriptor.depthStencilAttachment) {
+    const RenderPassDepthStencilAttachment& depthAttachment = *descriptor.depthStencilAttachment;
+    const ResourceIdentity viewIdentity{depthAttachment.view.slotIndex(),
+                                        depthAttachment.view.generation()};
+    if (Status attachmentStatus =
+            checkSubmissionTextureView(viewIdentity, "render pass depth attachment", uses);
         attachmentStatus.hasError()) {
       return attachmentStatus;
     }

@@ -56,6 +56,7 @@ std::optional<uint32_t> WireTextureFormat(TextureFormat value) {
     case TextureFormat::BGRA8Unorm: return 2;
     case TextureFormat::R8Unorm: return 3;
     case TextureFormat::RGBA32Float: return 4;
+    case TextureFormat::Depth32Float: return 5;
   }
   return std::nullopt;
 }
@@ -180,6 +181,20 @@ std::optional<uint32_t> WireCullMode(CullMode value) {
   switch (value) {
     case CullMode::None: return 1;
     case CullMode::Back: return 2;
+  }
+  return std::nullopt;
+}
+
+std::optional<uint32_t> WireCompareFunction(CompareFunction value) {
+  switch (value) {
+    case CompareFunction::Never: return 1;
+    case CompareFunction::Less: return 2;
+    case CompareFunction::Equal: return 3;
+    case CompareFunction::LessEqual: return 4;
+    case CompareFunction::Greater: return 5;
+    case CompareFunction::NotEqual: return 6;
+    case CompareFunction::GreaterEqual: return 7;
+    case CompareFunction::Always: return 8;
   }
   return std::nullopt;
 }
@@ -352,8 +367,9 @@ void AppendDecoded(std::optional<Enum> (*decode)(uint32_t), std::vector<uint32_t
 
 /// Appends the texel format and the four usage masks. @param table Table being built.
 void AppendFormatAndUsageCodes(std::vector<uint32_t>& table) {
-  for (const TextureFormat value : {TextureFormat::RGBA8Unorm, TextureFormat::BGRA8Unorm,
-                                    TextureFormat::R8Unorm, TextureFormat::RGBA32Float}) {
+  for (const TextureFormat value :
+       {TextureFormat::RGBA8Unorm, TextureFormat::BGRA8Unorm, TextureFormat::R8Unorm,
+        TextureFormat::RGBA32Float, TextureFormat::Depth32Float}) {
     AppendCode(WireTextureFormat(value), table);
   }
   for (const TextureUsage value :
@@ -404,6 +420,12 @@ void AppendPipelineCodes(std::vector<uint32_t>& table) {
   }
   for (const CullMode value : {CullMode::None, CullMode::Back}) {
     AppendCode(WireCullMode(value), table);
+  }
+  for (const CompareFunction value :
+       {CompareFunction::Never, CompareFunction::Less, CompareFunction::Equal,
+        CompareFunction::LessEqual, CompareFunction::Greater, CompareFunction::NotEqual,
+        CompareFunction::GreaterEqual, CompareFunction::Always}) {
+    AppendCode(WireCompareFunction(value), table);
   }
   for (const BlendFactor value : {BlendFactor::Zero, BlendFactor::One, BlendFactor::SrcAlpha,
                                   BlendFactor::OneMinusSrcAlpha, BlendFactor::OneMinusDstAlpha}) {

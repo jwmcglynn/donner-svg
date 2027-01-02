@@ -1086,5 +1086,91 @@ TEST_F(CommandEncoderTests, ReadbackExtentAndOffsetCannotOverflowOrEscapeTheSour
               IsGpuErrorWithMessage(GpuErrorType::OutOfBounds, HasSubstr("overflows")));
 }
 
+TEST_F(CommandEncoderTests, DepthAttachmentValidationAndPipelineMatching) {
+  const Texture depthTex = GetResultOrFail(device_.createTexture(TextureDescriptor{
+      "depth", Extent2d{4, 4}, TextureFormat::Depth32Float, TextureUsage::RenderAttachment}));
+  const TextureView depthView =
+      GetResultOrFail(device_.createTextureView(depthTex, TextureViewDescriptor{"depth-view"}));
+  const Texture wrongExtentDepth = GetResultOrFail(device_.createTexture(TextureDescriptor{
+      "depth-big", Extent2d{8, 8}, TextureFormat::Depth32Float, TextureUsage::RenderAttachment}));
+  const TextureView wrongExtentView = GetResultOrFail(
+      device_.createTextureView(wrongExtentDepth, TextureViewDescriptor{"depth-big-view"}));
+
+  RenderPipelineDescriptor depthPipeDesc = solidPipelineDescriptor();
+  depthPipeDesc.depthStencil =
+      DepthStencilState{TextureFormat::Depth32Float, true, CompareFunction::Less};
+  const RenderPipeline depthPipeline = GetResultOrFail(device_.createRenderPipeline(depthPipeDesc));
+
+  // Depth texture cannot be used as a color attachment.
+  {
+    auto enc = GetResultOrFail(device_.createCommandEncoder());
+    EXPECT_THAT(
+        enc->beginRenderPass(RenderPassDescriptor{
+            "bad-color",
+            {RenderPassColorAttachment{depthView, LoadOp::Clear, StoreOp::Store, {0, 0, 0, 0}}}}),
+        IsGpuError(GpuErrorType::InvalidDescriptor));
+  }
+  // Color texture cannot be used as a depth attachment.
+  {
+    auto enc = GetResultOrFail(device_.createCommandEncoder());
+    EXPECT_THAT(
+        enc->beginRenderPass(RenderPassDescriptor{
+            "bad-depth",
+            {RenderPassColorAttachment{targetView_, LoadOp::Clear, StoreOp::Store, {0, 0, 0, 0}}},
+            RenderPassDepthStencilAttachment{targetView_, LoadOp::Clear, StoreOp::Store, 1.0f}}),
+        IsGpuError(GpuErrorType::InvalidDescriptor));
+  }
+  // Depth attachment extent must match color attachments.
+  {
+    auto enc = GetResultOrFail(device_.createCommandEncoder());
+    EXPECT_THAT(
+        enc->beginRenderPass(RenderPassDescriptor{
+            "bad-extent",
+            {RenderPassColorAttachment{targetView_, LoadOp::Clear, StoreOp::Store, {0, 0, 0, 0}}},
+            RenderPassDepthStencilAttachment{wrongExtentView, LoadOp::Clear, StoreOp::Store,
+                                             1.0f}}),
+        IsGpuError(GpuErrorType::InvalidDescriptor));
+  }
+  // Depth clear value outside [0, 1] is refused.
+  {
+    auto enc = GetResultOrFail(device_.createCommandEncoder());
+    EXPECT_THAT(
+        enc->beginRenderPass(RenderPassDescriptor{
+            "bad-clear",
+            {RenderPassColorAttachment{targetView_, LoadOp::Clear, StoreOp::Store, {0, 0, 0, 0}}},
+            RenderPassDepthStencilAttachment{depthView, LoadOp::Clear, StoreOp::Store, 1.5f}}),
+        IsGpuError(GpuErrorType::InvalidDescriptor));
+  }
+  // Pipeline with depthStencil is rejected in a pass without depth attachment.
+  {
+    auto enc = GetResultOrFail(device_.createCommandEncoder());
+    RenderPassEncoder* pass = GetResultOrFail(enc->beginRenderPass(RenderPassDescriptor{
+        "no-depth",
+        {RenderPassColorAttachment{targetView_, LoadOp::Clear, StoreOp::Store, {0, 0, 0, 0}}}}));
+    EXPECT_THAT(pass->setPipeline(depthPipeline), IsGpuError(GpuErrorType::InvalidState));
+  }
+  // Pipeline without depthStencil is rejected in a pass with depth attachment.
+  {
+    auto enc = GetResultOrFail(device_.createCommandEncoder());
+    RenderPassEncoder* pass = GetResultOrFail(enc->beginRenderPass(RenderPassDescriptor{
+        "with-depth",
+        {RenderPassColorAttachment{targetView_, LoadOp::Clear, StoreOp::Store, {0, 0, 0, 0}}},
+        RenderPassDepthStencilAttachment{depthView, LoadOp::Clear, StoreOp::Store, 1.0f}}));
+    EXPECT_THAT(pass->setPipeline(pipeline_), IsGpuError(GpuErrorType::InvalidState));
+  }
+  // Matching depth pass and depth pipeline succeeds and submits.
+  {
+    auto enc = GetResultOrFail(device_.createCommandEncoder());
+    RenderPassEncoder* pass = GetResultOrFail(enc->beginRenderPass(RenderPassDescriptor{
+        "ok-depth",
+        {RenderPassColorAttachment{targetView_, LoadOp::Clear, StoreOp::Store, {0, 0, 0, 0}}},
+        RenderPassDepthStencilAttachment{depthView, LoadOp::Clear, StoreOp::Store, 1.0f}}));
+    EXPECT_THAT(pass->setPipeline(depthPipeline), IsOk());
+    EXPECT_THAT(pass->end(), IsOk());
+    CommandBuffer cmd = GetResultOrFail(enc->finish());
+    EXPECT_THAT(device_.submit(std::move(cmd)), IsOk());
+  }
+}
+
 }  // namespace
 }  // namespace donner::gpu

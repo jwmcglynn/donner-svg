@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- Stylized winter compass / tile ring decal -->
+  <circle cx="128" cy="128" r="106" fill="#d9ecff" fill-opacity="0.65" stroke="#2f4875" stroke-width="10"/>
+  <circle cx="128" cy="128" r="76" fill="none" stroke="#4c73b0" stroke-width="8" stroke-dasharray="22 14"/>
+  <polygon points="128,38 146,110 218,128 146,146 128,218 110,146 38,128 110,110"
+           fill="#5c9ce6" stroke="#24293d" stroke-width="8" stroke-linejoin="round"/>
+  <circle cx="128" cy="128" r="18" fill="#f7f9fc" stroke="#24293d" stroke-width="7"/>
+</svg>

@@ -79,13 +79,19 @@ constexpr bool HasAllFlags(T value, T flags) {
   return (value & flags) == flags;
 }
 
-/// Texture formats used by Donner render targets, masks, and image uploads.
+/// Texture formats used by Donner render targets, masks, depth buffers, and image uploads.
 enum class TextureFormat : uint8_t {
-  RGBA8Unorm,   //!< 8-bit RGBA, unsigned normalized. Default render target format.
-  BGRA8Unorm,   //!< 8-bit BGRA, unsigned normalized. Editor surface format.
-  R8Unorm,      //!< 8-bit single channel. Coverage / clip-mask textures.
-  RGBA32Float,  //!< 32-bit float RGBA. Filter intermediates.
+  RGBA8Unorm,    //!< 8-bit RGBA, unsigned normalized. Default render target format.
+  BGRA8Unorm,    //!< 8-bit BGRA, unsigned normalized. Editor surface format.
+  R8Unorm,       //!< 8-bit single channel. Coverage / clip-mask textures.
+  RGBA32Float,   //!< 32-bit float RGBA. Filter intermediates.
+  Depth32Float,  //!< 32-bit float depth buffer for render passes.
 };
+
+/// Returns true if \p format is a depth texture format. @param format Texture format.
+constexpr bool IsDepthTextureFormat(TextureFormat format) {
+  return format == TextureFormat::Depth32Float;
+}
 
 /// Texture usage flags. Combinable with `|`.
 enum class TextureUsage : uint32_t {
@@ -370,6 +376,18 @@ enum class CullMode : uint8_t {
   Back,  //!< Cull back faces.
 };
 
+/// Comparison operator for depth testing.
+enum class CompareFunction : uint8_t {
+  Never,         //!< Never passes.
+  Less,          //!< Passes when incoming depth is less than stored depth.
+  Equal,         //!< Passes when incoming depth equals stored depth.
+  LessEqual,     //!< Passes when incoming depth is less than or equal to stored depth.
+  Greater,       //!< Passes when incoming depth is greater than stored depth.
+  NotEqual,      //!< Passes when incoming depth differs from stored depth.
+  GreaterEqual,  //!< Passes when incoming depth is greater than or equal to stored depth.
+  Always,        //!< Always passes.
+};
+
 /// Blend factors used by Donner pipelines (premultiplied-alpha compositing).
 enum class BlendFactor : uint8_t {
   Zero,              //!< Factor 0.
@@ -443,6 +461,8 @@ std::ostream& operator<<(std::ostream& os, PrimitiveTopology value);
 /// Ostream output operator. @param os Output stream. @param value Value to output.
 std::ostream& operator<<(std::ostream& os, CullMode value);
 /// Ostream output operator. @param os Output stream. @param value Value to output.
+std::ostream& operator<<(std::ostream& os, CompareFunction value);
+/// Ostream output operator. @param os Output stream. @param value Value to output.
 std::ostream& operator<<(std::ostream& os, BlendFactor value);
 /// Ostream output operator. @param os Output stream. @param value Value to output.
 std::ostream& operator<<(std::ostream& os, BlendOperation value);
@@ -497,6 +517,8 @@ bool IsKnownEnumValue(IndexFormat value);
 bool IsKnownEnumValue(PrimitiveTopology value);
 /// Returns true if \p value is a known enumerator. @param value Value to check.
 bool IsKnownEnumValue(CullMode value);
+/// Returns true if \p value is a known enumerator. @param value Value to check.
+bool IsKnownEnumValue(CompareFunction value);
 /// Returns true if \p value is a known enumerator. @param value Value to check.
 bool IsKnownEnumValue(BlendFactor value);
 /// Returns true if \p value is a known enumerator. @param value Value to check.
@@ -799,6 +821,13 @@ struct ComputePassDescriptor {
   RcString label;  //!< Pass debug label.
 };
 
+/// Depth-buffer configuration of a \ref RenderPipelineDescriptor.
+struct DepthStencilState {
+  TextureFormat format = TextureFormat::Depth32Float;    //!< Depth attachment format.
+  bool depthWriteEnabled = true;                         //!< Whether passing fragments write depth.
+  CompareFunction depthCompare = CompareFunction::Less;  //!< Depth comparison operator.
+};
+
 /// Descriptor for `Device::createRenderPipeline`.
 struct RenderPipelineDescriptor {
   RcString label;                                                //!< Debug label.
@@ -809,6 +838,7 @@ struct RenderPipelineDescriptor {
   CullMode cullMode = CullMode::None;                            //!< Face culling mode.
   uint32_t multisampleCount = 1;  //!< Samples per pixel. Must be 1: the runtime resolves
                                   //!< coverage analytically instead of by multisampling.
+  std::optional<DepthStencilState> depthStencil;  //!< Optional depth test/write configuration.
 };
 
 /// One color attachment of a \ref RenderPassDescriptor.
@@ -820,11 +850,22 @@ struct RenderPassColorAttachment {
   std::array<double, 4> clearColor = {};  //!< Premultiplied RGBA clear color (loadOp Clear).
 };
 
+/// Depth attachment of a \ref RenderPassDescriptor.
+struct RenderPassDepthStencilAttachment {
+  TextureViewRef view;                    //!< Depth attachment view. Texture must have a depth
+                                          //!< format and \ref TextureUsage::RenderAttachment.
+  LoadOp depthLoadOp = LoadOp::Clear;     //!< Depth load operation.
+  StoreOp depthStoreOp = StoreOp::Store;  //!< Depth store operation.
+  float depthClearValue = 1.0f;           //!< Depth clear value in [0, 1] (depthLoadOp Clear).
+};
+
 /// Descriptor for `CommandEncoder::beginRenderPass`.
 struct RenderPassDescriptor {
   RcString label;                                           //!< Pass debug label.
   std::vector<RenderPassColorAttachment> colorAttachments;  //!< Attachments. Must be nonempty and
                                                             //!< share one extent.
+  std::optional<RenderPassDepthStencilAttachment>
+      depthStencilAttachment;  //!< Optional depth attachment sharing the pass extent.
 };
 
 /// Source texture of a texture-to-buffer copy. Copies start at texel (0, 0).

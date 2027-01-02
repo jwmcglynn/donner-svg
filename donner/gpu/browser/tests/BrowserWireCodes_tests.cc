@@ -83,6 +83,7 @@ TEST(BrowserWireCodes, EncodesEveryTextureFormat) {
   EXPECT_THAT(WireTextureFormat(TextureFormat::BGRA8Unorm), Optional(Eq(2u)));
   EXPECT_THAT(WireTextureFormat(TextureFormat::R8Unorm), Optional(Eq(3u)));
   EXPECT_THAT(WireTextureFormat(TextureFormat::RGBA32Float), Optional(Eq(4u)));
+  EXPECT_THAT(WireTextureFormat(TextureFormat::Depth32Float), Optional(Eq(5u)));
 }
 
 TEST(BrowserWireCodes, RefusesAnEnumeratorThisProtocolHasNoNameFor) {
@@ -135,6 +136,15 @@ TEST(BrowserWireCodes, EncodesTheRemainingDescriptorEnumerations) {
   EXPECT_THAT(WirePrimitiveTopology(PrimitiveTopology::TriangleStrip), Optional(Eq(2u)));
   EXPECT_THAT(WireCullMode(CullMode::None), Optional(Eq(1u)));
   EXPECT_THAT(WireCullMode(CullMode::Back), Optional(Eq(2u)));
+  EXPECT_THAT(WireCompareFunction(CompareFunction::Never), Optional(Eq(1u)));
+  EXPECT_THAT(WireCompareFunction(CompareFunction::Less), Optional(Eq(2u)));
+  EXPECT_THAT(WireCompareFunction(CompareFunction::Equal), Optional(Eq(3u)));
+  EXPECT_THAT(WireCompareFunction(CompareFunction::LessEqual), Optional(Eq(4u)));
+  EXPECT_THAT(WireCompareFunction(CompareFunction::Greater), Optional(Eq(5u)));
+  EXPECT_THAT(WireCompareFunction(CompareFunction::NotEqual), Optional(Eq(6u)));
+  EXPECT_THAT(WireCompareFunction(CompareFunction::GreaterEqual), Optional(Eq(7u)));
+  EXPECT_THAT(WireCompareFunction(CompareFunction::Always), Optional(Eq(8u)));
+  EXPECT_THAT(WireCompareFunction(static_cast<CompareFunction>(99)), Eq(std::nullopt));
   EXPECT_THAT(WireBlendFactor(BlendFactor::Zero), Optional(Eq(1u)));
   EXPECT_THAT(WireBlendFactor(BlendFactor::One), Optional(Eq(2u)));
   EXPECT_THAT(WireBlendFactor(BlendFactor::SrcAlpha), Optional(Eq(3u)));

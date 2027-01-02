@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 300" width="240" height="300">
+  <!-- Ground contact shadow (subtle) -->
+  <ellipse cx="120" cy="282" rx="54" ry="10" fill="#52648f" opacity="0.28"/>
+
+  <!-- Scarf tail behind -->
+  <path d="M142 146 C172 148 192 162 204 182 L183 196 C172 179 156 171 136 168 Z"
+        fill="#f6c445" stroke="#24293d" stroke-width="7" stroke-linejoin="round"/>
+  <path d="M168 160 L185 173 L175 182 L158 169 Z" fill="#e67e22"/>
+
+  <!-- Legs -->
+  <rect x="85" y="218" width="26" height="46" rx="11" fill="#3a4c7a" stroke="#24293d" stroke-width="7"/>
+  <rect x="129" y="218" width="26" height="46" rx="11" fill="#2e3d63" stroke="#24293d" stroke-width="7"/>
+
+  <!-- Boots -->
+  <path d="M74 260 C74 250 84 246 104 246 L114 246 L114 276 L78 276 C74 276 74 270 74 260 Z"
+        fill="#5b3a29" stroke="#24293d" stroke-width="7" stroke-linejoin="round"/>
+  <path d="M126 246 L138 246 C158 246 168 250 168 260 C168 270 168 276 164 276 L126 276 Z"
+        fill="#472c1e" stroke="#24293d" stroke-width="7" stroke-linejoin="round"/>
+  <rect x="75" y="268" width="38" height="8" rx="3" fill="#24293d"/>
+  <rect x="127" y="268" width="40" height="8" rx="3" fill="#24293d"/>
+
+  <!-- Parka body -->
+  <path d="M72 156 C72 138 92 132 120 132 C148 132 168 138 168 156 L176 220 C176 230 168 236 156 236 L84 236 C72 236 64 230 64 220 Z"
+        fill="#e8534a" stroke="#24293d" stroke-width="7" stroke-linejoin="round"/>
+  <!-- Flat shadow step on right half of parka -->
+  <path d="M128 135 C150 136 166 142 167 157 L174 218 C174 226 168 232 158 232 L130 232 Z"
+        fill="#c93c36"/>
+  <!-- White fur trim along parka hem -->
+  <rect x="65" y="220" width="110" height="16" rx="8" fill="#f7f9fc" stroke="#24293d" stroke-width="7"/>
+  <!-- Center zipper line -->
+  <line x1="120" y1="154" x2="120" y2="220" stroke="#24293d" stroke-width="5" stroke-linecap="round"/>
+
+  <!-- Left arm raised waving -->
+  <path d="M74 156 C52 146 42 128 46 108" fill="none" stroke="#24293d" stroke-width="28" stroke-linecap="round"/>
+  <path d="M74 156 C52 146 42 128 46 108" fill="none" stroke="#e8534a" stroke-width="14" stroke-linecap="round"/>
+  <!-- Left mitten -->
+  <circle cx="46" cy="100" r="14" fill="#f6c445" stroke="#24293d" stroke-width="7"/>
+  <circle cx="57" cy="106" r="6" fill="#f6c445" stroke="#24293d" stroke-width="5"/>
+
+  <!-- Right arm at side -->
+  <path d="M166 158 C180 174 184 194 178 212" fill="none" stroke="#24293d" stroke-width="28" stroke-linecap="round"/>
+  <path d="M166 158 C180 174 184 194 178 212" fill="none" stroke="#c93c36" stroke-width="14" stroke-linecap="round"/>
+  <!-- Right mitten -->
+  <circle cx="177" cy="218" r="13" fill="#e0a92d" stroke="#24293d" stroke-width="7"/>
+
+  <!-- Scarf wrap around neck -->
+  <rect x="78" y="132" width="84" height="24" rx="12" fill="#f6c445" stroke="#24293d" stroke-width="7"/>
+  <rect x="108" y="135" width="14" height="18" fill="#e67e22"/>
+  <rect x="134" y="135" width="12" height="18" fill="#e67e22"/>
+
+  <!-- Head (big readable vector head) -->
+  <circle cx="120" cy="96" r="46" fill="#ffd9be" stroke="#24293d" stroke-width="7"/>
+  <!-- Flat face shadow crescent -->
+  <path d="M144 59 A43 43 0 0 1 144 133 A34 40 0 0 0 144 59 Z" fill="#f2bfa0"/>
+  <!-- Rosy cheeks -->
+  <ellipse cx="96" cy="107" rx="8" ry="5" fill="#f48b83" opacity="0.75"/>
+  <ellipse cx="144" cy="107" rx="8" ry="5" fill="#f48b83" opacity="0.75"/>
+  <!-- Eyes -->
+  <circle cx="104" cy="95" r="5.5" fill="#24293d"/>
+  <circle cx="136" cy="95" r="5.5" fill="#24293d"/>
+  <circle cx="102" cy="93" r="2" fill="#ffffff"/>
+  <circle cx="134" cy="93" r="2" fill="#ffffff"/>
+  <!-- Smile -->
+  <path d="M108 110 Q120 120 132 110" fill="none" stroke="#24293d" stroke-width="5" stroke-linecap="round"/>
+
+  <!-- Knit beanie -->
+  <path d="M74 84 C74 44 96 32 120 32 C144 32 166 44 166 84 Z"
+        fill="#2b9eb3" stroke="#24293d" stroke-width="7" stroke-linejoin="round"/>
+  <!-- Beanie shadow band -->
+  <path d="M126 36 C148 39 162 54 162 80 L132 80 C134 60 132 45 126 36 Z" fill="#1f7a8c"/>
+  <!-- Beanie cuff -->
+  <rect x="68" y="72" width="104" height="22" rx="11" fill="#f7f9fc" stroke="#24293d" stroke-width="7"/>
+  <!-- Pom-pom -->
+  <circle cx="120" cy="24" r="15" fill="#f7f9fc" stroke="#24293d" stroke-width="7"/>
+</svg>

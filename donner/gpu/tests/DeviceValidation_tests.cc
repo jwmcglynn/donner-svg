@@ -1959,6 +1959,50 @@ TEST_F(SurfaceTests, PresentFailureInvalidatesTheFrameAndAllowsTheNextAcquire) {
   EXPECT_THAT(device_.acquireCurrentTexture(surface), HasResult());
 }
 
+TEST_F(RenderPipelineValidationTests, ValidDepthStencilPipelineSucceeds) {
+  RenderPipelineDescriptor descriptor = validDescriptor();
+  descriptor.depthStencil =
+      DepthStencilState{TextureFormat::Depth32Float, true, CompareFunction::LessEqual};
+  EXPECT_THAT(device_.createRenderPipeline(descriptor), HasResult());
+}
+
+TEST_F(RenderPipelineValidationTests, RejectsInvalidDepthStencilState) {
+  {
+    RenderPipelineDescriptor descriptor = validDescriptor();
+    descriptor.depthStencil =
+        DepthStencilState{TextureFormat::RGBA8Unorm, true, CompareFunction::Less};
+    EXPECT_THAT(device_.createRenderPipeline(descriptor),
+                IsGpuErrorWithMessage(GpuErrorType::InvalidDescriptor, HasSubstr("not a depth")));
+  }
+  {
+    RenderPipelineDescriptor descriptor = validDescriptor();
+    descriptor.depthStencil =
+        DepthStencilState{TextureFormat::Depth32Float, true, static_cast<CompareFunction>(99)};
+    EXPECT_THAT(device_.createRenderPipeline(descriptor),
+                IsGpuErrorWithMessage(GpuErrorType::InvalidDescriptor, HasSubstr("depthCompare")));
+  }
+  {
+    RenderPipelineDescriptor descriptor = validDescriptor();
+    descriptor.fragment.targets[0].format = TextureFormat::Depth32Float;
+    EXPECT_THAT(device_.createRenderPipeline(descriptor), IsGpuError(GpuErrorType::Unsupported));
+  }
+}
+
+TEST_F(DeviceValidationTests, DepthTextureUsageValidation) {
+  EXPECT_THAT(
+      device_.createTexture(TextureDescriptor{"depth", Extent2d{8, 8}, TextureFormat::Depth32Float,
+                                              TextureUsage::RenderAttachment}),
+      HasResult());
+  EXPECT_THAT(device_.createTexture(
+                  TextureDescriptor{"depth-sampled", Extent2d{8, 8}, TextureFormat::Depth32Float,
+                                    TextureUsage::RenderAttachment | TextureUsage::Sampled}),
+              IsGpuError(GpuErrorType::Unsupported));
+  EXPECT_THAT(
+      device_.createTexture(TextureDescriptor{"depth-copy", Extent2d{8, 8},
+                                              TextureFormat::Depth32Float, TextureUsage::CopySrc}),
+      IsGpuError(GpuErrorType::Unsupported));
+}
+
 TEST_F(SurfaceTests, ExplicitSurfaceDestructionInvalidatesOutstandingTexture) {
   Surface surface = metalSurface();
   ASSERT_THAT(device_.configureSurface(surface, configuration()), IsOk());

@@ -490,6 +490,7 @@ private:
 
   Extent2d passExtent_;
   std::vector<TextureFormat> passAttachmentFormats_;
+  std::optional<TextureFormat> passDepthStencilFormat_;
   std::vector<ResourceIdentity> passAttachmentTextures_;
   std::optional<BoundPipeline> currentPipeline_;
   std::array<std::optional<BoundVertexBuffer>, kMaxVertexBuffers> boundVertexBuffers_;

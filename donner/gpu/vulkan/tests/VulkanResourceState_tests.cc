@@ -304,5 +304,18 @@ TEST(VulkanResourceStateTableTests, ARejectedNullAliasDoesNotChangeAnExistingSlo
   EXPECT_EQ(table.stateOf(7), afterDraw);
 }
 
+TEST(VulkanResourceStateTableTests, DepthStencilTransitionProducesPreciseBarrier) {
+  const TextureSyncState initial = StateAfterUsage(TextureUsageKind::Undefined);
+  const ImageBarrierParams params =
+      TransitionFor(initial, TextureUsageKind::DepthStencilAttachment);
+  EXPECT_FALSE(params.conservative);
+  EXPECT_EQ(params.oldLayout, VK_IMAGE_LAYOUT_UNDEFINED);
+  EXPECT_EQ(params.newLayout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+  EXPECT_EQ(params.dstStage,
+            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT);
+  EXPECT_EQ(params.dstAccess, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                                  VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+}
+
 }  // namespace
 }  // namespace donner::gpu::vulkan
