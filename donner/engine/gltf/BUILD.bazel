@@ -1,4 +1,4 @@
-load("//build_defs:rules.bzl", "donner_cc_library")
+load("//build_defs:rules.bzl", "donner_cc_library", "donner_cc_test")
 
 donner_cc_library(
     name = "gltf_types",
@@ -10,5 +10,25 @@ donner_cc_library(
     visibility = ["//visibility:public"],
     deps = [
         "//donner/base",
+    ],
+)
+
+donner_cc_library(
+    name = "mesh_builder",
+    srcs = ["MeshBuilder.cc"],
+    hdrs = ["MeshBuilder.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":gltf_types",
+        "//donner/base",
+    ],
+)
+
+donner_cc_test(
+    name = "mesh_builder_tests",
+    srcs = ["tests/MeshBuilder_tests.cc"],
+    deps = [
+        ":mesh_builder",
+        "@com_google_gtest//:gtest_main",
     ],
 )
