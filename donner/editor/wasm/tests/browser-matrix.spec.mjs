@@ -1797,8 +1797,8 @@ test("only the hosted macOS Perf job reports latency gates without enforcing the
   const workflow = readFileSync(path.join(repositoryRoot, ".github/workflows/perf.yml"), "utf8");
   assert.deepEqual(
     perfMatrixSetting(workflow, "latency_gates"),
-    [["xcode-27", "report"], ["ubuntu-24.04", "enforce"]],
-    "only the GitHub-hosted macOS entry, which runs the browser lane, may report gate misses",
+    [["xcode-27", "report"], ["xcode-27", "report"], ["ubuntu-24.04", "enforce"]],
+    "only the GitHub-hosted macOS entries, one of which runs the browser tests, may report gate misses",
   );
   assertPerfFlag(
     workflow,
@@ -1807,7 +1807,7 @@ test("only the hosted macOS Perf job reports latency gates without enforcing the
   const summaryStep = perfStep(workflow, "Summarize interaction latency gates");
   assert.ok(
     summaryStep.includes(
-      "if: ${{ !cancelled() && matrix.target_tag == 'perf' && steps.perf.outcome != 'skipped' }}",
+      "if: ${{ !cancelled() && matrix.row == 'browser' && steps.perf.outcome != 'skipped' }}",
     ),
     "the summary must also follow a failed test step",
   );
@@ -2131,7 +2131,7 @@ test("only the hosted macOS Perf job reports the completion checks without enfor
   const workflow = readFileSync(path.join(repositoryRoot, ".github/workflows/perf.yml"), "utf8");
   assert.deepEqual(
     perfMatrixSetting(workflow, "completion_checks"),
-    [["xcode-27", "report"], ["ubuntu-24.04", "enforce"]],
+    [["xcode-27", "report"], ["xcode-27", "report"], ["ubuntu-24.04", "enforce"]],
   );
   assertPerfFlag(
     workflow,
