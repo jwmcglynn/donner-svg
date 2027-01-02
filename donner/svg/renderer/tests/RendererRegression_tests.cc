@@ -11905,6 +11905,47 @@ TEST_F(RendererRegressionTests, FeImageFragmentBranchIsRebuiltInPlaceAfterInstan
   }
 }
 
+// Rebuilding an <feImage> fragment branch after instance-only clears more times than the shadow
+// tree budget allows copies must return each destroyed branch's share so the copy stays alive.
+TEST_F(RendererRegressionTests, FeImageFragmentBranchRebuiltBeyondShadowBudgetStillExists) {
+  constexpr std::size_t kPaddingGroups = 255;
+  constexpr std::size_t kTargetEntities = 2 + kPaddingGroups;
+  std::string body = R"svg(
+  <defs>
+    <filter id="f" x="0" y="0" width="1" height="1"><feImage href="#r" /></filter>
+    <g id="r"><rect width="16" height="16" fill="red" />)svg";
+  for (std::size_t i = 0; i < kPaddingGroups; ++i) {
+    body += "<g/>";
+  }
+  body += R"svg(</g>
+  </defs>
+  <rect id="host" width="16" height="16" fill="black" filter="url(#f)" />)svg";
+
+  SVGDocument document = instantiateSubtree(body, {}, Vector2i(16, 16));
+  std::unique_ptr<RendererInterface> renderer = CreateRendererInstance(ActiveRendererBackend());
+  renderer->draw(document);
+  ASSERT_EQ(FeImageBranchCount(document), 1u);
+
+  Registry& registry = document.registry();
+  const Entity host = document.querySelector("#host")->entityHandle().entity();
+  const Entity target = document.querySelector("#r")->entityHandle().entity();
+  auto& renderingContext = registry.ctx().get<components::RenderingContext>();
+  constexpr std::size_t kRounds =
+      components::ShadowTreeResourceBudget::kMaximumGeneratedEntities / kTargetEntities + 2;
+  for (std::size_t round = 0; round < kRounds; ++round) {
+    registry.clear<components::RenderingInstanceComponent>();
+    const auto rebuilt = renderingContext.createFeImageShadowTree(host, target, false);
+    ASSERT_TRUE(rebuilt.has_value()) << "round " << round;
+    EXPECT_EQ(FeImageBranchCount(document), 1u) << "round " << round;
+  }
+
+  const auto* budget = registry.ctx().find<components::ShadowTreeResourceBudget>();
+  ASSERT_NE(budget, nullptr);
+  EXPECT_FALSE(budget->rejected());
+  EXPECT_EQ(budget->instances(), 1u);
+  EXPECT_EQ(budget->generatedEntities(), kTargetEntities);
+}
+
 // Fragment instances are drawn only into their fragment; rectangle queries must not return them.
 TEST_F(RendererRegressionTests, FeImageFragmentInstancesAreNotReturnedByRectQueries) {
   SVGDocument document = instantiateSubtree(kFeImageFragment, {}, Vector2i(16, 16));
@@ -30099,6 +30140,70 @@ TEST_F(RendererRegressionTests, NonScalingStrokeKeepsStrokeWidthMarkersUnscaled)
         "non_scaling_stroke_marker_" + std::string(testCase.name),
         editor::tests::PixelmatchIdentityParams());
   }
+}
+
+// An external document referenced at two sizes rebuilds only instances between sizes, which tears
+// down and recreates its <feImage> fragment shadow tree on every size switch. Across enough frames
+// to exceed the shadow entity budget cumulatively, the output must stay identical to the first
+// frame.
+TEST_F(RendererRegressionTests,
+       ExternalDocumentAtTwoSizesWithFeImageFilterKeepsOutputAcrossFrames) {
+  constexpr std::size_t kPaddingGroups = 511;
+  constexpr std::size_t kArtEntities = 2 + kPaddingGroups;
+  std::string externalSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+      <defs>
+        <filter id="f" x="0" y="0" width="1" height="1">
+          <feImage href="#art"/>
+        </filter>
+        <g id="art">
+          <rect width="16" height="16" fill="red"/>)svg";
+  for (std::size_t i = 0; i < kPaddingGroups; ++i) {
+    externalSvg += "<g/>";
+  }
+  externalSvg += R"svg(</g>
+      </defs>
+      <symbol id="s" viewBox="0 0 16 16">
+        <rect width="16" height="16" fill="black" filter="url(#f)"/>
+      </symbol>
+    </svg>
+  )svg";
+
+  constexpr std::string_view kHost = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <use href="external.svg#s" x="0" y="0" width="16" height="16"/>
+      <use href="external.svg#s" x="16" y="0" width="32" height="32"/>
+    </svg>
+  )svg";
+
+  SVGDocument::Settings settings;
+  settings.processingMode = ProcessingMode::DynamicInteractive;
+  settings.resourceLoader = std::make_unique<MapSvgResourceLoader>(
+      std::vector<std::pair<std::string, std::string>>{{"external.svg", externalSvg}});
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(kHost, warnings, parser::SVGParser::Options(),
+                                            std::move(settings));
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  document.setCanvasSize(64, 64);
+
+  std::unique_ptr<RendererInterface> renderer = CreateRendererInstance(ActiveRendererBackend());
+  renderer->draw(document);
+  const RendererBitmap firstFrame = renderer->takeSnapshot();
+  ASSERT_THAT(PixelAt(firstFrame, 8, 8), testing::ElementsAre(255, 0, 0, 255));
+  ASSERT_THAT(PixelAt(firstFrame, 32, 16), testing::ElementsAre(255, 0, 0, 255));
+
+  constexpr std::size_t kFrames =
+      components::ShadowTreeResourceBudget::kMaximumGeneratedEntities / (2 * kArtEntities) + 2;
+  for (std::size_t frame = 1; frame < kFrames; ++frame) {
+    renderer->draw(document);
+  }
+  const RendererBitmap finalFrame = renderer->takeSnapshot();
+  EXPECT_THAT(PixelAt(finalFrame, 8, 8), testing::ElementsAre(255, 0, 0, 255));
+  EXPECT_THAT(PixelAt(finalFrame, 32, 16), testing::ElementsAre(255, 0, 0, 255));
+  editor::tests::CompareBitmapToBitmap(finalFrame, firstFrame,
+                                       "external_doc_two_sizes_feimage_shadow_budget",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 }  // namespace
