@@ -682,6 +682,13 @@ public:
   /// never raises it.
   void setDashWorkBudgetForTesting(std::size_t maximumWorkUnits);
 
+  /// Lower the stroke outline points one frame may emit (the CPU renderer's per-frame cap) for
+  /// boundary tests; never raises it.
+  void setFrameStrokeOutputPointLimitForTesting(std::size_t maximumPoints);
+
+  /// Stroke outline points the current frame may still emit before refusal, for boundary tests.
+  [[nodiscard]] std::size_t remainingStrokeOutputPointsForTesting() const;
+
   /// Shrink the aggregate frame-surface budget for boundary tests.
   void setSurfaceBudgetForTesting(std::size_t maximumSurfaces, std::uint64_t maximumBytes);
 
