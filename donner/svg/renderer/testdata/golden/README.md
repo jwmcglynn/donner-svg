@@ -7,10 +7,14 @@ only source change for that case is a link in the description.
 
 Font SHA-256: `6b04c8dd65af6b73eb4279472ed1580b29102d6496a377340e80a40cdb3b22c9`.
 
-| Case                           | SVG SHA-256                                                        | PNG SHA-256                                                        |
-| ------------------------------ | ------------------------------------------------------------------ | ------------------------------------------------------------------ |
-| `tspan-with-relative-position` | `c751ba99bdc9e453507029cc0b3333b44c161542e821913009813525061c2670` | `fda4f9409e5b1cd52b3368157eca7ff5af20b438c68eb82b0e263b0cb33b8e83` |
-| `dy-with-tiny-coordinates`     | `a9a2fa43177fd8e16a979074e3998956359b2e9b387d6c0bb330fdaae04946d4` | `518e1ba79b2d93a906aecf1d109fdb3362794b36fc2b7ac4df28cc4b80fa26a4` |
+| Case                           | SVG SHA-256                                                        |
+| ------------------------------ | ------------------------------------------------------------------ |
+| `tspan-with-relative-position` | `c751ba99bdc9e453507029cc0b3333b44c161542e821913009813525061c2670` |
+| `dy-with-tiny-coordinates`     | `a9a2fa43177fd8e16a979074e3998956359b2e9b387d6c0bb330fdaae04946d4` |
+
+`resvg-tspan-with-relative-position.png` (not in the resvg suite registry) has SHA-256
+`fda4f9409e5b1cd52b3368157eca7ff5af20b438c68eb82b0e263b0cb33b8e83`. For
+`resvg-dy-with-tiny-coordinates.png`, see [Registered golden digests](#registered-golden-digests).
 
 Run these commands from the repository root:
 
@@ -65,10 +69,8 @@ retains its bytes through the rename in `4aef2b23c`. The original renderer and g
 commands are unrecorded. The image serves as a regression guard and has separate placement
 evidence. The 300×300 release PNG and the independently generated 500×500 alternative
 exceed the default allowance. The steps below reproduce the independent reference measurements.
-
-| Golden | SHA-256 |
-| --- | --- |
-| `resvg-tspan-with-absolute-position.png` | `754eba7cfe125e9ae873187015247f89d7e9f5e8614f604a0ef7880c8c03eaa7` |
+The SHA-256 of `resvg-tspan-with-absolute-position.png` is listed in
+[Registered golden digests](#registered-golden-digests).
 
 - `tspan-with-absolute-position` exercises absolute distance along a horizontal text path. Chrome
   places the green span's first character at (24.84, 108.77) in SVG user units. On the rendered
@@ -115,10 +117,7 @@ positions with `getStartPositionOfChar` and `getEndPositionOfChar`.
 
 `resvg-with-underline.png` is Donner's own rendering of `text/textPath/with-underline.svg`,
 from the basic text tier on TinySkia. It guards the underline of text on a curve.
-
-| Golden | SHA-256 |
-| --- | --- |
-| `resvg-with-underline.png` | `d60951d7f81121c205045339b99816f7cf4e63958af7cd79e4b380f60eb43afe` |
+Its SHA-256 is listed in [Registered golden digests](#registered-golden-digests).
 
 [CSS Text Decoration 3](https://www.w3.org/TR/css-text-decor-3/#line-decoration) draws a line
 "across all text (including white space, letter spacing, and word spacing)". On a curve, each
@@ -301,7 +300,7 @@ differing pixels and the full text tier differs in 3 pixels, within the default
 
 Corpus SVG SHA-256: `bcd6cbd182b1055635b780924dd32e2021f3a5994177fd616ebd0f98d0c7fc28`.
 
-Reference PNG SHA-256: `ba6c92599b34f0327da5a06536fa4b2f36d8487b83cab4138caa6be03f0e7626`.
+Reference PNG SHA-256: see [Registered golden digests](#registered-golden-digests).
 
 To regenerate after an intended rendering change, delete the image, run the
 command below from the repository root, and review the new image before
@@ -343,10 +342,12 @@ rule. The images were created from the simple text tier on TinySkia with the sui
 golden-creation path, at the collapse rule change. Both Geode lanes compare against them at
 default settings.
 
-| Case             | Corpus SVG SHA-256                                                 | Reference PNG SHA-256                                              |
-| ---------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------ |
-| mixed-children-1 | `1d9adcd5eff2c995932b4276b9d22713e470ed75c6168deffd855544bca46fcd` | `2ea922a8be96b59e9ed1950eae3bfcda2368710c80a8a6d4a24eb5db6d92a054` |
-| very-long-text   | `17eba4ca25ea86b8241dab58d646ce9ea5b64411e8e24ff084b1ea209099aa59` | `6392266f206470a9459514291d4b7b811f3a0b9d406c7fc2d81fdb3ded914021` |
+| Case             | Corpus SVG SHA-256                                                 |
+| ---------------- | ------------------------------------------------------------------ |
+| mixed-children-1 | `1d9adcd5eff2c995932b4276b9d22713e470ed75c6168deffd855544bca46fcd` |
+| very-long-text   | `17eba4ca25ea86b8241dab58d646ce9ea5b64411e8e24ff084b1ea209099aa59` |
+
+Reference PNG SHA-256 digests are listed in [Registered golden digests](#registered-golden-digests).
 
 To regenerate after an intended rendering change, delete the images, run the command below
 from the repository root, and review the new images before committing them:
@@ -403,7 +404,7 @@ at default settings.
 
 Corpus SVG SHA-256: `7db835973f2d650ee3a698f207831e313c95e2973fb70382d4efeabac658941d`.
 
-Reference PNG SHA-256: `15bb577cfdb17641732110e9ba2c3da36ec24b1761ee972d2e5881676fbd61a0`.
+Reference PNG SHA-256: see [Registered golden digests](#registered-golden-digests).
 
 To regenerate after an intended rendering change, delete the image, run the
 command below from the repository root, and review the new image before
@@ -458,10 +459,12 @@ At alpha zero write RGB zero.
 Corpus `fonts/NotoSans-Regular.ttf` SHA-256
 `6b04c8dd65af6b73eb4279472ed1580b29102d6496a377340e80a40cdb3b22c9`.
 
-| Gradient | Corpus SVG SHA-256 | Firefox PNG SHA-256 |
-| --- | --- | --- |
-| Linear | `2f16b9c4f8c9023d3e1cc131514084d27da62e6c76ea918cba379766d2686a62` | `24b2bc34651ec46cdee7e49450e832916b1f0666bbb5cd20e3b543f93f55fdd4` |
-| Radial | `aaa4629608d0bba3aab4d50c8be80410f6c5d8038e56dc03c787330e2e61c45b` | `40695b1c5ff590b5367bd645e62dedb9855d4a3a8a7c1bafed16f424fb73dfd1` |
+| Gradient | Corpus SVG SHA-256 |
+| --- | --- |
+| Linear | `2f16b9c4f8c9023d3e1cc131514084d27da62e6c76ea918cba379766d2686a62` |
+| Radial | `aaa4629608d0bba3aab4d50c8be80410f6c5d8038e56dc03c787330e2e61c45b` |
+
+Firefox PNG SHA-256 digests are listed in [Registered golden digests](#registered-golden-digests).
 
 ### Geode goldens for the gradient strokes
 
@@ -504,10 +507,8 @@ VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
   '--gtest_filter=PaintingStroke/*gradient_on_text_GeodeGolden'
 ```
 
-| Golden | PNG SHA-256 |
-| --- | --- |
-| `geode/painting_stroke_linear-gradient-on-text.png` | `abb34a4510ae98c4c7545d8149d0a819e3f5fcd01037c4e08d8ac8e0a7c7ea5c` |
-| `geode/painting_stroke_radial-gradient-on-text.png` | `d80fc8c1d88df9e57484ebf839243fef522fcdd5872079903e1ce07046bc1891` |
+PNG SHA-256 digests for these Geode goldens are listed in
+[Registered golden digests](#registered-golden-digests).
 
 [svg2-bbox]: https://www.w3.org/TR/SVG2/coords.html#BoundingBoxes
 
@@ -721,11 +722,8 @@ requirement. The references step by a factor of 1.2 per keyword, the CSS 2 table
 resolve the keywords against their own 16 px `medium`, not the inherited 12 px, with the legacy
 integer table (9, 10, 13, 16, 18, 24, 32). `results.csv` records all three browsers passing the
 vendored PNGs; that is a visual verdict. Following CSS Fonts 4 here is a maintainer decision.
-
-| Golden | PNG SHA-256 |
-| --- | --- |
-| `donner-named-value.png` | `52f758743a31018c94d2b16df37bdd4e8cf5c1b59237358a18c5f8e5f6234c12` |
-| `donner-named-value-without-a-parent.png` | `65f5aa8f898bdb0f1586dd47b3db48ab830af39fe0cee350a8b01ac27e499e16` |
+PNG SHA-256 digests for `donner-named-value.png` and `donner-named-value-without-a-parent.png`
+are listed in [Registered golden digests](#registered-golden-digests).
 
 ### Reproduce the named-value frame hybrid
 
@@ -787,9 +785,8 @@ resvg --skip-system-fonts --use-font-file "$corpus/fonts/NotoSans-Regular.ttf" -
   "$golden/all-types-inline-bands.svg" "$golden/resvg-all-types-inline-bands.png"
 ```
 
-| Reference | SHA-256 |
-| --- | --- |
-| resvg-all-types-inline-bands.png | 4a9f8b2def1a673e91396d9eb64ff2e71aaada40ad5cb616ae1e56d3132ca911 |
+The SHA-256 of `resvg-all-types-inline-bands.png` is listed in
+[Registered golden digests](#registered-golden-digests).
 
 The nested-span test compares its 500×500 archived reference at a 0.09 color threshold.
 The underline takes its yellow fill and green stroke from the declaring child span.
@@ -836,7 +833,7 @@ resvg --skip-system-fonts --use-font-file "$corpus/fonts/NotoSans-Regular.ttf" -
 | Corpus SVG | `95fe1532a1e6fc1fb3dc78d9771effb6da9d788e3a5c644aef57984c09d9e8e6` |
 | Noto Sans Regular | `6b04c8dd65af6b73eb4279472ed1580b29102d6496a377340e80a40cdb3b22c9` |
 | `cyrillic-first-y.svg` | `5bc36b1f85524d5bd9620fff0b9ccc162c237f51c60b9884efd70042786ca5aa` |
-| Independent reference PNG | `0c37edfeafdd94c8a9b8414f1c5794fee897b933a0dbd6a3e1ad8087bcba6b83` |
+| Independent reference PNG | see [Registered golden digests](#registered-golden-digests) |
 | Negative interior-y PNG | `8e853b11b3046cdba0497242e513bd0f641f27b09a33f4e2058666e66e8f2c39` |
 
 
@@ -875,7 +872,7 @@ tiers and on both Geode lanes.
 
 Corpus SVG SHA-256: `db28cd3a01650a98afe5d8f7a718434c1e71802b68b8b7a3d8d2feb8f97f11ea`.
 
-Reference PNG SHA-256: `7493132a5ca79910e11d3ece3c025cab71a14360162feb6e1e550df1c2762abb`.
+Reference PNG SHA-256: see [Registered golden digests](#registered-golden-digests).
 
 To regenerate after an intended rendering change, delete the image, run the
 command below from the repository root, and review the new image before
@@ -923,7 +920,7 @@ the end of the unshifted `T`. Three pieces of evidence agree with Donner:
 resvg v0.49.0 centers `ext` on the end of the already anchored `T`, about 6 user units further
 left, and Donner differs from it by 245 pixels at 300x300.
 
-PNG SHA-256: `f036660ed5d2f21cbbedbbba1f04c8aa94f31cc33958a3dd63e5cf13bb52f5bb`.
+PNG SHA-256: see [Registered golden digests](#registered-golden-digests).
 
 ### `text/textPath/with-path`
 
@@ -933,7 +930,7 @@ simple tier and 33 on the full tier. Headless Chromium 151 and Firefox 153 indep
 follow the SVG 2 `path` attribute and differ from the transparent reference by 47 and
 38 pixels respectively, all at glyph edges.
 
-PNG SHA-256: `8e17141e31f90ea34371c432c95e7aa5870d7e068c76eece8c8a2190fa85f2d7`.
+PNG SHA-256: see [Registered golden digests](#registered-golden-digests).
 
 To regenerate one of these goldens, delete the file and run this from the repository root,
 with the filter naming the row:
@@ -961,7 +958,7 @@ anti-aliasing filter.
 
 Corpus SVG SHA-256: `f469e4ae7b284f434486f6781db4a81f2ee4c86e8f3948969b53769fd26b8aee`.
 
-PNG SHA-256: `0f0c328a6c2c99e3ff09b3e4e0c8173d0720737fcafee7c4dbfb8f316cff0bf8`.
+PNG SHA-256: see [Registered golden digests](#registered-golden-digests).
 
 To regenerate, delete the PNG and run the row with `UPDATE_GOLDEN_IMAGES_DIR` set; the harness
 writes a missing golden from the current rendering:
@@ -1020,10 +1017,7 @@ resvg --width 500 --height 500 xlink-filter-bounds.svg resvg-xlink-filter-bounds
 resvg --width 500 --height 500 filter-input-and-subregion.svg resvg-filter-input-and-subregion.png
 ```
 
-| Golden | PNG SHA-256 |
-| --- | --- |
-| `resvg-xlink-filter-bounds.png` | `9ebb7922a3da396ec9a892db7850c929acf2f1af071c7a0db672e38be1ad18e9` |
-| `resvg-filter-input-and-subregion.png` | `f999add4a549c79697a68a2995f7d59b3cc2f09b69f4dfba8ae44058b7f3296f` |
+PNG SHA-256 digests are listed in [Registered golden digests](#registered-golden-digests).
 
 ### `filters/filter/complex-order-and-xlink-href`
 
@@ -1046,7 +1040,7 @@ passes its own). The failing browsers draw the case differently enough for a vis
 a grade cannot see the one-pixel band along the clipped edges where Donner and the reference
 differ.
 
-PNG SHA-256: `9962099aac41e77fd1d9044fd05d2c939dad0ecfdc941f98dc1b36dae9ab3750`.
+PNG SHA-256: see [Registered golden digests](#registered-golden-digests).
 
 To regenerate, delete the file and run from the repository root:
 
@@ -1095,7 +1089,7 @@ The unfiltered seagreen square on the left is opaque on both backends. The
 `TransparentFilteredSiblingPreservesOpaqueLayerPixels` regression checks that compositing a
 transparent filtered sibling preserves every byte of the group's existing pixels.
 
-PNG SHA-256: `31f0653e11fdba78f6f23ff4c5abf93d52168c3d6a19d169eef1e29f0be4a990`.
+PNG SHA-256: see [Registered golden digests](#registered-golden-digests).
 
 To regenerate, delete the file and run from the repository root:
 
@@ -1150,7 +1144,7 @@ Chromium 151 matches this golden (0 pixels at the suite's default settings). Fir
 reproduces the references' 8-bit linearRGB steps, with the same dark-band green levels, and
 differs from this golden by 796 pixels in two single columns.
 
-PNG SHA-256: `da52a1059a66c0ae3155dd5b3b5d5d155e6f6d4b88fab102e538f4183bc04916`.
+PNG SHA-256: see [Registered golden digests](#registered-golden-digests).
 
 To regenerate, delete the file and run from the repository root:
 
@@ -1175,7 +1169,7 @@ input through unchanged (non-positive `order` values fall back to default `3x3`,
 through when `kernelMatrix` does not have 9 values), whereas the vendored resvg references draw
 transparent black.
 
-PNG SHA-256: `dda237100d81eb3c454fd5a5f502d5bcce20e43a8ec2420c31635279e871e433`.
+PNG SHA-256: see [Registered golden digests](#registered-golden-digests).
 
 To regenerate, delete the file and run from the repository root:
 
@@ -1216,12 +1210,7 @@ results.csv records Chrome, Firefox and resvg passing all four vendored referenc
 failing them. A visual grade sees whether a blurred shadow sits beside the circle; a shift of a
 half pixel to two pixels under a blur of 15 device pixels (9.6 for em-values) is not visible to it,
 so the browsers passing these references does not show that they truncate.
-
-| Golden | PNG SHA-256 |
-| --- | --- |
-| `donner-drop-shadow-function.png` | `b5f628d66da78e36f887fedd444eeb9bcd0111b0d62a01ba79ceed9f53405c3c` |
-| `donner-drop-shadow-function-em-values.png` | `3bc724817809d4ed92c53c1b655a45f9f3a5a2a031efd4f0f99e48100abd9020` |
-| `donner-drop-shadow-function-mm-values.png` | `044fe3cb0fe0176ab7dcbe86831dd49998e68e55d0b77143c2a4ce5a4b04aa3f` |
+PNG SHA-256 digests are listed in [Registered golden digests](#registered-golden-digests).
 
 To regenerate, delete the files and run from the repository root:
 
@@ -1453,23 +1442,8 @@ Independent evidence: `GlyphInkAreaTest.RenderedInkEqualsExactOutlineArea`
 (`//donner/svg/renderer/tests:glyph_ink_area_tests`, on both renderers and both text tiers) requires
 the ink of "Text" to equal the exact area of its outline, computed in the test from the font's
 `glyf` contours, within 0.1%.
-
-| Golden | PNG SHA-256 |
-| --- | --- |
-| `donner-invalid-FuncIRI.png` | `e1409e0b459dfb962a6c6a38ffe82fdaa57a4435a016696fb85ff0555558a50f` |
-| `donner-one-invalid-url-in-list.png` | `383d16d1523001752ac353ce8875e1b900a1efa3561eb95fab9fb1d7a0ad598a` |
-| `donner-circle-shorthand-with-stroke-box.png` | `5bddc6ef292d0970c3571dead6e4d6a7b9588329d86183c633a7632f9915c3a3` |
-| `donner-circle-shorthand-with-view-box.png` | `bc60330d7e98ea0a01d40667ba2802d78b9a89e297d555431cffb11ac2fef1c3` |
-| `donner-marker-on-rounded-rect.png` | `491762adab257c6abdd26d205f3525a6deb9ec443db825ab90bbbe99f4e9a1db` |
-| `donner-marker-orient-M-L-Z.png` | `84c32ed6c95a5c5505936689dd44a6b9b1d1c3d90b895281b22c3944d5c95498` |
-| `donner-marker-orient-M-L-L-Z-Z-Z.png` | `6cb7df7581e5c565787e970c665c4978024f6fa690c7470fa1b7d9095ec3dc3e` |
-| `donner-miter-clip.png` | `b3e811b251d2cafc1f258dcf557169a51cbc0e403d070b55951a739636fabc59` |
-| `donner-no-size.png` | `d999792b03ca8bb92b6bf440e030ea9f2b1ff803c0bd1567e34ebf45844c9d2a` |
-| `donner-xlink-to-an-external-file.png` | `400dc754087e84efd15a428ad9671bcc34f808eccd147cb59231bd4bcba41565` |
-| `donner-font-simple-case.png` | `f4a40c7b0fe7dbc476eda3ce0fff92a35a00a38249b14dafa22625ba1120473c` |
-| `donner-textPath-writing-mode-tb.png` | `53f79bd0f51dea2d8499227ac55958e2e1bf3c32f5f124ad50018d4d95e88b1c` |
-| `donner-tspan-with-filter.png` | `d6284e60ae8acdffaf356e55252bf9334f68bfaf9f0b827da9ddcda0711fe769` |
-| `donner-textPath-with-filter.png` | `93f1635326d9c48da16ef58d4d2cfe90e74bf49ae992428510e5ad7686308a9b` |
+PNG SHA-256 digests for these goldens are listed in
+[Registered golden digests](#registered-golden-digests).
 
 ## Donner-rendered references
 
@@ -1493,12 +1467,14 @@ UPDATE_GOLDEN_IMAGES_DIR=$(bazel info workspace) bazel run \
   //donner/svg/renderer/tests:resvg_test_suite_max -- '--gtest_filter=*<case_with_underscores>*'
 ```
 
-| Case | Why the vendored reference is not used | SVG SHA-256 | PNG SHA-256 |
-| ---- | -------------------------------------- | ----------- | ----------- |
-| `text/writing-mode/japanese-with-tb` | Upright U+65E5 and U+672C in Mplus 1p at 64 user units (160 device px per em). Mplus 1p has vhea and vmtx: both glyphs advance 1000 units, and each glyph's top side bearing plus its yMax puts the vertical origin 860 units below the top of its cell, so the ink tops belong at device y 88.92 and 241.88; Donner's glyph ink starts on rows 89 and 242. The vendored PNG sets the glyphs 5.55 and 5.70 device px lower (best-fit translation of each glyph's ink), about 35 units. That placement follows neither the font's vertical metrics nor an origin centered on the hhea ascent and descent, which at 877.5 units would put the glyphs only 2.8 px lower. Caveat: the corpus file writes font-family="Mplus 1p" unquoted, which is invalid CSS because of the 1p token, so browsers fall back to a default font, and the corpus results' browser passes for this row reflect that fallback; Chrome 156, given a copy that differs only by quoting the family name, places the glyphs within 0.25 px of Donner. | `a7cc22f6a69b9cf4c4025372bbd0bf167f6d9a31c31e515db0375f30521f020f` | `f750e889461dea59c46ceb3945aac85f06ff5baa312ad7fb5b9300dc5e291812` |
-| `text/writing-mode/mixed-languages-with-tb` | Upright U+65E5 and U+672C in Mplus 1p, sideways Latin and Arabic, at 20 user units on the row's 300x300 canvas. CSS Writing Modes 3 section 5.1.1 requires the font's vertical metrics for upright glyphs; Mplus 1p has vhea and vmtx, with a vertical origin of 860 units, which Donner uses (Blink and Gecko also take the origin from VORG and then from vmtx). The vendored PNG sets both upright glyphs 0.35 to 0.5 device px lower than Donner. Horizontal stroke centers in device px, top to bottom, measured from renders with the corpus fonts loaded through @font-face in headless Chromium 151 and Firefox 153: U+65E5 at 45.43, 55.75 and 66.75 in Donner, 45.49, 55.58 and 66.68 in Firefox, 46.50, 56.50 and 67.74 in Chromium (on whole pixel rows) and 45.79, 56.25 and 67.25 in the vendored PNG; U+672C at 79.00 and 93.39 in Donner, 79.09 and 93.46 in Firefox, 79.09 and 93.45 in Chromium and 79.39 and 93.74 in the vendored PNG. The sideways Latin and Arabic match the vendored PNG within 0.15 px, and all 108 px that differ from it lie on the two upright glyphs. The corpus results mark Chrome, Firefox and resvg as passing and Safari as failing this row. | `3bacf63bdeb8b168a8ca061984e529b6a12d03f8cfa8c163fdbf8a1e92265544` | `b3cd1778a62622798def3373bd7fe7c4e2188f9ba48a85a2c91129fbeb88eda7` |
-| `text/writing-mode/tb-and-punctuation` | Mplus 1p kana, ideographs and the punctuation U+3001 and U+3002 at 16 user units on the row's 300x300 canvas. CSS Writing Modes 3 section 5.1.1 requires the vertical font features for upright typesetting, naming the OpenType vert feature, and the vertical metrics. Donner shapes vertical runs with vert enabled and draws the comma and full stop vertical forms upright, right of the column's center (ink centers at device x 157.5 and 156.9, column center x 150). The vendored PNG has no vert forms: it sets the comma sideways, its horizontal form rotated a quarter turn (its stroke runs from lower left to upper right, where the upright form runs from upper left to lower right), and both marks sit left of the center (x 142.8 and 142.7), 14.7 and 14.1 px from Donner's. Its other 10 ink clusters agree with Donner within 0.75 device px. Chrome 156 places the punctuation forms where Donner does and agrees with it within 0.4 px on all 12 ink clusters. 228 px differ. The corpus results mark Chrome and Firefox as passing and Safari and resvg as failing this row. | `100f4e24b2fd7013e554303f71b9b63199789863e81e86f8b046f340c6e34028` | `808ecdad9093a3ae53788d51c85da384f842eee74ba6bf439c80e035e4caf6b7` |
-| `text/alignment-baseline/hanging-on-vertical` | alignment-baseline: hanging in vertical text, upright U+65E5 and U+672C then sideways "Japan" in Mplus 1p at 24 user units (60 device px per em). The vendored PNG applies the same cross-axis hanging shift as Donner: matched in reading order, the horizontal centers of all 7 ink clusters agree within 0.65 device px. The difference is along the column. The PNG advances the upright U+65E5 by about 1.39 em (83.1 device px to U+672C), where the font's vmtx advance is 1000 units, 1 em; Donner advances 59.9 px. So U+672C sits 23.1 px and the sideways letters about 45 px further down in the PNG, while the letters' own advances agree within 0.6 px. CSS Writing Modes 3 section 5.1.1 requires the vertical metrics for upright glyphs, and the contract test above checks the 1000-unit advance. Chrome 156 also applies the hanging baseline and agrees with Donner within 1.1 device px on all 7 ink clusters. The simple text tier differs from this full-tier rendering by 10 px. | `cb9c38a6b0542998f1be4ff2efbc14cd39eb656f4e29547542d65bebca6378d6` | `7adf76966bf9ae515051db400b4f29bd5f61952c8c37acd2b2ff2db4715e398d` |
+| Case | Why the vendored reference is not used | SVG SHA-256 |
+| ---- | -------------------------------------- | ----------- |
+| `text/writing-mode/japanese-with-tb` | Upright U+65E5 and U+672C in Mplus 1p at 64 user units (160 device px per em). Mplus 1p has vhea and vmtx: both glyphs advance 1000 units, and each glyph's top side bearing plus its yMax puts the vertical origin 860 units below the top of its cell, so the ink tops belong at device y 88.92 and 241.88; Donner's glyph ink starts on rows 89 and 242. The vendored PNG sets the glyphs 5.55 and 5.70 device px lower (best-fit translation of each glyph's ink), about 35 units. That placement follows neither the font's vertical metrics nor an origin centered on the hhea ascent and descent, which at 877.5 units would put the glyphs only 2.8 px lower. Caveat: the corpus file writes font-family="Mplus 1p" unquoted, which is invalid CSS because of the 1p token, so browsers fall back to a default font, and the corpus results' browser passes for this row reflect that fallback; Chrome 156, given a copy that differs only by quoting the family name, places the glyphs within 0.25 px of Donner. | `a7cc22f6a69b9cf4c4025372bbd0bf167f6d9a31c31e515db0375f30521f020f` |
+| `text/writing-mode/mixed-languages-with-tb` | Upright U+65E5 and U+672C in Mplus 1p, sideways Latin and Arabic, at 20 user units on the row's 300x300 canvas. CSS Writing Modes 3 section 5.1.1 requires the font's vertical metrics for upright glyphs; Mplus 1p has vhea and vmtx, with a vertical origin of 860 units, which Donner uses (Blink and Gecko also take the origin from VORG and then from vmtx). The vendored PNG sets both upright glyphs 0.35 to 0.5 device px lower than Donner. Horizontal stroke centers in device px, top to bottom, measured from renders with the corpus fonts loaded through @font-face in headless Chromium 151 and Firefox 153: U+65E5 at 45.43, 55.75 and 66.75 in Donner, 45.49, 55.58 and 66.68 in Firefox, 46.50, 56.50 and 67.74 in Chromium (on whole pixel rows) and 45.79, 56.25 and 67.25 in the vendored PNG; U+672C at 79.00 and 93.39 in Donner, 79.09 and 93.46 in Firefox, 79.09 and 93.45 in Chromium and 79.39 and 93.74 in the vendored PNG. The sideways Latin and Arabic match the vendored PNG within 0.15 px, and all 108 px that differ from it lie on the two upright glyphs. The corpus results mark Chrome, Firefox and resvg as passing and Safari as failing this row. | `3bacf63bdeb8b168a8ca061984e529b6a12d03f8cfa8c163fdbf8a1e92265544` |
+| `text/writing-mode/tb-and-punctuation` | Mplus 1p kana, ideographs and the punctuation U+3001 and U+3002 at 16 user units on the row's 300x300 canvas. CSS Writing Modes 3 section 5.1.1 requires the vertical font features for upright typesetting, naming the OpenType vert feature, and the vertical metrics. Donner shapes vertical runs with vert enabled and draws the comma and full stop vertical forms upright, right of the column's center (ink centers at device x 157.5 and 156.9, column center x 150). The vendored PNG has no vert forms: it sets the comma sideways, its horizontal form rotated a quarter turn (its stroke runs from lower left to upper right, where the upright form runs from upper left to lower right), and both marks sit left of the center (x 142.8 and 142.7), 14.7 and 14.1 px from Donner's. Its other 10 ink clusters agree with Donner within 0.75 device px. Chrome 156 places the punctuation forms where Donner does and agrees with it within 0.4 px on all 12 ink clusters. 228 px differ. The corpus results mark Chrome and Firefox as passing and Safari and resvg as failing this row. | `100f4e24b2fd7013e554303f71b9b63199789863e81e86f8b046f340c6e34028` |
+| `text/alignment-baseline/hanging-on-vertical` | alignment-baseline: hanging in vertical text, upright U+65E5 and U+672C then sideways "Japan" in Mplus 1p at 24 user units (60 device px per em). The vendored PNG applies the same cross-axis hanging shift as Donner: matched in reading order, the horizontal centers of all 7 ink clusters agree within 0.65 device px. The difference is along the column. The PNG advances the upright U+65E5 by about 1.39 em (83.1 device px to U+672C), where the font's vmtx advance is 1000 units, 1 em; Donner advances 59.9 px. So U+672C sits 23.1 px and the sideways letters about 45 px further down in the PNG, while the letters' own advances agree within 0.6 px. CSS Writing Modes 3 section 5.1.1 requires the vertical metrics for upright glyphs, and the contract test above checks the 1000-unit advance. Chrome 156 also applies the hanging baseline and agrees with Donner within 1.1 device px on all 7 ink clusters. The simple text tier differs from this full-tier rendering by 10 px. | `cb9c38a6b0542998f1be4ff2efbc14cd39eb656f4e29547542d65bebca6378d6` |
+
+PNG SHA-256 digests are listed in [Registered golden digests](#registered-golden-digests).
 
 ## Explicit tile geometry for nested and skewed patterns
 
@@ -1623,9 +1599,7 @@ is alpha 192 on rows 74 and 75. Those references read 63, 255 and 192 over rows 
 2.0 pixels of coverage where the exact stroke is 1.5, so the stroke is widened and offset. Donner
 reads 192, 192 and 0.
 
-PNG SHA-256:
-- `donner-pattern-recursive-on-child.png`: `52f05db1cdf008bd95245a6c635bf7101858f885d200f45193905332721c2d65`
-- `donner-pattern-self-recursive.png`: `0095bce42a5f9fde3bd33886679e07ba7d247a8265087e82fc8aed9175d7bb17`
+PNG SHA-256 digests are listed in [Registered golden digests](#registered-golden-digests).
 
 To regenerate, delete the files and run from the repository root:
 
@@ -1732,7 +1706,7 @@ VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
   '--gtest_filter=FiltersFeGaussianBlur/*complex_transform_GeodeGolden'
 ```
 
-PNG SHA-256: `871da8f754631be06f0c5dd6d81ac07b4ca10287845f67ecc29f3796a131a718`.
+PNG SHA-256: see [Registered golden digests](#registered-golden-digests).
 
 ## Quarter-pixel quantized goldens
 
@@ -1754,12 +1728,14 @@ Geode's, are a multiple of 64. On the vendored references of five opted-in rows
 0.43 to 0.63, and on Geode's renderings 0.002 to 0.008: an edge pixel of a slanted or curved edge
 is not quantized, a horizontal one is. Geode counts are on Metal.
 
-| Golden | Renderer | Quantized share (golden / Geode) | Geode pixels counted without and with the rule | PNG SHA-256 |
-| --- | --- | --- | --- | --- |
-| `donner-coordinates-list.png` | Donner software renderer | 0.55 / 0.005 of 608 | 392 / 0 | `f036660ed5d2f21cbbedbbba1f04c8aa94f31cc33958a3dd63e5cf13bb52f5bb` |
-| `donner-hanging-on-vertical.png` | Donner software renderer | 0.66 / 0.003 of 1,186 | 415 / 12 | `7adf76966bf9ae515051db400b4f29bd5f61952c8c37acd2b2ff2db4715e398d` |
-| `donner-emojis.png` | Donner software renderer | 0.69 / 0.003 of 340 | 134 / 13 | `dd0f1fe2b2c53a07e40c49b029e44d783dce9b2f2f54c87d33622711f7f4ffd6` |
-| `donner-text-em-and-ex-coordinates.png` | Donner software renderer | TinySkia 4-subscanline horizontal crosshair | 302 / 0 | `0afa9c4a34bd92adde5aaaaa6c08e26dd7d3f243e71c4399b3cf75241274b094` |
+| Golden | Renderer | Quantized share (golden / Geode) | Geode pixels counted without and with the rule |
+| --- | --- | --- | --- |
+| `donner-coordinates-list.png` | Donner software renderer | 0.55 / 0.005 of 608 | 392 / 0 |
+| `donner-hanging-on-vertical.png` | Donner software renderer | 0.66 / 0.003 of 1,186 | 415 / 12 |
+| `donner-emojis.png` | Donner software renderer | 0.69 / 0.003 of 340 | 134 / 13 |
+| `donner-text-em-and-ex-coordinates.png` | Donner software renderer | TinySkia 4-subscanline horizontal crosshair | 302 / 0 |
+
+PNG SHA-256 digests are listed in [Registered golden digests](#registered-golden-digests).
 
 Two custom goldens are not quantized: `donner-named-value.png`, whose row's Geode comparison is
 gated and whose frame is an exact 8x8 area average (0.10 / 0.039 of 1,088), and
@@ -1873,7 +1849,7 @@ VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
   '--gtest_filter=PaintingMarker/*with_an_image_child_GeodeGolden'
 ```
 
-PNG SHA-256: `d61a148c5d254fd839e2c543fb38650169f177d30b80a61c174957b1617afaab`.
+PNG SHA-256: see [Registered golden digests](#registered-golden-digests).
 
 ## Geode goldens for translucent text over unfiltered edges
 
@@ -1952,7 +1928,7 @@ Measurements are on Metal; software Vulkan gives the same figures within two pix
 
 The Metal comparison counts no pixel in either text tier.
 
-PNG SHA-256: `42b144c626434a72eb5dc95936854ee1582a7cd041385cefe891f98c4a57671f`.
+PNG SHA-256: see [Registered golden digests](#registered-golden-digests).
 
 ### `text/tspan/with-filter`
 
@@ -1976,7 +1952,7 @@ Here Geode matches area coverage and the CPU golden does not, a stronger case th
 `text/textPath/with-filter`. With simple text Metal's rendering equals the golden, and the Metal
 comparison counts no pixel in either text tier.
 
-PNG SHA-256: `b6bb89d9f73c7b4399d5f969ed4a6ecf34a24e7edecd1e8976b64fe8d06bfdb6`.
+PNG SHA-256: see [Registered golden digests](#registered-golden-digests).
 
 ### `text/tspan/with-mask`
 
@@ -2001,7 +1977,7 @@ Metal's rendering differs from the golden at 6 pixels by at most 2 levels, and t
 counts none of them; with full shaping the comparison counts 1 pixel on Metal and on software
 Vulkan.
 
-PNG SHA-256: `f17ad41f5cc42d04fcb7583492efe0c6a54daf7412ecc03e3410964a824011ec`.
+PNG SHA-256: see [Registered golden digests](#registered-golden-digests).
 
 ## Donner renderings of CSS Values 4 relative-unit rows
 
@@ -2055,8 +2031,8 @@ in both Geode tiers on software Vulkan.
 ## Polygon coverage at text markers
 
 `donner-marker-text-coverage.png` is a 500 × 500 TinySkia simple-text regression
-image for `painting/marker/with-a-text-child.svg`. Its SHA-256 is
-`5ae503d2088e3029f1a70b61e61dd3e0d4b641b873ce2419eba41e5c9fb7b606`.
+image for `painting/marker/with-a-text-child.svg` (see
+[Registered golden digests](#registered-golden-digests) for its SHA-256).
 The upstream SVG and PNG remain unchanged. The default 0.02 threshold and 100-pixel
 limit apply. The two CPU text configurations differ from this image by 0 and 6
 pixels. The previous Geode exclusion remains separate.
@@ -2082,11 +2058,13 @@ release reference uses corresponding geometric coverage.
 ## Registered golden digests
 
 Every golden that `donner/svg/renderer/tests/resvg_test_suite.cc` compares against is listed here
-with the SHA-256 of the committed file and the section that records its provenance.
-`//tools/resvg_parity:parity_report_tests` fails when a registered golden has no row in this table
-(a row in another section does not count), or when any table row in this README that names it
-carries a different digest. Update the row in the same change that
-regenerates or adds a golden.
+with the SHA-256 of the committed file and the section that records its provenance. This table is
+the only place in this README where a registered golden's SHA-256 may appear;
+`//tools/resvg_parity:parity_report_tests` fails when a registered golden is missing, has more than
+one row here, carries a different digest, or repeats its digest outside this table. After
+replacing a listed golden on purpose, refresh the digests with
+`python3 tools/resvg_parity/parity_report.py --update-golden-digests` (it does not add rows for
+new goldens).
 
 A golden's file name starts with the renderer that produced it: `donner-` for a Donner rendering,
 `resvg-` for a resvg rendering, `firefox-` for a Firefox rendering; goldens only the Geode
