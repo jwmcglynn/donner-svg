@@ -542,6 +542,8 @@ bool ShadowTreeSystem::appendStyleOccurrences(Registry& registry, std::vector<En
 
 void ShadowTreeSystem::teardown(Registry& registry, ComputedShadowTreeComponent& shadow) {
   InvalidateStyleOccurrenceIndex(registry);
+  // TODO(jwmcglynn): Ideally TreeComponents should automatically cleanup when the Entity is
+  // deleted.
   struct TeardownFrame {
     std::vector<ComputedShadowTreeComponent::BranchStorage> branches;
     std::size_t branchIndex = 0;
