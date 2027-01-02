@@ -1994,13 +1994,14 @@ constexpr const char* kSmallEmojiFont =
     "case-scoped/text/color-font/svg-font/TwitterColorEmoji.subset.ttf";
 
 /// A font manager with a face that covers no Latin letters as "Primary", \p decoys more such faces,
-/// Yellowtail as "Covering", and Noto Sans Arabic as "Marks" if \p marks is set. Spans list the
+/// \p covering as "Covering", and Noto Sans Arabic as "Marks" if \p marks is set. Spans list the
 /// families in that order, so a Latin cluster's fallback search tries every decoy before the
 /// covering face. If \p decoyRange is set, it is the `unicode-range` of the decoys.
 class FallbackBudgetFontSet {
 public:
   explicit FallbackBudgetFontSet(int decoys, bool marks = false,
-                                 std::optional<css::UnicodeRange> decoyRange = std::nullopt)
+                                 std::optional<css::UnicodeRange> decoyRange = std::nullopt,
+                                 const std::string& covering = "Yellowtail-Regular.ttf")
       : fontManager_(registry_) {
     add("NotoEmoji-Regular.ttf", "Primary");
     for (int index = 0; index < decoys; ++index) {
@@ -2008,7 +2009,7 @@ public:
       add(kSmallEmojiFont, "Decoy" + std::to_string(index), 4u * static_cast<size_t>(index + 1),
           decoyRange);
     }
-    add("Yellowtail-Regular.ttf", "Covering");
+    add(covering, "Covering");
     if (marks) {
       add("NotoSansArabic-Regular.ttf", "Marks");
     }
@@ -2173,6 +2174,23 @@ TEST(FontSelection, ARunIsRefusedIfALimitEndsTheSearchForACharacter) {
   // No face has these characters, and every face was asked.
   EXPECT_THAT(isRefused(40, false, "\u4e00"), Eq(false));
   EXPECT_THAT(isRefused(40, true, "q\u20dd\u064e"), Eq(false));
+}
+
+TEST(FontSelection, ALimitThatRemovesNoGlyphDoesNotRefuseARun) {
+  const auto isDrawn = [](bool drawn) { return Field("drawn", &GlyphFace::drawn, Eq(drawn)); };
+  // No face has U+20DD, and every face is asked for it. The search for U+064E ends in the decoys,
+  // but Amiri draws it, because it already draws the base.
+  FallbackBudgetFontSet drawnByTheBaseFace(100, false, std::nullopt, "Amiri-Regular.ttf");
+  EXPECT_THAT(drawnByTheBaseFace.layOut("q\u20dd\u064e"),
+              ElementsAre(isDrawn(true), isDrawn(false), isDrawn(true)));
+  EXPECT_THAT(drawnByTheBaseFace.refused(), Eq(false));
+
+  // The 160 queries for whole clusters end before the last face is asked for both characters of the
+  // second one. Alone, U+20DD is then looked up in every face.
+  FallbackBudgetFontSet refusedAsACluster(78, true);
+  EXPECT_THAT(refusedAsACluster.layOut("Bq\u20dd"),
+              ElementsAre(isDrawn(true), isDrawn(true), isDrawn(false)));
+  EXPECT_THAT(refusedAsACluster.refused(), Eq(false));
 }
 
 TEST(FontSelection, AMarkPastTheLimitIsRefusedInAClusterThatStartsWithAJoiner) {
