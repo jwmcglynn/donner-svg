@@ -142,7 +142,7 @@ JSValue WriteListItem(DomCall& call, ScriptListItem& item, const Lengthd& value)
     return JS_UNDEFINED;
   }
   // INVARIANT: The list knows the same text as the item, so it has a value at this index.
-  std::vector<Lengthd> values = item.list->values();
+  std::vector<Lengthd> values = item.list->values(call.context());
   values[item.index] = value;
   std::string text;
   for (const Lengthd& other : values) {

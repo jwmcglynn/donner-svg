@@ -1,5 +1,6 @@
 #include "donner/svg/parser/TextPositionListParser.h"
 
+#include <functional>
 #include <limits>
 #include <optional>
 #include <string>
@@ -37,23 +38,24 @@ std::optional<double> ParseNumberItem(const css::ComponentValue& item) {
 }
 
 template <typename T>
-ParseResult<SmallVector<T, 1>> ParseItems(
-    std::string_view value, std::string_view itemName,
-    std::optional<T> (*parseItem)(const css::ComponentValue&)) {
+ParseResult<SmallVector<T, 1>> ParseItems(std::string_view value, std::string_view itemName,
+                                          std::optional<T> (*parseItem)(const css::ComponentValue&),
+                                          const std::function<bool(const T&)>& accept = {}) {
   SmallVector<T, 1> list;
   std::optional<ParseDiagnostic> itemError;
   std::optional<ParseDiagnostic> listError =
       ListParser::Parse(value, [&](const css::ComponentValue& item, std::string_view source) {
-        if (itemError) {
-          return;
-        }
-        if (std::optional<T> parsed = parseItem(item)) {
+        std::optional<T> parsed = parseItem(item);
+        if (parsed && (!accept || accept(*parsed))) {
           list.push_back(std::move(*parsed));
-        } else {
-          itemError = ParseDiagnostic::Error(
-              RcString("Invalid " + std::string(itemName) + " value '" + std::string(source) + "'"),
-              FileOffset::Offset(static_cast<size_t>(source.data() - value.data())));
+          return true;
         }
+        itemError = ParseDiagnostic::Error(
+            parsed ? RcString("The caller refused the list")
+                   : RcString("Invalid " + std::string(itemName) + " value '" +
+                              std::string(source) + "'"),
+            FileOffset::Offset(static_cast<size_t>(source.data() - value.data())));
+        return false;
       });
   if (itemError) {
     return std::move(*itemError);
@@ -66,8 +68,9 @@ ParseResult<SmallVector<T, 1>> ParseItems(
 
 }  // namespace
 
-ParseResult<SmallVector<Lengthd, 1>> ParseTextLengthList(std::string_view value) {
-  return ParseItems<Lengthd>(value, "length", &ParseLengthItem);
+ParseResult<SmallVector<Lengthd, 1>> ParseTextLengthList(
+    std::string_view value, const std::function<bool(const Lengthd&)>& accept) {
+  return ParseItems<Lengthd>(value, "length", &ParseLengthItem, accept);
 }
 
 ParseResult<SmallVector<double, 1>> ParseTextRotateList(std::string_view value) {

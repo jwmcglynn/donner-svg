@@ -79,8 +79,9 @@ public:
    * @param context Context of the engine.
    * @param item Item of an object.
    * @param value New value.
+   * @return Whether there was enough memory.
    */
-  void setValue(JSContext* context, ScriptListItem& item, const Lengthd& value);
+  bool setValue(JSContext* context, ScriptListItem& item, const Lengthd& value);
 
   /// Forget all items after the engine freed all objects.
   void releaseAll();
@@ -140,8 +141,13 @@ public:
   /// Number of items.
   std::size_t size() const { return size_; }
 
-  /// Values of all items.
-  std::vector<Lengthd> values() const;
+  /**
+   * Get the values of all items. Reaches \ref ScriptErrorType::MemoryLimit if their math functions
+   * take too much memory, and then there are none.
+   *
+   * @param context Context of the engine.
+   */
+  std::vector<Lengthd> values(JSContext* context) const;
 
   /**
    * Give the items the values of the attribute, and detach those that it does not have any more.

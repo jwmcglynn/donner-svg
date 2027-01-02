@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <functional>
 #include <string_view>
 
 #include "donner/base/Length.h"
@@ -17,9 +18,12 @@ namespace donner::svg::parser {
  * https://www.w3.org/TR/2026/CR-SVG2-20261006/text.html#TSpanAttributes.
  *
  * @param value Attribute value.
+ * @param accept Called with each entry before the list takes it. If it returns false, the parse
+ * ends with an error. So a caller can limit the memory of the math functions.
  * @return The entries, or the first error with its offset in \p value.
  */
-ParseResult<SmallVector<Lengthd, 1>> ParseTextLengthList(std::string_view value);
+ParseResult<SmallVector<Lengthd, 1>> ParseTextLengthList(
+    std::string_view value, const std::function<bool(const Lengthd&)>& accept = {});
 
 /**
  * Parses the `rotate` attribute of a text element, a list of `<number>` values in degrees. Math
