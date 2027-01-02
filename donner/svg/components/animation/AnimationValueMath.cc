@@ -576,7 +576,10 @@ std::optional<std::string> CombineLengths(const std::vector<Lengthd>& first,
 }
 
 /// A sum of lengths with at most one term for each unit. Absolute lengths share one unitless term.
-using LengthSum = std::vector<Lengthd>;
+struct LengthSum {
+  std::vector<Lengthd> terms;
+  bool hasLengthUnit = false;
+};
 
 bool IsFontRelative(const Lengthd& length) {
   return length.unit == Lengthd::Unit::Em || length.unit == Lengthd::Unit::Rem ||
@@ -598,16 +601,17 @@ bool MixesFontUnits(const std::vector<Lengthd>& first, const std::vector<Lengthd
 }
 
 bool AddTerm(LengthSum& sum, const Lengthd& length, double weight) {
+  sum.hasLengthUnit |= length.unit != Lengthd::Unit::None;
   Lengthd term =
       length.isAbsoluteSize() ? Lengthd(length.toPixels(Box2d(), FontMetrics())) : length;
   term.value *= weight;
   if (!std::isfinite(term.value)) {
     return false;
   }
-  const auto same = std::find_if(sum.begin(), sum.end(),
+  const auto same = std::find_if(sum.terms.begin(), sum.terms.end(),
                                  [&](const Lengthd& other) { return other.unit == term.unit; });
-  if (same == sum.end()) {
-    sum.push_back(term);
+  if (same == sum.terms.end()) {
+    sum.terms.push_back(term);
   } else {
     same->value += term.value;
     if (!std::isfinite(same->value)) {
@@ -708,19 +712,19 @@ std::optional<std::vector<LengthSum>> SumsOf(const std::vector<Lengthd>& lengths
 
 /// Write one sum: a plain length if one term is left without the zeros, otherwise `calc()`.
 std::string SumText(LengthSum sum, bool emitPx = false) {
-  std::erase_if(sum, [](const Lengthd& term) { return term.value == 0; });
-  if (sum.empty()) {
-    return "0";
+  std::erase_if(sum.terms, [](const Lengthd& term) { return term.value == 0; });
+  if (sum.terms.empty()) {
+    return sum.hasLengthUnit ? "0px" : "0";
   }
-  if (sum.size() == 1) {
-    if (emitPx && sum.front().unit == Lengthd::Unit::None) {
-      sum.front().unit = Lengthd::Unit::Px;
+  if (sum.terms.size() == 1) {
+    if (emitPx && sum.terms.front().unit == Lengthd::Unit::None) {
+      sum.terms.front().unit = Lengthd::Unit::Px;
     }
-    return std::string(std::string_view(sum.front().toRcString()));
+    return std::string(std::string_view(sum.terms.front().toRcString()));
   }
   std::string output = "calc(";
-  for (Lengthd& term : sum) {
-    if (&term != &sum.front()) {
+  for (Lengthd& term : sum.terms) {
+    if (&term != &sum.terms.front()) {
       output += " + ";
     }
     if (term.unit == Lengthd::Unit::None) {
@@ -741,12 +745,13 @@ std::optional<std::string> CombineLengthSums(const std::vector<LengthSum>& first
   std::string output;
   for (std::size_t i = 0; i < first.size(); ++i) {
     LengthSum sum;
-    for (const Lengthd& term : first[i]) {
+    sum.hasLengthUnit = first[i].hasLengthUnit || second[i].hasLengthUnit;
+    for (const Lengthd& term : first[i].terms) {
       if (!AddTerm(sum, term, firstWeight)) {
         return std::nullopt;
       }
     }
-    for (const Lengthd& term : second[i]) {
+    for (const Lengthd& term : second[i].terms) {
       if (!AddTerm(sum, term, secondWeight)) {
         return std::nullopt;
       }
@@ -984,7 +989,7 @@ std::string ClampCombinedAnimationValue(std::string_view attribute, std::string 
   // the element, so the reader of the value clamps it.
   auto sums = ReadSumList(value);
   const auto negative = [](const LengthSum& sum) {
-    return sum.size() == 1 && sum.front().value < 0;
+    return sum.terms.size() == 1 && sum.terms.front().value < 0;
   };
   if (!sums || std::none_of(sums->begin(), sums->end(), negative)) {
     return value;
@@ -994,7 +999,7 @@ std::string ClampCombinedAnimationValue(std::string_view attribute, std::string 
     if (!output.empty()) {
       output.push_back(' ');
     }
-    output += negative(sum) ? "0" : SumText(std::move(sum));
+    output += negative(sum) ? (sum.hasLengthUnit ? "0px" : "0") : SumText(std::move(sum));
   }
   return output;
 }

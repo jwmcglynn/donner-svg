@@ -334,12 +334,24 @@ std::string SerializeClipRect(const ClipRect& value) {
 }
 
 void AppendQuotedCssString(std::string& out, std::string_view text) {
+  constexpr char kHex[] = "0123456789abcdef";
   out.push_back('"');
-  for (const char ch : text) {
-    if (ch == '"' || ch == '\\') {
+  for (const unsigned char byte : text) {
+    if (byte == 0) {
+      out += "\xEF\xBF\xBD";
+    } else if (byte <= 0x1f || byte == 0x7f) {
       out.push_back('\\');
+      if (byte >= 0x10) {
+        out.push_back(kHex[byte >> 4]);
+      }
+      out.push_back(kHex[byte & 0x0f]);
+      out.push_back(' ');
+    } else {
+      if (byte == '"' || byte == '\\') {
+        out.push_back('\\');
+      }
+      out.push_back(static_cast<char>(byte));
     }
-    out.push_back(ch);
   }
   out.push_back('"');
 }
@@ -393,8 +405,8 @@ std::optional<std::string> SerializeTextEmphasisStyle(const TextEmphasisStyle& v
                                                       AnimationResourceBudget* budget) {
   if (value.kind == TextEmphasisStyle::Kind::String) {
     const std::string_view text(value.text);
-    if (text.size() > (AnimationResourceBudget::kMaximumSourceBytes - 4) / 2 ||
-        (budget && !budget->reserveSourceBytes(text.size() * 2 + 2))) {
+    if (text.size() > (AnimationResourceBudget::kMaximumSourceBytes - 4) / 4 ||
+        (budget && !budget->reserveSourceBytes(text.size() * 4 + 2))) {
       return std::nullopt;
     }
     std::string out;
