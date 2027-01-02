@@ -1405,6 +1405,122 @@ TEST(EditorShellTest, PreviewStartsAfterATimelineKeyThatWaitsForTheRenderer) {
                                     testing::Not(testing::HasSubstr("#last")))));
 }
 
+/// Start Preview, and wait until the cursors of the editor are ready and the canvas shows the
+/// document.
+/// @return The positions of \p documentPoints on the screen, or fewer on timeout.
+std::vector<ImVec2> StartPreviewWithCursors(gui::EditorWindow& window, EditorShell& shell,
+                                            std::initializer_list<Vector2d> documentPoints) {
+  for (const tests::HangGuard guard;
+       !EditorShellTestAccess::CursorSet(shell).valid() && guard.active();) {
+    RunShellFrame(window, shell);
+  }
+  EXPECT_TRUE(EditorShellTestAccess::CursorSet(shell).valid());
+  EditorShellTestAccess::SetAnimationPreview(shell, true);
+  std::vector<ImVec2> result;
+  for (const Vector2d& documentPoint : documentPoints) {
+    const std::optional<Vector2d> point = AwaitPreviewPointerTarget(window, shell, documentPoint);
+    if (!point) {
+      break;
+    }
+    result.emplace_back(static_cast<float>(point->x), static_cast<float>(point->y));
+  }
+  return result;
+}
+
+/// Move the pointer, and run frames until the canvas is idle.
+/// @return GLFW's cursor mode, which is GLFW_CURSOR_HIDDEN for `cursor: none`.
+int CursorModeAt(gui::EditorWindow& window, EditorShell& shell, const ImVec2& point) {
+  ImGui::GetIO().AddMousePosEvent(point.x, point.y);
+  RunIdleFramesToQuiescence(window, shell);
+  return glfwGetInputMode(window.rawHandle(), GLFW_CURSOR);
+}
+
+/// Whether the editor sets the pointer itself, and not ImGui.
+bool EditorSetsThePointer() {
+  return (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_NoMouseCursorChange) != 0;
+}
+
+TEST(EditorShellTest, PreviewShowsTheCursorOfTheElementUnderThePointer) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  ASSERT_TRUE(window.valid());
+  EditorShell shell(window, OptionsWithSource(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <rect x="10" y="10" width="30" height="80" cursor="none"/>
+      <a href="https://example.com/"><rect x="60" y="10" width="30" height="80"/></a>
+    </svg>)svg"));
+  const std::vector<ImVec2> points =
+      StartPreviewWithCursors(window, shell, {Vector2d(25, 50), Vector2d(75, 50)});
+  ASSERT_THAT(points, testing::SizeIs(2));
+  const ImVec2 hidden = points[0];
+  const ImVec2 link = points[1];
+
+  EXPECT_EQ(CursorModeAt(window, shell, hidden), GLFW_CURSOR_HIDDEN);
+  EXPECT_EQ(CursorModeAt(window, shell, link), GLFW_CURSOR_NORMAL);
+  EXPECT_TRUE(EditorSetsThePointer()) << "A link has a cursor of its own";
+
+  EXPECT_EQ(CursorModeAt(window, shell, hidden), GLFW_CURSOR_HIDDEN);
+  EXPECT_EQ(CursorModeAt(window, shell, ImVec2(-50.0f, -50.0f)), GLFW_CURSOR_NORMAL);
+  EXPECT_FALSE(EditorSetsThePointer()) << "ImGui sets the pointer outside the canvas";
+
+  EXPECT_EQ(CursorModeAt(window, shell, hidden), GLFW_CURSOR_HIDDEN);
+  ImGui::GetIO().AddKeyEvent(ImGuiKey_Space, true);
+  EXPECT_EQ(CursorModeAt(window, shell, hidden), GLFW_CURSOR_NORMAL);
+  EXPECT_THAT(
+      EditorShellTestAccess::CursorSet(shell).activeCursor(),
+      testing::Optional(testing::Field("kind", &EditorCursorVariant::kind, EditorCursor::PanOpen)));
+  ImGui::GetIO().AddKeyEvent(ImGuiKey_Space, false);
+  EXPECT_EQ(CursorModeAt(window, shell, hidden), GLFW_CURSOR_HIDDEN);
+
+  EditorShellTestAccess::SetAnimationPreview(shell, false);
+  EXPECT_EQ(CursorModeAt(window, shell, hidden), GLFW_CURSOR_NORMAL);
+  EXPECT_THAT(
+      EditorShellTestAccess::CursorSet(shell).activeCursor(),
+      testing::Optional(testing::Field("kind", &EditorCursorVariant::kind, EditorCursor::Select)))
+      << "The tools have their own cursors while the user edits";
+}
+
+TEST(EditorShellTest, PreviewCursorFollowsAnElementThatMovesUnderThePointer) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  ASSERT_TRUE(window.valid());
+  EditorShell shell(window, OptionsWithSource(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <rect x="10" y="10" width="80" height="80" cursor="none"/>
+      <rect x="10" y="10" width="80" height="80" fill="red">
+        <set attributeName="x" to="200" begin="1s"/>
+      </rect>
+    </svg>)svg"));
+  const std::vector<ImVec2> points = StartPreviewWithCursors(window, shell, {Vector2d(50, 50)});
+  ASSERT_THAT(points, testing::SizeIs(1));
+  EditorShellTestAccess::SeekPausedPreview(shell, 0.0);
+  EXPECT_EQ(CursorModeAt(window, shell, points[0]), GLFW_CURSOR_NORMAL);
+
+  EditorShellTestAccess::SeekPausedPreview(shell, 2.0);
+  RunIdleFramesToQuiescence(window, shell);
+  EXPECT_EQ(glfwGetInputMode(window.rawHandle(), GLFW_CURSOR), GLFW_CURSOR_HIDDEN);
+}
+
+TEST(EditorShellTest, PreviewCursorDoesNotWaitForARender) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  ASSERT_TRUE(window.valid());
+  EditorShell shell(window, OptionsWithSource(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <rect x="10" y="10" width="30" height="80" cursor="none"/>
+      <rect x="60" y="10" width="30" height="80"/>
+    </svg>)svg"));
+  const std::vector<ImVec2> points =
+      StartPreviewWithCursors(window, shell, {Vector2d(25, 50), Vector2d(75, 50)});
+  ASSERT_THAT(points, testing::SizeIs(2));
+  EXPECT_EQ(CursorModeAt(window, shell, points[1]), GLFW_CURSOR_NORMAL);
+
+  ASSERT_NO_FATAL_FAILURE(RunWhileARenderHoldsTheDocument(window, shell, [&] {
+    ImGui::GetIO().AddMousePosEvent(points[0].x, points[0].y);
+    RunShellFrame(window, shell);
+    EXPECT_TRUE(EditorShellTestAccess::RendererBusy(shell)) << "The frame did not wait";
+    EXPECT_EQ(glfwGetInputMode(window.rawHandle(), GLFW_CURSOR), GLFW_CURSOR_NORMAL);
+  }));
+  EXPECT_EQ(CursorModeAt(window, shell, points[0]), GLFW_CURSOR_HIDDEN);
+}
+
 TEST(EditorShellTest, PreviewScriptSeesAButtonReleasedOutsideTheCanvas) {
   gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_TRUE(window.valid());
@@ -1433,15 +1549,133 @@ TEST(EditorShellTest, PreviewScriptSeesAButtonReleasedOutsideTheCanvas) {
   io.AddMousePosEvent(static_cast<float>(point->x), static_cast<float>(point->y));
   RunShellFrame(window, shell);
   io.AddMouseButtonEvent(0, true);
-  EXPECT_THAT(runUntilClass("down"), testing::Optional(testing::Eq("down")));
+  EXPECT_THAT(runUntilClass("down"), testing::Optional(testing::Eq("down")))
+      << EditorShellTestAccess::PreviewScriptErrors(shell);
   io.AddMousePosEvent(-50.0f, -50.0f);
   RunShellFrame(window, shell);
   RunShellFrame(window, shell);
   EXPECT_THAT(runUntilClass("down"), testing::Optional(testing::Eq("down")))
-      << "The button is still down";
+      << "The button is still down. " << EditorShellTestAccess::PreviewScriptErrors(shell);
   io.AddMouseButtonEvent(0, false);
-  EXPECT_THAT(runUntilClass("up"), testing::Optional(testing::Eq("up")));
+  EXPECT_THAT(runUntilClass("up"), testing::Optional(testing::Eq("up")))
+      << EditorShellTestAccess::PreviewScriptErrors(shell);
 }
+
+/// A document with the shapes `a` and `b` beside each other. Below them, `down`, `up` and `click`
+/// show which events `a` got. Scripts show them if \p scripts is true, otherwise animations do.
+std::string SourceThatShowsEvents(bool scripts) {
+  std::string listeners;
+  std::string flags;
+  for (const auto& [id, event, x] :
+       {std::tuple("down", "mousedown", 20), std::tuple("up", "mouseup", 45),
+        std::tuple("click", "click", 70)}) {
+    const std::string flag(id);
+    flags += "<rect id='" + flag + "' x='" + std::to_string(x) +
+             "' y='80' width='10' height='10' visibility='hidden'>";
+    if (scripts) {
+      listeners += std::string(" on") + event + "=\"document.getElementById('" + flag +
+                   "').setAttribute('visibility', 'visible')\"";
+    } else {
+      flags +=
+          std::string("<set attributeName='visibility' to='visible' begin='a.") + event + "'/>";
+    }
+    flags += "</rect>";
+  }
+  return R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <rect id="b" x="50" y="20" width="30" height="50"/>
+      <rect id="a" x="20" y="20" width="30" height="50")svg" +
+         listeners + "/>" + flags + "</svg>";
+}
+
+/// Sends pointer input to Preview before it has drawn its first frame, to a document with scripts
+/// if the parameter is true.
+class PreviewFirstFrameTest : public testing::TestWithParam<bool> {
+protected:
+  static inline const Vector2d kA{40, 45};
+  static inline const Vector2d kB{60, 45};
+
+  void SetUp() override {
+    ASSERT_TRUE(window_.valid());
+    RunIdleFramesToQuiescence(window_, shell_);
+    runFrameWithPointerAt(kA);
+    startPreview();
+  }
+
+  void TearDown() override {
+    ImGui::GetIO().AddMouseButtonEvent(0, false);
+    RunShellFrame(window_, shell_);
+  }
+
+  void startPreview() {
+    EditorShellTestAccess::SetAnimationPreview(shell_, true);
+    ASSERT_EQ(EditorShellTestAccess::App(shell_).document().isPreviewCopyPresented(), GetParam());
+  }
+
+  void runFrameWithPointerAt(const Vector2d& documentPoint) {
+    const Vector2d point = shell_.viewportForReadback().documentToScreen(documentPoint);
+    ImGui::GetIO().AddMousePosEvent(static_cast<float>(point.x), static_cast<float>(point.y));
+    RunShellFrame(window_, shell_);
+  }
+
+  void runFrameWithButton(bool down) {
+    ImGui::GetIO().AddMouseButtonEvent(0, down);
+    RunShellFrame(window_, shell_);
+  }
+
+  /// Runs frames until Preview has used all input and shows what it did. Returns the events that
+  /// `a` got.
+  std::vector<std::string> eventsAfterAllInput() {
+    for (const tests::HangGuard guard;
+         guard.active() && (EditorShellTestAccess::QueuedPreviewEdges(shell_) != 0 ||
+                            !EditorShellTestAccess::PreviewInputReady(shell_));) {
+      RunShellFrame(window_, shell_);
+    }
+    std::vector<std::string> result;
+    const auto frame = EditorShellTestAccess::Coordinator(shell_).framePresentation();
+    for (const double x : {25, 50, 75}) {
+      const auto flag = frame->pointerTargetAt(frame->viewport().documentToScreen(Vector2d(x, 85)));
+      if (flag) {
+        result.emplace_back(flag->id());
+      }
+    }
+    return result;
+  }
+
+  gui::EditorWindow& window_ = AcquireReusableHiddenWindow();
+  EditorShell shell_{window_, OptionsWithSource(SourceThatShowsEvents(GetParam()))};
+};
+
+TEST_P(PreviewFirstFrameTest, AClickBeforeItReachesTheDocument) {
+  runFrameWithButton(true);
+  runFrameWithButton(false);
+  EXPECT_THAT(eventsAfterAllInput(), testing::ElementsAre("down", "up", "click"));
+}
+
+/// The press belongs to the shape that was under the pointer at that time.
+TEST_P(PreviewFirstFrameTest, APressBeforeItKeepsItsPlaceWhenThePointerMoves) {
+  runFrameWithButton(true);
+  runFrameWithPointerAt(kB);
+  EXPECT_THAT(eventsAfterAllInput(), testing::ElementsAre("down"));
+  runFrameWithButton(false);
+  EXPECT_THAT(eventsAfterAllInput(), testing::ElementsAre("down")) << "`b` gets the release";
+}
+
+TEST_P(PreviewFirstFrameTest, APressBeforeItIsDroppedWhenPreviewEnds) {
+  runFrameWithButton(true);
+  EXPECT_EQ(EditorShellTestAccess::QueuedPreviewEdges(shell_), 1u);
+  EditorShellTestAccess::SetAnimationPreview(shell_, false);
+  EXPECT_EQ(EditorShellTestAccess::QueuedPreviewEdges(shell_), 0u);
+
+  runFrameWithButton(false);
+  RunIdleFramesToQuiescence(window_, shell_);
+  startPreview();
+  EXPECT_THAT(eventsAfterAllInput(), testing::IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(Documents, PreviewFirstFrameTest, testing::Bool(),
+                         [](const testing::TestParamInfo<bool>& info) {
+                           return info.param ? "WithScripts" : "WithoutScripts";
+                         });
 
 TEST(EditorShellTest, PreviewScriptSeesTheKeysThatAreHeld) {
   gui::EditorWindow& window = AcquireReusableHiddenWindow();
@@ -1470,7 +1704,8 @@ TEST(EditorShellTest, PreviewScriptSeesTheKeysThatAreHeld) {
   for (const tests::HangGuard guard; guard.active() && !keys();) {
     RunShellFrame(window, shell);
   }
-  EXPECT_THAT(keys(), testing::Optional(testing::Eq("false,true,true,false")));
+  EXPECT_THAT(keys(), testing::Optional(testing::Eq("false,true,true,false")))
+      << EditorShellTestAccess::PreviewScriptErrors(shell);
   io.AddMouseButtonEvent(0, false);
   io.AddKeyEvent(ImGuiMod_Shift, false);
   io.AddKeyEvent(ImGuiMod_Alt, false);
@@ -1511,7 +1746,8 @@ TEST(EditorShellTest, PreviewRunsScriptsWithoutChangingTheDocument) {
   for (const tests::HangGuard guard; guard.active() && presentedFill() != RcString("blue");) {
     RunShellFrame(window, shell);
   }
-  EXPECT_THAT(presentedFill(), testing::Optional(testing::Eq("blue")));
+  EXPECT_THAT(presentedFill(), testing::Optional(testing::Eq("blue")))
+      << EditorShellTestAccess::PreviewScriptErrors(shell);
 
   EditorShellTestAccess::SetAnimationPreview(shell, false);
   RunShellFrame(window, shell);

@@ -27,6 +27,11 @@ export const kStartupPhases = Object.freeze([
   "wasmStartAllowed",
   "firstFrameWaitStart",
   "firstFramePresented",
+  // The steps with which an animation case opens its sample and starts Preview.
+  "sampleThumbnailsSettled",
+  "samplePresented",
+  "sampleWorkSettled",
+  "previewPlaying",
 ]);
 
 /**

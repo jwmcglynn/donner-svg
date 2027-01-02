@@ -32,8 +32,8 @@ bool PrepareRenderTree(Registry& registry, bool verbose, ParseWarningSink& warni
   if (shouldCancel && shouldCancel()) {
     return false;
   }
-  // Move bound-frame marks onto what draws them before preparing, so the retained update redraws
-  // the hosts that show a frame through referenced content.
+  // INVARIANT: Move the bound-frame marks onto what draws them before the tree is prepared, or the
+  // retained update does not redraw a host that shows a frame through referenced content.
   if (components::HasContentFrameMarks(registry)) {
     components::InvalidateReferenceDependents(registry);
   }
@@ -56,7 +56,8 @@ bool RendererUtils::prepareDocumentForRenderingInterruptibly(
   if (!PrepareRenderTree(registry, verbose, warningSink, shouldCancel, scheduler)) {
     return false;
   }
-  // The caller draws the prepared tree, which reads every bound frame.
+  // INVARIANT: Consume the marks only here, where the caller draws the prepared tree and so reads
+  // every bound frame. A preparation ahead of the draw must keep them.
   auto& context = registry.ctx().get<components::RenderingContext>();
   context.consumeContentFrameMarks();
   context.consumePendingRenderInvalidation();

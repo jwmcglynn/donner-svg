@@ -15,7 +15,7 @@
     <set attributeName="stroke" to="#75dfbb" begin="mouseover" end="mouseout"/>
     <set attributeName="fill" to="#387767" begin="mousedown" end="mouseup;mouseout"/>
   </rect>
-  <rect id="pulse" x="336" y="276" width="240" height="76" rx="16" fill="#263746" stroke="#486074" stroke-width="2">
+  <rect id="pulse" x="336" y="276" width="240" height="76" rx="16" fill="#263746" stroke="#486074" stroke-width="2" cursor="pointer">
     <set attributeName="fill" to="#574628" begin="mouseover" end="mouseout"/>
     <set attributeName="stroke" to="#f0b429" begin="mouseover" end="mouseout"/>
     <set attributeName="fill" to="#816638" begin="mousedown" end="mouseup;mouseout"/>

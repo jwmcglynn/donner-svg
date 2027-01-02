@@ -120,6 +120,7 @@ donner_cc_library(
     deps = [
         "//donner/base",
         "//donner/css:core",
+        "//donner/svg/core",
         "//donner/svg/resources:font_manager_headers",
     ],
 )
@@ -537,6 +538,7 @@ filegroup(
         "tests/font_decoder_corpus/zero_length_sfnt_tables",
         "//donner/base/fonts:testdata/valid-001.woff",
         "//donner/base/fonts:testdata/valid-001.woff2",
+        "//donner/base/fonts:tests/sfnt_utils_corpus/cff-letter.otf",
         "//third_party/public-sans:PublicSans-Medium.otf",
     ] + glob(["tests/font_decoder_structured_corpus/*"]),
 )
@@ -548,6 +550,7 @@ donner_cc_fuzzer(
     srcs = ["tests/FontDecoder_fuzzer.cc"],
     corpus = ":font_decoder_fuzzer_corpus",
     data = [
+        "//donner/base/fonts:tests/sfnt_utils_corpus/cff-letter.otf",
         "//third_party/resvg-test-suite:fonts/NotoSans-Regular.ttf",
         "//third_party/resvg-test-suite:fonts/case-scoped/text/font-variation-settings/RobotoFlex.subset.ttf",
     ],
@@ -579,6 +582,7 @@ donner_cc_test(
     variant_neutral = "text_full",
     srcs = [
         "tests/HarfBuzzThreading_tests.cc",
+        "tests/NonSpacing_tests.cc",
         "tests/TextBackendFullBitmap_tests.cc",
         "tests/TextBackendFullVariation_tests.cc",
         "tests/VariableFontTestUtils.h",

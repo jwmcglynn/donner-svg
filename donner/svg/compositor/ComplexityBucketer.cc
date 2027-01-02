@@ -74,10 +74,6 @@ std::vector<Candidate> CollectTopLevelCandidates(Registry& registry,
       }
     }
 
-    // Skip candidates whose subtree cost is below the bucketing threshold.
-    // Cheap subtrees (a lone `<rect>` fill background) aren't worth their own
-    // layer; carving them out also exposes correctness gaps in
-    // `RendererDriver::drawEntityRange` for standalone top-level elements.
     if (cost >= config.minCostToBucket) {
       candidates.push_back(Candidate{childRoot, cost});
       ++stats.candidatesConsidered;
@@ -138,10 +134,9 @@ void EraseDrawnContentCandidates(Registry& registry, std::vector<Candidate>& can
 void ComplexityBucketer::reconcile(Registry& registry) {
   stats_ = {};
 
-  // Collect entities in draw order. `RenderingContext` sorts
-  // `RenderingInstanceComponent` storage by ascending `drawOrder`, so
-  // `RenderingInstanceView` already yields the document root first followed by
-  // its descendants in draw order.
+  // INVARIANT: This list must be in draw order, with the document root first. The code below skips
+  // the first entity and treats each subtree as a contiguous range. RenderingInstanceView yields
+  // that order only because RenderingContext sorts the component storage by drawOrder.
   std::vector<Entity> drawOrder;
   {
     RenderingInstanceView view(registry);
@@ -152,16 +147,12 @@ void ComplexityBucketer::reconcile(Registry& registry) {
   }
 
   if (drawOrder.empty()) {
-    // Empty document - drop any lingering hints and exit.
     const uint32_t droppedCount = static_cast<uint32_t>(bucketHints_.size());
     bucketHints_.clear();
     stats_.bucketsDropped = droppedCount;
     return;
   }
 
-  // The first entity (in draw order) is the document root. Skip it as a
-  // candidate; when the root itself establishes a compositing group, publish no
-  // child buckets so the root group stays atomic.
   ++stats_.entitiesEvaluated;
 
   const auto& rootInstance =
@@ -173,8 +164,6 @@ void ComplexityBucketer::reconcile(Registry& registry) {
   }
   const std::vector<Entity> winners = SelectWinners(candidates, config_);
 
-  // Drop hints for entities that are no longer winners or whose entity is
-  // gone.
   std::vector<Entity> stale;
   stale.reserve(bucketHints_.size());
   for (const auto& [entity, hint] : bucketHints_) {
@@ -189,7 +178,6 @@ void ComplexityBucketer::reconcile(Registry& registry) {
     ++stats_.bucketsDropped;
   }
 
-  // Publish hints for newly-winning entities.
   for (Entity entity : winners) {
     if (bucketHints_.count(entity) == 0) {
       bucketHints_.emplace(

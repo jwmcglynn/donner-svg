@@ -98,11 +98,31 @@ public:
     if (work > kMaximumContextualWork - contextualWork_ ||
         (sharedContextualWork_ && !sharedContextualWork_->reserve(work))) {
       contextualWork_ = kMaximumContextualWork;
+      contextualWorkRefused_ = true;
+      ++refusedValues_;
       return false;
     }
     contextualWork_ += work;
     return true;
   }
+
+  /// Whether a consumer was refused since this budget was made, also before a \ref
+  /// resetContextualWork.
+  bool contextualWorkRefused() const { return contextualWorkRefused_; }
+
+  /// Admit one path value. A value over the limit is refused alone, so the other animations of the
+  /// frame go on.
+  /// @param bytes Size of the value.
+  bool admitPathValue(std::size_t bytes) {
+    if (bytes > kMaximumPathValueBytes) {
+      ++refusedValues_;
+      return false;
+    }
+    return true;
+  }
+
+  /// How many values were refused without rejecting the frame.
+  std::size_t refusedValues() const { return refusedValues_; }
 
   /// Remaining path work for this frame.
   std::size_t remainingGeometryWork() const { return kMaximumGeometryWork - geometryWork_; }
@@ -162,6 +182,23 @@ public:
   /// Whether declaration, source, output or path-work admission rejected the sample.
   bool rejected() const { return rejected_; }
 
+  /// Reject the sample because of a limit that is not one of this budget.
+  void reject() { rejected_ = true; }
+
+  /// Reject the sample because the intervals of its animations could not be resolved.
+  void rejectTimeline() {
+    rejected_ = true;
+    timelineRejected_ = true;
+  }
+
+  /// Returns true once if the sample or a consumer was refused, to warn about it.
+  bool reportLimitWarning() {
+    return (rejected_ || contextualWorkRefused_) && !std::exchange(limitWarning_, true);
+  }
+
+  /// Whether it is unknown which animations are in effect, see \ref rejectTimeline.
+  bool timelineRejected() const { return timelineRejected_; }
+
 private:
   std::shared_ptr<AnimationContextualWorkBudget> sharedContextualWork_;
   std::size_t contextualWork_ = 0;
@@ -169,8 +206,12 @@ private:
   std::size_t sourceBytes_ = 0;
   std::size_t outputBytes_ = 0;
   bool rejected_ = false;
+  bool timelineRejected_ = false;
+  bool contextualWorkRefused_ = false;
+  bool limitWarning_ = false;
   std::size_t geometryWork_ = 0;
   std::size_t referenceWork_ = 0;
+  std::size_t refusedValues_ = 0;
 };
 
 }  // namespace donner::svg::components

@@ -185,24 +185,19 @@ public:
    */
   void draw(SVGDocument& document);
 
-  /// What the application has to load before a document can be drawn.
+  /// What the resource loader has to fetch before a document can be drawn.
   struct PendingExternalResources {
-    /// Document that refers to the resources: the one to draw, or an SVG file that it uses.
-    SVGDocumentHandle document;
+    SVGDocumentHandle document;  ///< Document that refers to the resources.
     components::ResourceManagerContext::PendingExternalFetches fetches;  ///< URLs to fetch.
-    /// SVG file to parse, if there is nothing to fetch.
-    std::optional<components::ResourceManagerContext::PendingSvgFile> svgFile;
 
     /// Whether the document is ready to be drawn.
-    bool empty() const { return fetches.urls.empty() && !svgFile; }
+    bool empty() const { return fetches.urls.empty(); }
   };
 
   /**
    * Acquire write access to \p document after prefetching any pending external resources outside
    * document write access when \p document uses \ref ThreadingMode::ConcurrentDom and this thread
    * does not already hold access.
-   *
-   * SVG files that the application parses itself are parsed outside document write access too.
    *
    * When the check finds nothing to load, the returned write guard remains held with no
    * lock gap before preparation.
@@ -222,10 +217,6 @@ public:
    * holds document write access. Used by multi-document renderers (such as atlas rendering) to
    * avoid releasing locks out of order or introducing a check-then-render gap.
    *
-   * If the application parses SVG files itself, this includes the resources of the files that
-   * \p document uses, directly or through others, and that are in \ref
-   * ThreadingMode::ConcurrentDom.
-   *
    * When all imports are cached, cached `@import`s are installed before inspecting fonts so
    * imported `@font-face` rules are discovered.
    *
@@ -233,25 +224,23 @@ public:
    * @param warningSink Optional buffered warning sink.
    * @param fontWarnings Optional sink accumulating font warnings to merge only once no fetches
    *   remain.
-   * @return What to load with \ref loadPendingExternalResources outside document locks. It is empty
-   *   when ready to render.
+   * @return What to fetch with \ref loadPendingExternalResources outside document locks. It is
+   * empty when ready to render.
    */
   [[nodiscard]] static PendingExternalResources collectPendingExternalResources(
       SVGDocument& document, ParseWarningSink* warningSink = nullptr,
       ParseWarningSink* fontWarnings = nullptr);
 
   /**
-   * Let the application load \p pending, then add the result to its document under write access.
-   * Call with no document access held, because the code of the application can wait for it.
+   * Fetch \p pending with the resource loader, then add the result to its document under write
+   * access. Call with no document access held, because the loader can wait for it.
    *
    * @param pending Result of \ref collectPendingExternalResources.
    * @param shouldCancel Optional cancellation callback polled between fetches.
-   * @param warningSink Optional buffered warning sink.
    * @return False if cancelled.
    */
-  static bool loadPendingExternalResources(PendingExternalResources pending,
-                                           const std::function<bool()>& shouldCancel = {},
-                                           ParseWarningSink* warningSink = nullptr);
+  static bool loadPendingExternalResources(const PendingExternalResources& pending,
+                                           const std::function<bool()>& shouldCancel = {});
 
   /**
    * Render the given \ref SVGDocument into @p viewport after applying
@@ -723,6 +712,14 @@ private:
   void skipUndrawnMarkerContent(RenderingInstanceView& view, Registry& registry,
                                 const components::RenderingInstanceComponent& instance,
                                 bool filterHidesElement, bool cullDraw);
+  /// Draws a shape with \p paint like \ref drawPathWithPaintOrder. Dashes that are too fine to see
+  /// become a solid stroke with their mean coverage, see \ref ReplaceFineDashes. Leaves \p paint
+  /// set.
+  void drawPathWithFineDashes(RenderingInstanceView& view, Registry& registry,
+                              const components::RenderingInstanceComponent& instance,
+                              const components::ComputedPathComponent& path,
+                              const components::ComputedStyleComponent& style,
+                              const PaintParams& paint);
   /// Draw a shape's fill, stroke, and markers honoring the resolved `paint-order`
   /// property. `paint` is the shape's resolved paint state; `drawFillComponent` /
   /// `drawStrokeComponent` are toggled per pass so a single shape draw emits one
@@ -749,6 +746,12 @@ private:
                   const components::ResolvedMarker& marker, const Vector2d& vertexPosition,
                   const Vector2d& direction, MarkerOrient::MarkerType markerOrientType,
                   const components::ComputedStyleComponent& style);
+  /// Draws the content of \p marker, which can lie behind the cursor of the caller.
+  void drawMarkerContent(RenderingInstanceView& view, Registry& registry,
+                         const components::ResolvedMarker& marker);
+  /// Whether as many masks, markers and patterns are open as can be inside each other. The content
+  /// of one more is not drawn and counts as refused.
+  bool isAtOffscreenReferenceLimit() const;
   /// Render one mask occurrence while preserving the caller's cursor for shared content. Skips the
   /// content when \p drawsContent is false.
   void renderMaskContents(RenderingInstanceView& view, Registry& registry,
@@ -873,6 +876,12 @@ private:
   /// True when \p pattern of \p registry's document is already being rendered further up the
   /// active chain.
   bool isActivePatternTile(const Registry& registry, Entity pattern) const;
+  /// Whether the tile of \p pattern can be drawn for \p instance: it has an area, closes no cycle
+  /// and is not past the limit on content inside each other. Records a refusal by a limit.
+  bool canDrawPatternTile(Registry& registry,
+                          const components::RenderingInstanceComponent& instance,
+                          EntityHandle pattern,
+                          const components::ComputedPatternComponent& computed);
   /**
    * Render the tile of the pattern \p ref names for \p instance and stage it for the next draw.
    *
@@ -1364,6 +1373,10 @@ private:
   /// \ref renderPatternTileContents adds and removes entries with a scoped guard, so the chain is
   /// empty between frames.
   std::vector<ActivePatternTile> activePatternTiles_;
+
+  /// Number of masks, markers and patterns whose content is being drawn, one inside the other. The
+  /// driver of a filter image starts with the number of the driver that needs the image.
+  std::size_t openOffscreenReferences_ = 0;
 
   /// Filter preparation of this driver. A build without filters leaves the type undefined and the
   /// pointer null.

@@ -543,7 +543,9 @@ donner_cc_library(
     ],
     visibility = ["//donner:__subpackages__"],
     deps = [
+        "//donner/base",
         "//donner/svg",
+        "//donner/svg/components/resources:resource_manager_context",
         "//donner/svg/parser",
         "@com_google_gtest//:gtest",
     ],

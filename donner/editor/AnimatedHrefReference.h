@@ -21,8 +21,8 @@ struct AnimatedHrefReference {
 };
 
 /// Whether \p name holds references: `values`, `from`, `to` or `by` of an \ref xml_animate, or `to`
-/// of an \ref xml_set, whose `attributeName` is `href` or `xlink:href`. For any other
-/// `attributeName`, a value such as `#abc` is not a reference.
+/// of an \ref xml_set, whose `attributeName` is `href` or `xlink:href`, also with another prefix of
+/// the XLink namespace. For any other `attributeName`, a value such as `#abc` is not a reference.
 /// @param element Element that has the attribute.
 /// @param name Attribute to test.
 bool IsAnimatedHrefAttribute(const xml::XMLNode& element, const xml::XMLQualifiedNameRef& name);

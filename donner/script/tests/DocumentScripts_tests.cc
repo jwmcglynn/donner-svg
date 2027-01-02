@@ -549,32 +549,33 @@ TEST_F(DocumentScriptsTest, ReleasingTheLastHandleInACallbackIsSafe) {
   EXPECT_THAT(document, testing::Eq(std::nullopt));
 }
 
-TEST_F(DocumentScriptsTest, ImagesFromTheCallbackOfAnApplicationRunNoScripts) {
-  const std::string image = Source(kSetsAttribute);
-  std::vector<bool> hasHost;
-  SVGDocument::Settings settings;
-  settings.svgParseCallback = [&](const std::vector<uint8_t>& data,
-                                  ParseWarningSink& sink) -> std::optional<svg::SVGDocumentHandle> {
-    const std::string source(data.begin(), data.end());
-    ParseResult<SVGDocument> svg = SVGParser::ParseSVG(source, sink, TestOptions());
-    ParseResult<xml::XMLDocument> xml = xml::XMLParser::Parse(source);
-    ParseResult<SVGDocument> fromXml =
-        SVGParser::ParseXMLDocument(std::move(xml).result(), sink, TestOptions());
-    hasHost.push_back(svg.result().handle()->scriptHost() != nullptr);
-    hasHost.push_back(fromXml.result().handle()->scriptHost() != nullptr);
-    return svg.result().handle();
-  };
+TEST_F(DocumentScriptsTest, ImagesRunNoScripts) {
+  constexpr std::string_view kSize = "width=\"8\" height=\"8\"";
+  const std::string redRect = "<rect id=\"box\" width=\"8\" height=\"8\" fill=\"red\"/>";
+  const std::string file = Source(
+      redRect + "<script>document.getElementById('box').setAttribute('fill', 'lime')</script>",
+      kSize);
   std::string encoded;
-  for (const char c : image) {
+  for (const char c : file) {
     constexpr std::string_view kDigits = "0123456789ABCDEF";
     encoded += {'%', kDigits[static_cast<unsigned char>(c) >> 4u],
                 kDigits[static_cast<unsigned char>(c) & 15u]};
   }
-  SVGDocument document =
-      parse(Source(R"(<image width="1" height="1" href="data:image/svg+xml,)" + encoded + R"("/>)"),
-            TestOptions(), std::move(settings));
-  svg::Renderer().draw(document);
-  EXPECT_THAT(hasHost, ElementsAre(false, false));
+  const auto draw = [this](std::string_view source) {
+    SVGDocument document = parse(source);
+    svg::Renderer renderer;
+    renderer.draw(document);
+    return renderer.takeSnapshot();
+  };
+  const svg::RendererBitmap red = draw(Source(redRect, kSize));
+  ASSERT_THAT(
+      editor::tests::IdentityMismatchCount(draw(file), red, "images_run_no_scripts_premise"), Gt(0))
+      << "Premise: the script changes the picture of the file itself";
+
+  const std::string host = Source(
+      R"(<image width="8" height="8" href="data:image/svg+xml,)" + encoded + R"("/>)", kSize);
+  editor::tests::CompareBitmapToBitmap(draw(host), red, "images_run_no_scripts",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 /// Has no files, and writes down which ones it was asked for.

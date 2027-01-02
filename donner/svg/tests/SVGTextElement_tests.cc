@@ -4,6 +4,8 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <fstream>
 #include <iterator>
@@ -13,6 +15,7 @@
 #include <ostream>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -1124,6 +1127,86 @@ TEST(SVGTextElementPublicApiTests, OutOfRangeCharacterIndexIsAnIndexSizeError) {
   EXPECT_THAT(empty.getRotationOfChar(0), IsDomError(DomErrorType::IndexSizeError));
   EXPECT_THAT(empty.getSubStringLength(0, 0), IsDomError(DomErrorType::IndexSizeError));
 }
+
+/// Where a text content element is that is not inside a `<text>`.
+enum class PlaceOutsideText { WithoutParent, BelowSvg, TakenOut };
+
+/// The parameters are the name of an element and its place.
+class TextContentOutsideTextTest
+    : public testing::TestWithParam<std::tuple<const char*, PlaceOutsideText>> {
+protected:
+  void SetUp() override {
+    const auto& [name, place] = GetParam();
+    const auto find = [&](std::string_view parent) {
+      return document_.querySelector(std::string(parent) + " > " + name);
+    };
+    if (place == PlaceOutsideText::WithoutParent) {
+      Expected<SVGElement, DomError> created = SVGElement::CreateElement(document_, name);
+      ASSERT_THAT(created, Succeeds());
+      EXPECT_THAT(created->setTextContent("AB"), Succeeds());
+      element_ = *created;
+    } else {
+      element_ = find(place == PlaceOutsideText::BelowSvg ? "svg" : "text");
+    }
+    ASSERT_THAT(element_, Ne(std::nullopt));
+    if (place == PlaceOutsideText::TakenOut) {
+      ASSERT_THAT(content().getNumberOfChars(), Eq(2));
+      element_->remove();
+    }
+  }
+
+  SVGTextContentElement content() const { return element_->cast<SVGTextContentElement>(); }
+
+  SVGDocument document_ = instantiateSubtree(R"-(
+    <path id="line" d="M 0 20 H 100"/>
+    <tspan>AB</tspan><textPath href="#line">AB</textPath><a>AB</a>
+    <text x="10" y="20"><tspan>AB</tspan><textPath href="#line">AB</textPath><a>AB</a></text>
+  )-");
+  std::optional<SVGElement> element_;
+};
+
+// SPEC: SVG 2, section 11.10.1: only characters that take part in the layout of a text can be
+// addressed.
+TEST_P(TextContentOutsideTextTest, HasNoCharacters) {
+  SVGTextContentElement element = content();
+  EXPECT_THAT(element.getNumberOfChars(), Eq(0));
+  EXPECT_THAT(element.getComputedTextLength(), Eq(0.0));
+  EXPECT_THAT(element.getCharNumAtPosition(Vector2d(11, 18)), Eq(-1));
+  EXPECT_THAT(element.getBBox(), Eq(Box2d()));
+
+  const auto isIndexError = IsDomError(DomErrorType::IndexSizeError);
+  EXPECT_THAT(element.getStartPositionOfChar(0), isIndexError);
+  EXPECT_THAT(element.getEndPositionOfChar(0), isIndexError);
+  EXPECT_THAT(element.getExtentOfChar(0), isIndexError);
+  EXPECT_THAT(element.getRotationOfChar(0), isIndexError);
+  EXPECT_THAT(element.getSubStringLength(0, 1), isIndexError);
+  EXPECT_THAT(element.selectSubString(0, 0), isIndexError);
+}
+
+TEST_P(TextContentOutsideTextTest, HasCharactersAgainInsideAText) {
+  SVGTextContentElement element = content();
+  EXPECT_THAT(element.getNumberOfChars(), Eq(0));
+  if (std::get<0>(GetParam()) == std::string_view("textPath")) {
+    element.setAttribute("href", "#line");
+  }
+  EXPECT_THAT(document_.querySelector("text")->appendChild(element), Succeeds());
+  EXPECT_THAT(element.getNumberOfChars(), Eq(2));
+  EXPECT_THAT(element.getStartPositionOfChar(1), HoldsValue(testing::_));
+}
+
+std::string PlaceOutsideTextName(
+    const testing::TestParamInfo<TextContentOutsideTextTest::ParamType>& info) {
+  constexpr std::array kPlaceNames = {"WithoutParent", "BelowSvg", "TakenOut"};
+  const auto& [name, place] = info.param;
+  return std::string(name) + "_" + kPlaceNames[static_cast<std::size_t>(place)];
+}
+
+INSTANTIATE_TEST_SUITE_P(SVGTextElement, TextContentOutsideTextTest,
+                         testing::Combine(testing::Values("tspan", "textPath", "a"),
+                                          testing::Values(PlaceOutsideText::WithoutParent,
+                                                          PlaceOutsideText::BelowSvg,
+                                                          PlaceOutsideText::TakenOut)),
+                         PlaceOutsideTextName);
 
 // getSubStringLength clamps a range that runs past the last character instead of failing.
 TEST(SVGTextElementPublicApiTests, SubStringLengthClampsRangePastTheEnd) {

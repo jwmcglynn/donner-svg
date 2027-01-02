@@ -96,6 +96,7 @@
 #include "donner/svg/core/NonScalingStroke.h"
 #include "donner/svg/core/SupportedColorSchemes.h"
 #include "donner/svg/core/TextDecoration.h"
+#include "donner/svg/core/TransformReferenceBoxProvider.h"
 #include "donner/svg/graph/RecursionGuard.h"
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/parser/TransformParser.h"
@@ -158,6 +159,14 @@ bool IsInstanceRoot(const Registry& registry, Entity entity) {
   }
   const auto* type = registry.try_get<ElementTypeComponent>(entity);
   return entity == ExternalUseInstanceRoot(registry) && type && type->type() == ElementType::Symbol;
+}
+
+/// Whether \p entity is the root of the content that a `<use>` shows, which inherits from the
+/// `<use>`. The roots of other copies inherit from the place of their element in the document.
+bool IsRootOfUseContent(const Registry& registry, Entity entity) {
+  return registry.all_of<ShadowTreeRootComponent>(entity) &&
+         !registry.all_of<OffscreenBranchPlaceComponent>(entity) &&
+         ReferencedPatternOrMarkerRoot(registry, entity) == entt::null;
 }
 
 /// Whether a limit refused the whole style of an element.
@@ -477,6 +486,7 @@ public:
     bool selectSwitchChild = false;
     int layerDepth = 0;
     std::size_t refusedContentsBefore = 0;  ///< Value of \ref refusedContents_ before this node.
+    std::size_t lostAnimationsBefore = 0;   ///< Value of \ref lostAnimations_ before this node.
     std::optional<ContextPaintServers> savedContextPaintServers;
   };
 
@@ -526,6 +536,53 @@ public:
     instance.lacksRefusedContent = isRefused;
     instance.lacksReference = documentLostStylesheet_;
     return std::exchange(refusedContents_, refusedContents_ + static_cast<std::size_t>(isRefused));
+  }
+
+  /// Whether a limit refused an animation of \p text, of an element in it, or of a path that its
+  /// characters are on. Values that they inherit from around the text count if \p withInherited.
+  bool lacksTextAnimation(EntityHandle text, bool withInherited) const {
+    bool isLost = false;
+    donner::components::ForAllChildrenRecursive(text, [&](EntityHandle element) {
+      const auto* path = element.try_get<TextPathLaidOutTargetComponent>();
+      isLost = isLost || HasLostAnimation(registry_, element.entity(), withInherited) ||
+               (path && path->target != entt::null &&
+                HasLostAnimation(registry_, path->target, /*withInherited=*/false));
+    });
+    return isLost;
+  }
+
+  /// Whether \p element can lack a value that the element in the document inherits. The content
+  /// that a `<use>` shows inherits from the `<use>`, which counts on its own.
+  bool canLackInheritedAnimation(EntityHandle element) const {
+    if (registry_.view<const LostInheritedAnimationTag>().empty()) {
+      return false;
+    }
+    Entity entity = element.entity();
+    while (entity != entt::null && !IsRootOfUseContent(registry_, entity)) {
+      entity = registry_.get<donner::components::TreeComponent>(entity).parent();
+    }
+    return entity == entt::null;
+  }
+
+  /// Whether a limit refused an animation of \p element, which can be an instance of the element.
+  bool lacksAnimation(EntityHandle element) const {
+    if (!HasAnyLostAnimation(registry_)) {
+      return false;
+    }
+    const auto* shadow = element.try_get<ShadowEntityComponent>();
+    const EntityHandle data = shadow ? EntityHandle(registry_, shadow->lightEntity) : element;
+    const bool withInherited = canLackInheritedAnimation(element);
+    return data.all_of<TextRootComponent>()
+               ? lacksTextAnimation(data, withInherited)
+               : HasLostAnimation(registry_, data.entity(), withInherited);
+  }
+
+  /// Counts \p element if it lacks an animation and \p isDrawn. An animation can change whether the
+  /// element has an instance, so this does not need one.
+  /// @return The count before that.
+  std::size_t countLostAnimation(EntityHandle element, bool isDrawn) {
+    const bool isLost = isDrawn && lacksAnimation(element);
+    return std::exchange(lostAnimations_, lostAnimations_ + static_cast<std::size_t>(isLost));
   }
 
   Box2d localViewportClip(Entity treeEntity, const Box2d& bounds) const {
@@ -660,6 +717,9 @@ public:
         }
       }
     }
+
+    const std::size_t lostAnimationsBefore =
+        countLostAnimation(EntityHandle(registry_, treeEntity), !isShadowOnlyInLightTree);
 
     const auto& styleComponent = registry_.get<ComputedStyleComponent>(styleEntity);
     const auto& properties = *styleComponent.properties();
@@ -866,6 +926,7 @@ public:
         .selectSwitchChild = dataHandle.get<ElementTypeComponent>().type() == ElementType::Switch,
         .layerDepth = layerDepth,
         .refusedContentsBefore = refusedContentsBefore,
+        .lostAnimationsBefore = lostAnimationsBefore,
         .savedContextPaintServers = std::move(savedContextPaintServers),
     };
   }
@@ -972,6 +1033,29 @@ public:
     return std::nullopt;
   }
 
+  /// Resolves the pattern \p resolvedRef of a text span and instantiates its content. An active
+  /// pattern closes a cycle and has no content here. Past the nesting limit, the content is
+  /// refused.
+  PaintResolvedReference resolveSpanPattern(Entity styleEntity, Entity dataEntity,
+                                            ShadowBranchType branch,
+                                            const PaintServer::ElementReference& ref,
+                                            const ResolvedReference& resolvedRef) {
+    const Entity pattern = resolvedRef.handle.entity();
+    const bool isCycle = activePatternElements_.contains(pattern);
+    if (isCycle || isAtOffscreenReferenceLimit()) {
+      return PaintResolvedReference{resolvedRef, ref.fallback, std::nullopt, std::nullopt,
+                                    /*contentRefused=*/!isCycle};
+    }
+    activePatternElements_.insert(pattern);
+    auto subtree = instantiateSpanPatternSubtree(styleEntity, dataEntity, branch);
+    activePatternElements_.erase(pattern);
+    const bool refused =
+        !subtree && (isOffscreenTreeRefused(EntityHandle(registry_, styleEntity), branch) ||
+                     isOffscreenTreeRefused(EntityHandle(registry_, dataEntity), branch));
+    return PaintResolvedReference{resolvedRef, ref.fallback, std::move(subtree), std::nullopt,
+                                  refused};
+  }
+
   /// Records a direct `url(#...)` pattern reference on a text span. A gradient in a `data:` URL is
   /// imported here, because spans resolve their paint again while they are drawn.
   void collectDirectSpanPattern(Entity styleEntity, Entity dataEntity, bool forStroke,
@@ -991,13 +1075,8 @@ public:
                            SpanPatternKey(pattern, forStroke, SpanPatternSource::OwnReference))) {
       return;
     }
-    auto subtree = instantiateSpanPatternSubtree(styleEntity, dataEntity, branch);
-    const bool refused =
-        !subtree && (isOffscreenTreeRefused(EntityHandle(registry_, styleEntity), branch) ||
-                     isOffscreenTreeRefused(EntityHandle(registry_, dataEntity), branch));
     walk.patterns.push_back(
-        SpanPatternPaint{PaintResolvedReference{*resolved, elementRef.fallback, std::move(subtree),
-                                                std::nullopt, refused},
+        SpanPatternPaint{resolveSpanPattern(styleEntity, dataEntity, branch, elementRef, *resolved),
                          forStroke, SpanPatternSource::OwnReference});
   }
 
@@ -1541,6 +1620,7 @@ public:
     auto& instance = registry_.get<RenderingInstanceComponent>(prepared.styleEntity);
     instance.subtreeLastEntity = lastRenderedEntity_;
     instance.lacksRefusedContent = refusedContents_ != prepared.refusedContentsBefore;
+    instance.lacksAnimation = lostAnimations_ != prepared.lostAnimationsBefore;
 
     if (prepared.layerDepth > 0) {
       instance.subtreeInfo =
@@ -1650,6 +1730,7 @@ public:
     if (entity.entity() == clipPathRoot) {
       return Transform2d();
     }
+    const ScopedTransformReferenceBoxPass referenceBoxPass(registry_);
     Transform2d clipPathFromEntity;
     Entity current = entity.entity();
     LayoutSystem layout;
@@ -2138,15 +2219,17 @@ public:
     }
   }
 
-  /// Whether a limit refused the path of the clip path child \p entity, its attributes or its
-  /// style.
+  /// Whether a limit refused the path of the clip path child \p entity, its attributes, its style
+  /// or an animation.
   bool isRefusedClipChild(EntityHandle entity) const {
     if (ShapeSystem::geometryHandle(entity).all_of<RefusedComputedPathComponent>()) {
       return true;
     }
     const auto* shadow = entity.try_get<ShadowEntityComponent>();
     const EntityHandle data = shadow ? EntityHandle(registry_, shadow->lightEntity) : entity;
-    return (documentLostStylesheet_ || LacksRefusedValues(entity, data)) && isClipShape(data);
+    return (documentLostStylesheet_ || LacksRefusedValues(entity, data) ||
+            lacksAnimation(entity)) &&
+           isClipShape(data);
   }
 
   /// Marks the clip as refused if a limit refused its child \p entity.
@@ -2154,9 +2237,14 @@ public:
                               ClipPathCollection& collection) {
     const auto* style = entity.try_get<ComputedStyleComponent>();
     if (!isRefusedClipChild(entity) || !style ||
-        !clipChildIsVisible(*style->properties(), enforceVisibility)) {
+        !(clipChildIsVisible(*style->properties(), enforceVisibility) || lacksAnimation(entity))) {
       return;
     }
+    appendRefusedClipRecord(collection);
+  }
+
+  /// Adds an empty clip child, and marks the clip as refused.
+  void appendRefusedClipRecord(ClipPathCollection& collection) {
     // INVARIANT: Every clip child has a record, or a clip path that lost its only child has no list
     // to hold the mark.
     appendClipShapeEntry(emptyClipGeometry_, Transform2d(), ClipRule::NonZero, false,
@@ -2188,6 +2276,7 @@ public:
       return;
     }
     if (!collectNestedClipForEntity(entity, geometry->path, collection)) {
+      collection.geometryRefused = collection.geometryRefused || isRefusedClipChild(entity);
       collection.valid = false;
       return;
     }
@@ -2331,6 +2420,7 @@ public:
     const ClipTransformBounds savedTransformBounds = collection.transformBounds;
     const bool hadChildren = collection.hasAnyChildren;
     const bool savedContentRefused = collection.contentRefused;
+    const bool savedGeometryRefused = collection.geometryRefused;
     appendClipChildGeometryAndUse(child, collection);
     if (!collection.valid) {
       collection.entries.erase(collection.entries.begin() + entryCount, collection.entries.end());
@@ -2340,6 +2430,9 @@ public:
       if (!collection.state.budgetExceeded) {
         collection.contentRefused = savedContentRefused;
         collection.valid = true;
+        if (collection.geometryRefused && !savedGeometryRefused) {
+          appendRefusedClipRecord(collection);
+        }
       }
     }
   }
@@ -2351,6 +2444,7 @@ public:
     const Entity savedClipPathRoot = collection.clipPathRoot;
     collection.clipPathRoot = clipPathHandle.entity();
     collection.layer = baseLayer;
+    collection.geometryRefused = collection.geometryRefused || lacksAnimation(clipPathHandle);
     collection.valid = collectNestedClipForEntity(clipPathHandle, nullptr, collection);
     const std::size_t childFlattenedBegin = collection.flattenedCount;
     const bool hasGroupClip = collection.entries.size() != entryBegin;
@@ -2542,12 +2636,14 @@ public:
     const Entity savedOffscreenRoot = std::exchange(offscreenRoot_, firstEntity);
     const bool savedOnIsolatedSpine = std::exchange(onIsolatedSpine_, false);
     const Entity savedLastRenderedEntity = lastRenderedEntity_;
-    // INVARIANT: Restore the count. This content is not a part of the box of the element that uses
-    // it.
+    // INVARIANT: Restore the counts. This content is not a part of the box of the element that uses
+    // it. Only the renderer knows whether the element shows it, and counts its losses when it does.
     const std::size_t savedRefusedContents = refusedContents_;
+    const std::size_t savedLostAnimations = lostAnimations_;
     Entity lastEntity = entt::null;
     traverseTree(firstEntity, &lastEntity);
     refusedContents_ = savedRefusedContents;
+    lostAnimations_ = savedLostAnimations;
     onIsolatedSpine_ = savedOnIsolatedSpine;
     offscreenRoot_ = savedOffscreenRoot;
     // INVARIANT: Restore the last rendered entity. Only the element that uses this content draws
@@ -2611,10 +2707,13 @@ public:
                                               const PaintServer::ElementReference& ref,
                                               const ResolvedReference& resolvedRef) {
     const Entity patternElement = resolvedRef.handle.entity();
-    if (activePatternElements_.contains(patternElement) ||
-        activeOffscreenReferenceDepth() >= kMaximumOffscreenReferenceDepth) {
+    if (activePatternElements_.contains(patternElement)) {
       return ref.fallback ? ResolvedPaintServer(PaintServer::Solid(ref.fallback.value()))
                           : ResolvedPaintServer(PaintServer::None());
+    }
+    if (isAtOffscreenReferenceLimit()) {
+      return PaintResolvedReference{resolvedRef, ref.fallback, std::nullopt, std::nullopt,
+                                    /*contentRefused=*/true};
     }
     activePatternElements_.insert(patternElement);
     const EntityHandle treeHost = patternTreeHost(styleHandle, branchType, patternElement);
@@ -3010,11 +3109,10 @@ public:
   }
 
   /// Whether resolving \p maskHandle would recurse, because it or the mask of its own `mask`
-  /// property is active, or because the reference depth limit is reached.
+  /// property is active.
   bool maskHasDirectCycle(EntityHandle maskHandle) const {
     const Entity maskElement = maskHandle.entity();
-    if (activeMaskElements_.contains(maskElement) ||
-        activeOffscreenReferenceDepth() >= kMaximumOffscreenReferenceDepth) {
+    if (activeMaskElements_.contains(maskElement)) {
       return true;
     }
     // INVARIANT: Look one mask ahead. A mask whose own mask is already active is part of a cycle,
@@ -3045,12 +3143,6 @@ public:
     return styleHandle;
   }
 
-  enum class MaskElementLayerStatus {
-    Populated,
-    InvalidOrAbsent,
-    BudgetRejected,
-  };
-
   bool isShadowBudgetRejected() const {
     const auto* budget = registry_.ctx().find<ShadowTreeResourceBudget>();
     return budget != nullptr && budget->rejected();
@@ -3069,62 +3161,85 @@ public:
     return offscreen != nullptr && offscreen->maskBranchesRejected();
   }
 
-  MaskElementLayerStatus populateMaskElementLayer(EntityHandle styleHandle,
-                                                  EntityHandle shadowTreeHost,
-                                                  const ComputedShadowTreeComponent* computedShadow,
-                                                  const Reference& ref, ResolvedMaskLayer& layer) {
-    auto resolvedRef = ref.resolve(*styleHandle.registry());
+  /// Finds the `<mask>` that \p ref refers to, if it can be a layer of the mask of \p styleHandle.
+  /// The result is empty if it cannot.
+  /// @param styleHandle Element with the mask.
+  /// @param ref Reference of the layer.
+  /// @param outRefused Set to true if a limit refused the `<mask>` or its copy.
+  ResolvedReference findMaskElement(EntityHandle styleHandle, const Reference& ref,
+                                    bool& outRefused) const {
+    const auto resolvedRef = ref.resolve(*styleHandle.registry());
     if (!resolvedRef && IsReferenceLost(registry_, ref)) {
-      return MaskElementLayerStatus::BudgetRejected;
+      outRefused = true;
+      return {};
     }
     if (!resolvedRef || !IsValidMask(resolvedRef->handle) ||
         maskHasDirectCycle(resolvedRef->handle)) {
-      return MaskElementLayerStatus::InvalidOrAbsent;
+      return {};
     }
-    const Entity maskElement = resolvedRef->handle.entity();
+    if (isAtOffscreenReferenceLimit()) {
+      outRefused = true;
+      return {};
+    }
+    const auto* computedShadow =
+        resolveOffscreenShadowHost(styleHandle).try_get<ComputedShadowTreeComponent>();
     if (computedShadow == nullptr ||
-        !computedShadow->findOffscreenShadow(ShadowBranchType::OffscreenMask, maskElement)
+        !computedShadow
+             ->findOffscreenShadow(ShadowBranchType::OffscreenMask, resolvedRef->handle.entity())
              .has_value()) {
-      return isShadowBudgetRejected() ? MaskElementLayerStatus::BudgetRejected
-                                      : MaskElementLayerStatus::InvalidOrAbsent;
+      outRefused |= isShadowBudgetRejected();
+      return {};
     }
-    activeMaskElements_.insert(maskElement);
-    auto subtree =
-        instantiateOffscreenSubtree(shadowTreeHost, ShadowBranchType::OffscreenMask, maskElement);
-    activeMaskElements_.erase(maskElement);
-    layer.reference = resolvedRef.value();
-    layer.subtreeInfo = std::move(subtree);
-    layer.contentUnits =
-        PresentedMaskComponent(*resolvedRef->handle.registry(), maskElement)->maskContentUnits;
-    return MaskElementLayerStatus::Populated;
+    return *resolvedRef;
   }
 
-  bool populateMaskLayerSource(EntityHandle styleHandle, EntityHandle shadowTreeHost,
-                               const ComputedShadowTreeComponent* computedShadow,
-                               const MaskImageSource& src, ResolvedMaskLayer& layer,
-                               bool& outBudgetRejected) {
-    if (std::holds_alternative<MaskImageSource::None>(src.value)) {
-      layer.isNone = true;
-      return false;
+  /// Finds the `<mask>` of each layer in \p images, or returns std::nullopt if a limit refused one.
+  std::optional<std::vector<ResolvedReference>> findMaskElements(
+      EntityHandle styleHandle, const std::vector<MaskImageSource>& images) const {
+    std::vector<ResolvedReference> result(images.size());
+    bool refused = false;
+    for (std::size_t i = 0; i < images.size() && !refused; ++i) {
+      if (const auto* ref = std::get_if<Reference>(&images[i].value)) {
+        result[i] = findMaskElement(styleHandle, *ref, refused);
+      }
     }
-    if (const auto* ref = std::get_if<Reference>(&src.value)) {
-      const MaskElementLayerStatus status =
-          populateMaskElementLayer(styleHandle, shadowTreeHost, computedShadow, *ref, layer);
-      if (status == MaskElementLayerStatus::Populated) {
-        return true;
-      }
-      if (status == MaskElementLayerStatus::BudgetRejected) {
-        outBudgetRejected = true;
-      }
-      layer.isNone = true;
-      return false;
+    return refused ? std::nullopt : std::optional(std::move(result));
+  }
+
+  void populateMaskElementLayer(EntityHandle styleHandle, const ResolvedReference& mask,
+                                ResolvedMaskLayer& layer) {
+    const Entity maskElement = mask.handle.entity();
+    activeMaskElements_.insert(maskElement);
+    layer.subtreeInfo = instantiateOffscreenSubtree(resolveOffscreenShadowHost(styleHandle),
+                                                    ShadowBranchType::OffscreenMask, maskElement);
+    activeMaskElements_.erase(maskElement);
+    layer.reference = mask;
+    layer.contentUnits =
+        PresentedMaskComponent(*mask.handle.registry(), maskElement)->maskContentUnits;
+  }
+
+  /// Fills in the image of \p layer.
+  /// @param styleHandle Element with the mask.
+  /// @param src Source of the layer.
+  /// @param mask The `<mask>` of the layer, or empty if the layer has none.
+  /// @param layer Layer to fill in.
+  /// @return False if the layer has no image.
+  bool populateMaskLayerSource(EntityHandle styleHandle, const MaskImageSource& src,
+                               const ResolvedReference& mask, ResolvedMaskLayer& layer) {
+    if (mask.valid()) {
+      populateMaskElementLayer(styleHandle, mask, layer);
+      return true;
     }
     if (const auto* lin = std::get_if<CssLinearGradient>(&src.value)) {
       layer.cssImage = lin;
       return true;
     }
-    layer.cssImage = &std::get<CssRadialGradient>(src.value);
-    return true;
+    if (const auto* radial = std::get_if<CssRadialGradient>(&src.value)) {
+      layer.cssImage = radial;
+      return true;
+    }
+    layer.isNone = true;
+    return false;
   }
 
   template <typename T>
@@ -3168,13 +3283,18 @@ public:
     const auto* sizes = properties.maskSize.getStoredValue();
     const auto* composites = properties.maskComposite.getStoredValue();
 
-    const EntityHandle shadowTreeHost = resolveOffscreenShadowHost(styleHandle);
-    const auto* computedShadow = shadowTreeHost.try_get<ComputedShadowTreeComponent>();
+    // INVARIANT: Look for a refused layer before any content is instantiated. The renderer draws
+    // the instances of a layer like other content if no mask refers to them.
+    const std::optional<std::vector<ResolvedReference>> maskElements =
+        findMaskElements(styleHandle, images);
+    outAnyValidLayer = false;
+    outBudgetRejected = !maskElements;
+    if (!maskElements) {
+      return nullptr;
+    }
 
     std::vector<ResolvedMaskLayer> built;
     built.reserve(images.size());
-    outAnyValidLayer = false;
-    outBudgetRejected = false;
     for (std::size_t i = 0; i < images.size(); ++i) {
       ResolvedMaskLayer layer;
       layer.mode = IndexedMaskProp(modes, i, MaskMode::MatchSource);
@@ -3184,11 +3304,8 @@ public:
       layer.origin = IndexedMaskProp(origins, i, MaskGeometryBox::BorderBox);
       layer.size = IndexedMaskProp(sizes, i, MaskSize{});
       layer.composite = IndexedMaskProp(composites, i, MaskComposite::Add);
-      outAnyValidLayer |= populateMaskLayerSource(styleHandle, shadowTreeHost, computedShadow,
-                                                  images[i], layer, outBudgetRejected);
-      if (outBudgetRejected) {
-        return nullptr;
-      }
+      outAnyValidLayer |=
+          populateMaskLayerSource(styleHandle, images[i], (*maskElements)[i], layer);
       built.push_back(std::move(layer));
     }
     if (!outAnyValidLayer) {
@@ -3318,7 +3435,7 @@ public:
       }
       return true;
     }
-    return activeOffscreenReferenceDepth() >= kMaximumOffscreenReferenceDepth;
+    return false;
   }
 
   ResolvedMarker resolveMarker(EntityHandle dataHandle, EntityHandle styleHandle,
@@ -3334,15 +3451,17 @@ public:
 
     const EntityHandle shadowTreeHost = resolveOffscreenShadowHost(styleHandle);
     const auto* computedShadow = shadowTreeHost.try_get<ComputedShadowTreeComponent>();
-    const bool refused = computedShadow && computedShadow->isRefused(branchType);
-    if (!computedShadow ||
-        (!refused && !computedShadow->findOffscreenShadow(branchType).has_value())) {
+    const bool isTooDeep = isAtOffscreenReferenceLimit();
+    const bool refused = isTooDeep || (computedShadow && computedShadow->isRefused(branchType));
+    if (!refused &&
+        (!computedShadow || !computedShadow->findOffscreenShadow(branchType).has_value())) {
       return ResolvedMarker{ResolvedReference{EntityHandle()}, std::nullopt, MarkerUnits::Default};
     }
 
     activeMarkerElements_.insert(markerElement);
     activeMarkerStack_.push_back(markerElement);
-    auto subtree = instantiateOffscreenSubtree(shadowTreeHost, branchType);
+    auto subtree =
+        isTooDeep ? std::nullopt : instantiateOffscreenSubtree(shadowTreeHost, branchType);
     activeMarkerStack_.pop_back();
     activeMarkerElements_.erase(markerElement);
     return ResolvedMarker{
@@ -3391,6 +3510,8 @@ private:
   std::unordered_map<Entity, std::unordered_set<Entity>> firstLetterSourceCache_;
   /// Number of instances so far that lack content because a limit refused it.
   std::size_t refusedContents_ = 0;
+  /// Number of elements so far that lack an animation because of a limit.
+  std::size_t lostAnimations_ = 0;
   /// Root of the offscreen subtree, such as pattern or marker content, being instantiated.
   Entity offscreenRoot_ = entt::null;
   /// Holds the current paint servers for resolving the `context-fill` and `context-stroke` paint
@@ -3441,11 +3562,15 @@ private:
                                         .supportedExtensions = supportedExtensions_};
   }
 
-  static constexpr std::size_t kMaximumOffscreenReferenceDepth = 64;
-
   std::size_t activeOffscreenReferenceDepth() const {
     return activeMaskElements_.size() + activeMarkerElements_.size() +
            activePatternElements_.size();
+  }
+
+  /// Whether as many masks, markers and patterns are open as can be inside each other. The content
+  /// of one more is refused.
+  bool isAtOffscreenReferenceLimit() const {
+    return activeOffscreenReferenceDepth() >= RenderingContext::kMaximumOffscreenReferenceDepth;
   }
 
   /// Tracks mask elements currently being rendered to detect mutual recursion
@@ -3867,6 +3992,19 @@ void RecordUnrenderedChangesBeforePrepare(Registry& registry, RenderTreeState& r
 
 namespace {
 
+/// Warns about what the prepared frame of \p registry lacks, if no warning has told it yet.
+void ReportMissingParts(Registry& registry, ParseWarningSink& warningSink) {
+  ReportOmittedFilters(registry, warningSink);
+  // INVARIANT: Ask here and not in the passes. A query without a warning sink can have prepared the
+  // frame.
+  StyleSystem::reportUnreportedLimit(registry, warningSink);
+  auto* animations = registry.ctx().find<AnimationResourceBudget>();
+  if (animations && warningSink.isEnabled() && animations->reportLimitWarning()) {
+    warningSink.add(ParseDiagnostic::Warning(
+        "Animation work limit exceeded; some elements lack animations", FileOffset::Offset(0)));
+  }
+}
+
 bool IsRenderTreeCurrent(const RenderTreeState& renderState, bool hasDirtyEntities) {
   return renderState.hasBeenBuilt && !renderState.needsFullStyleRecompute &&
          !renderState.needsFullRebuild && !renderState.needsInstanceRebuild && !hasDirtyEntities;
@@ -3908,12 +4046,13 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
   }
 
   auto& renderState = getRenderTreeState(registry_);
+  StyleSystem::beginDraw(registry_);
   const ContentFrameMarksAside contentFrames(registry_);
   const bool hasDirtyEntities = !registry_.view<DirtyFlagsComponent>().empty();
 
   if (IsRenderTreeCurrent(renderState, hasDirtyEntities)) {
     renderState.counters.contentFrameOnlyPrepares += contentFrames.any() ? 1 : 0;
-    ReportOmittedFilters(registry_, warningSink);
+    ReportMissingParts(registry_, warningSink);
     return true;
   }
   const StyleResourceBudget::ScopedOccurrenceWork preparationStyleWork(registry_);
@@ -3941,7 +4080,7 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
   renderState.needsInstanceRebuild = false;
   renderState.hasBeenBuilt = true;
   renderState.markPreRenderQueriesCurrent();
-  ReportOmittedFilters(registry_, warningSink);
+  ReportMissingParts(registry_, warningSink);
   return true;
 }
 
@@ -4878,7 +5017,7 @@ std::optional<std::pair<Entity, Transform2d>> RenderingContext::useReference(Ent
   return std::pair(source, instanceFromSource);
 }
 
-std::optional<Box2d> RenderingContext::useWorldBounds(Entity use) {
+std::optional<Box2d> RenderingContext::useWorldBounds(Entity use, bool includeStroke) {
   ParseWarningSink sink = ParseWarningSink::Disabled();
   instantiateRenderTree(false, sink);
   const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry_);
@@ -4887,7 +5026,7 @@ std::optional<Box2d> RenderingContext::useWorldBounds(Entity use) {
     return std::nullopt;
   }
   return ShapeSystem().getShapeWorldBounds(EntityHandle(registry_, tree->mainBranch->shadowRoot()),
-                                           /*includeStroke=*/true);
+                                           includeStroke);
 }
 
 std::vector<Box2d> RenderingContext::sharedUseWorldBounds(Entity use) {
@@ -4962,7 +5101,7 @@ std::vector<Transform2d> RenderingContext::sharedUseTransforms(Entity use) {
 }
 
 std::vector<std::optional<Box2d>> RenderingContext::useContentWorldBounds(
-    Entity use, std::span<const Entity> lightEntities) {
+    Entity use, std::span<const Entity> lightEntities, bool includeStroke) {
   ParseWarningSink sink = ParseWarningSink::Disabled();
   instantiateRenderTree(false, sink);
   const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry_);
@@ -4983,8 +5122,8 @@ std::vector<std::optional<Box2d>> RenderingContext::useContentWorldBounds(
         nested && nested->mainBranch && nested->mainBranch->shadowRoot() != entt::null) {
       boundsRoot = nested->mainBranch->shadowRoot();
     }
-    if (const auto bounds = ShapeSystem().getShapeWorldBounds(EntityHandle(registry_, boundsRoot),
-                                                              /*includeStroke=*/true)) {
+    if (const auto bounds =
+            ShapeSystem().getShapeWorldBounds(EntityHandle(registry_, boundsRoot), includeStroke)) {
       auto& destination = result[found->second];
       destination = destination ? std::make_optional(Box2d::Union(*destination, *bounds)) : bounds;
     }
@@ -5018,7 +5157,8 @@ std::vector<Entity> SharedUseOccurrences(Registry& registry, Entity use) {
 
 std::vector<std::optional<Box2d>> RequestedOccurrenceBounds(Registry& registry,
                                                             std::span<const Entity> occurrences,
-                                                            std::span<const Entity> lightEntities) {
+                                                            std::span<const Entity> lightEntities,
+                                                            bool includeStroke) {
   std::vector<std::optional<Box2d>> result(occurrences.size());
   std::unordered_map<Entity, std::size_t> occurrenceIndices;
   occurrenceIndices.reserve(occurrences.size());
@@ -5038,8 +5178,8 @@ std::vector<std::optional<Box2d>> RequestedOccurrenceBounds(Registry& registry,
         nested && nested->mainBranch && nested->mainBranch->shadowRoot() != entt::null) {
       boundsRoot = nested->mainBranch->shadowRoot();
     }
-    if (const auto bounds = ShapeSystem().getShapeWorldBounds(EntityHandle(registry, boundsRoot),
-                                                              /*includeStroke=*/true)) {
+    if (const auto bounds =
+            ShapeSystem().getShapeWorldBounds(EntityHandle(registry, boundsRoot), includeStroke)) {
       auto& destination = result[occurrence->second];
       destination = destination ? std::make_optional(Box2d::Union(*destination, *bounds)) : bounds;
     }
@@ -5050,12 +5190,12 @@ std::vector<std::optional<Box2d>> RequestedOccurrenceBounds(Registry& registry,
 }  // namespace
 
 std::vector<std::optional<Box2d>> RenderingContext::sharedUseContentWorldBounds(
-    Entity use, std::span<const Entity> lightEntities) {
+    Entity use, std::span<const Entity> lightEntities, bool includeStroke) {
   ParseWarningSink sink = ParseWarningSink::Disabled();
   instantiateRenderTree(false, sink);
   const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry_);
   const std::vector<Entity> occurrences = SharedUseOccurrences(registry_, use);
-  return RequestedOccurrenceBounds(registry_, occurrences, lightEntities);
+  return RequestedOccurrenceBounds(registry_, occurrences, lightEntities, includeStroke);
 }
 
 namespace {
@@ -5078,7 +5218,7 @@ bool BoxEnclosedByRect(const Box2d& bounds, const Box2d& rect) {
 }
 
 bool FilledPathMatchesRect(const Path& path, FillRule fillRule, const Transform2d& rectFromPath,
-                           const Box2d& rect, RectMatch match) {
+                           const Box2d& rect, RectMatch match, PathWorkBudget& budget) {
   const Box2d bounds = path.transformedBounds(rectFromPath);
   if (match == RectMatch::Encloses) {
     return BoxEnclosedByRect(bounds, rect);
@@ -5087,26 +5227,35 @@ bool FilledPathMatchesRect(const Path& path, FillRule fillRule, const Transform2
     return false;
   }
   if (match == RectMatch::Marquee) {
-    return FilledPathIntersectsRect(path, fillRule, rectFromPath, rect);
+    return FilledPathIntersectsRect(path, fillRule, rectFromPath, rect, &budget);
   }
   // INVARIANT: Test a corner too. `FilledPathIntersectsRect` skips a rectangle that is wholly
   // inside the fill, and all its corners are inside then.
   const Path pathInRectSpace = path.transformed(rectFromPath);
-  return FilledPathIntersectsRect(pathInRectSpace, fillRule, Transform2d(), rect) ||
+  return FilledPathIntersectsRect(pathInRectSpace, fillRule, Transform2d(), rect, &budget) ||
          IsPointInFillArea(pathInRectSpace, fillRule, rect.topLeft);
 }
 
 bool LocalBoundsMatchRect(const Box2d& localBounds, const Transform2d& rectFromLocal,
-                          const Box2d& rect, RectMatch match) {
+                          const Box2d& rect, RectMatch match, PathWorkBudget& budget) {
   return FilledPathMatchesRect(PathBuilder().addRect(localBounds).build(), FillRule::NonZero,
-                               rectFromLocal, rect, match);
+                               rectFromLocal, rect, match, budget);
+}
+
+/// Whether a path may fill some of a rectangle, if its area is too complex to find. Never false for
+/// a path that does. A rectangle wholly inside the fill touches no edge, so this tests a corner
+/// too.
+bool MayFillPartOfRect(const Path& path, FillRule fillRule, const Transform2d& rectFromPath,
+                       const Box2d& rect) {
+  return AnySegmentMayTouchRect(path, rectFromPath, rect) ||
+         IsPointInFillArea(path.transformed(rectFromPath), fillRule, rect.topLeft);
 }
 
 /// Match the area that a path fills, for the DOM queries.
 /// @return Whether it matches, or `std::nullopt` if the path fills nothing that could match.
 std::optional<bool> FilledAreaMatchesRect(const Path& path, FillRule fillRule,
                                           const Transform2d& rectFromPath, const Box2d& rect,
-                                          RectMatch match) {
+                                          RectMatch match, PathWorkBudget& budget) {
   const Box2d bounds = path.transformedBounds(rectFromPath);
   if (!BoxOverlapsRect(bounds, rect)) {
     return false;
@@ -5118,16 +5267,17 @@ std::optional<bool> FilledAreaMatchesRect(const Path& path, FillRule fillRule,
   // out an enclosure. If the whole path is inside, any area at all settles both.
   const bool pathInside = BoxEnclosedByRect(bounds, rect);
   const RectSide side = encloses && !pathInside ? RectSide::Outside : RectSide::Inside;
-  if (SampledEdgeHasFill(path, fillRule, rectFromPath, pathInside ? aroundPath : rect, side)) {
+  if (SampledEdgeHasFill(path, fillRule, rectFromPath, pathInside ? aroundPath : rect, side,
+                         &budget)) {
     return side == RectSide::Inside;
   }
 
-  const FilledArea area =
-      FindFilledArea(path, fillRule, rectFromPath, encloses ? aroundPath : rect);
+  const FilledArea area = FindFilledArea(path, fillRule, rectFromPath, encloses ? aroundPath : rect,
+                                         PathBooleanOptions().maxIntersections, &budget);
   if (area.tooComplex) {
-    // INVARIANT: The area is unknown if too many edges are near the rectangle. Assume that the path
-    // fills some there, or a shape that intersects it could be missed.
-    return !encloses || pathInside;
+    // INVARIANT: The area is unknown. Never miss a shape that intersects the rectangle, and never
+    // claim an enclosure that is not one.
+    return encloses ? pathInside : MayFillPartOfRect(path, fillRule, rectFromPath, rect);
   }
   if (!area.bounds) {
     return std::nullopt;
@@ -5184,13 +5334,13 @@ bool WidenedSegmentsMatchRect(const Path& path, const Transform2d& documentFromL
 
 bool StrokeMatchesRect(EntityHandle child, const Path& path, const Transform2d& documentFromLocal,
                        double strokeWidth, const Box2d& rect, const Transform2d& rectFromDocument,
-                       RectMatch match, StrokeHitBudget& budget) {
+                       RectMatch match, RectQueryBudget& budget) {
   if (!StrokeMayReachRect(child.get<ComputedStyleComponent>(), path, documentFromLocal, strokeWidth,
                           rect, rectFromDocument)) {
     return false;
   }
-  if (budget.allowsOutlineOf(path.commands().size())) {
-    budget.spend(path.commands().size());
+  if (budget.strokes.allowsOutlineOf(path.commands().size())) {
+    budget.strokes.spend(path.commands().size());
     // INVARIANT: Include unpainted strokes, which `pointer-events: stroke` tests. The caller
     // already accounts for the paint.
     bool usedCoarserOutline = false;
@@ -5199,13 +5349,14 @@ bool StrokeMatchesRect(EntityHandle child, const Path& path, const Transform2d& 
                                                             /*includeUnpainted=*/true,
                                                             &usedCoarserOutline, &outlineRefused);
     if (!outline.empty()) {
-      budget.spendOutline(outline.points().size(), usedCoarserOutline);
-      return FilledPathMatchesRect(outline, FillRule::NonZero, rectFromDocument, rect, match);
+      budget.strokes.spendOutline(outline.points().size(), usedCoarserOutline);
+      return FilledPathMatchesRect(outline, FillRule::NonZero, rectFromDocument, rect, match,
+                                   budget.paths);
     }
     if (!outlineRefused) {
       return false;
     }
-    budget.spend(Path::kMaximumStrokeOutputPoints);
+    budget.strokes.spend(Path::kMaximumStrokeOutputPoints);
   }
   return WidenedSegmentsMatchRect(path, documentFromLocal, strokeWidth, rect, rectFromDocument,
                                   match);
@@ -5215,16 +5366,17 @@ bool StrokeMatchesRect(EntityHandle child, const Path& path, const Transform2d& 
 /// @return Whether it matches, or `std::nullopt` if there is no fill to test.
 std::optional<bool> FillMatchesRect(const RenderingContext::HitGeometry& geometry, const Path& path,
                                     const Transform2d& documentFromLocal, const Box2d& rect,
-                                    const Transform2d& rectFromDocument, RectMatch match) {
+                                    const Transform2d& rectFromDocument, RectMatch match,
+                                    PathWorkBudget& budget) {
   if (!geometry.testFill) {
     return std::nullopt;
   }
   if (match == RectMatch::Marquee) {
     return BoxOverlapsRect(geometry.documentBounds, rect) &&
-           FilledPathIntersectsRect(path, geometry.fillRule, documentFromLocal, rect);
+           FilledPathIntersectsRect(path, geometry.fillRule, documentFromLocal, rect, &budget);
   }
   return FilledAreaMatchesRect(path, geometry.fillRule, documentFromLocal * rectFromDocument, rect,
-                               match);
+                               match, budget);
 }
 
 /// Match the fill and stroke of a shape. Any part is enough to intersect the rectangle, but all
@@ -5232,9 +5384,9 @@ std::optional<bool> FillMatchesRect(const RenderingContext::HitGeometry& geometr
 bool ShapeMatchesRect(EntityHandle child, const RenderingContext::HitGeometry& geometry,
                       const Path& path, const Transform2d& documentFromLocal, const Box2d& rect,
                       const Transform2d& rectFromDocument, RectMatch match,
-                      StrokeHitBudget& budget) {
-  const std::optional<bool> fillMatches =
-      FillMatchesRect(geometry, path, documentFromLocal, rect, rectFromDocument, match);
+                      RectQueryBudget& budget) {
+  const std::optional<bool> fillMatches = FillMatchesRect(geometry, path, documentFromLocal, rect,
+                                                          rectFromDocument, match, budget.paths);
   const bool fillDecides = fillMatches == (match != RectMatch::Encloses);
   if (fillDecides || !geometry.testStroke || geometry.stroke.width <= 0.0) {
     return fillMatches.value_or(false);
@@ -5255,14 +5407,14 @@ bool CanMatchAtScale(const Transform2d& documentFromLocal, RectMatch match) {
 bool HitGeometryMatchesRect(EntityHandle child, const RenderingContext::HitGeometry& geometry,
                             const Path* path, const Box2d& rect,
                             const Transform2d& rectFromDocument, RectMatch match,
-                            StrokeHitBudget& budget) {
+                            RectQueryBudget& budget) {
   const Transform2d documentFromLocal = geometry.entityFromDocumentTransform.inverse();
   if (!CanMatchAtScale(documentFromLocal, match)) {
     return false;
   }
   const Transform2d rectFromLocal = documentFromLocal * rectFromDocument;
   if (geometry.textBounds) {
-    return LocalBoundsMatchRect(*geometry.textBounds, rectFromLocal, rect, match);
+    return LocalBoundsMatchRect(*geometry.textBounds, rectFromLocal, rect, match, budget.paths);
   }
   if (!path) {
     // INVARIANT: The DOM queries only test graphics elements, but `pointer-events: bounding-box`
@@ -5270,9 +5422,10 @@ bool HitGeometryMatchesRect(EntityHandle child, const RenderingContext::HitGeome
     return match == RectMatch::Marquee && geometry.boundsOnly &&
            BoxCrossesRect(geometry.documentBounds, rect);
   }
-  return geometry.boundsOnly ? LocalBoundsMatchRect(path->bounds(), rectFromLocal, rect, match)
-                             : ShapeMatchesRect(child, geometry, *path, documentFromLocal, rect,
-                                                rectFromDocument, match, budget);
+  return geometry.boundsOnly
+             ? LocalBoundsMatchRect(path->bounds(), rectFromLocal, rect, match, budget.paths)
+             : ShapeMatchesRect(child, geometry, *path, documentFromLocal, rect, rectFromDocument,
+                                match, budget);
 }
 
 /// What one hit test already knows about the elements that it looked at, and the work that it has
@@ -5384,7 +5537,7 @@ std::vector<Entity> RenderingContext::findUseIntersections(Entity use, const Box
   if (!tree || !tree->mainBranch || tree->mainBranch->shadowRoot() == entt::null) {
     return hits;
   }
-  StrokeHitBudget budget = StrokeHitBudget::ForRectQuery();
+  RectQueryBudget budget;
   HitTestCache cache;
   donner::components::ForAllChildrenRecursivePruned(
       EntityHandle(registry_, tree->mainBranch->shadowRoot()), [&](EntityHandle child) {
@@ -5406,7 +5559,7 @@ std::vector<Entity> RenderingContext::findUseIntersections(Entity use, const Box
 
 bool RenderingContext::matchesRect(Entity entity, const Box2d& rect,
                                    const Transform2d& rectFromDocument, RectMatch match,
-                                   StrokeHitBudget& budget) {
+                                   RectQueryBudget& budget) {
   // INVARIANT: Outlines intersect only if they share an area. Without a small margin, a line, a
   // point or a shape that only touches the rectangle is missed, unlike in Chromium.
   constexpr double kTouchMargin = 1e-3;
@@ -6889,6 +7042,7 @@ std::optional<RenderingContext::FeImageSubtreeResult> RenderingContext::createFe
     return std::nullopt;
   }
 
+  LayoutSystem().cacheAbsoluteTransforms(registry_, trees.back());
   RenderingContextImpl impl(registry_, verbose, disabledSink);
   impl.beginFeImageFragment();
   Entity lastEntity = entt::null;
@@ -6938,6 +7092,24 @@ std::vector<Entity> BuildIsolatedTargetSpine(const Registry& registry, Entity ro
   return isolatedSpine;
 }
 
+/// The elements whose transform depends on the bounds of their content. With an \p instanceRoot,
+/// only those in that external instance: the absolute transforms of the elements around it are
+/// different when another instance is drawn from the same document.
+std::vector<Entity> DrawnBoxDependentEntities(Registry& registry, Entity instanceRoot) {
+  const auto boxDependent = registry.view<BoxDependentTransformTag>();
+  if (boxDependent.empty() || instanceRoot == entt::null) {
+    return {boxDependent.begin(), boxDependent.end()};
+  }
+  std::vector<Entity> drawn;
+  donner::components::ForAllChildrenRecursive(EntityHandle(registry, instanceRoot),
+                                              [&](EntityHandle element) {
+                                                if (element.all_of<BoxDependentTransformTag>()) {
+                                                  drawn.push_back(element.entity());
+                                                }
+                                              });
+  return drawn;
+}
+
 }  // namespace
 
 bool RenderingContext::instantiateRenderTreeWithPrecomputedTree(
@@ -6975,6 +7147,10 @@ bool RenderingContext::instantiateRenderTreeWithPrecomputedTree(
   RenderingContextImpl impl(registry_, verbose, warningSink, initialContext,
                             /*ignoreNonrenderable=*/false, shouldCancel ? &shouldCancel : nullptr,
                             isolatedSpine);
+  // INVARIANT: Compute these transforms together. The traversal asks for one after the other, and
+  // would measure the content of nested groups again for each.
+  LayoutSystem().cacheAbsoluteTransforms(registry_,
+                                         DrawnBoxDependentEntities(registry_, instanceRoot));
   impl.traverseTree(rootEntity);
   if (impl.wasCancelled()) {
     invalidateRenderTree();

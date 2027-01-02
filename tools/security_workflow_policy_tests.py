@@ -40,6 +40,7 @@ WRITE_SCOPES = {
     (".github/workflows/deploy_docs.yaml", "seed"): {"contents"},
     (".github/workflows/deploy_docs.yaml", "auto-assemble"): {"attestations", "id-token"},
     (".github/workflows/deploy_docs.yaml", "auto-deploy"): {"contents", "pages", "id-token"},
+    (".github/workflows/main_settle.yml", "cancel"): {"actions"},
     (".github/workflows/publish_signed_release.yml", "publish"): {"contents"},
     (".github/workflows/release.yml", "publish-release-artifacts"): {"contents"},
     (".github/workflows/release_candidate.yml", "attest-record"): {"attestations", "id-token"},
@@ -54,6 +55,8 @@ SECRET_USES = {
          "APPLE_APP_SPECIFIC_PASSWORD", "APPLE_TEAM_ID"},
     (".github/workflows/badges.yaml", "update-badges", "Publish badges", None, "<run>"): {
          "GIST_SECRET"},
+    (".github/workflows/coverage.yml", "build", "Configure BuildBuddy remote cache", None,
+     "./.github/actions/buildbuddy-cache"): {"BUILDBUDDY_API_KEY"},
     (".github/workflows/coverage.yml", "upload-coverage", "Upload coverage to Codecov", None,
      "codecov/codecov-action"): {"CODECOV_TOKEN"},
     (".github/workflows/editor_wasm.yml", "build", "Configure BuildBuddy remote cache", None,
@@ -79,6 +82,8 @@ SECRET_USES = {
     (".github/workflows/sanitizers.yml", "asan", "Configure BuildBuddy remote cache", None,
      "./.github/actions/buildbuddy-cache"): {"BUILDBUDDY_API_KEY"},
     (".github/workflows/sanitizers.yml", "ubsan", "Configure BuildBuddy remote cache", None,
+     "./.github/actions/buildbuddy-cache"): {"BUILDBUDDY_API_KEY"},
+    (".github/workflows/sanitizers.yml", "tsan", "Configure BuildBuddy remote cache", None,
      "./.github/actions/buildbuddy-cache"): {"BUILDBUDDY_API_KEY"},
 }
 
@@ -298,6 +303,7 @@ BUILDBUDDY_RUNTIME_ONLY_APT_PACKAGES = frozenset({"xvfb", "xauth"})
 # Every Bazel lane on the BuildBuddy remote cache. The release-candidate CLI builds in
 # bcr_preflight.yml stay off it: their attested bytes must not depend on a third-party cache.
 BUILDBUDDY_JOBS = {
+    (".github/workflows/coverage.yml", "build"),
     (".github/workflows/editor_wasm.yml", "build"),
     (".github/workflows/github_hosted_nightly.yml", "build"),
     (".github/workflows/main.yml", "linux"),
@@ -305,6 +311,7 @@ BUILDBUDDY_JOBS = {
     (".github/workflows/sanitizers-pr.yml", "asan-geode"),
     (".github/workflows/sanitizers.yml", "asan"),
     (".github/workflows/sanitizers.yml", "ubsan"),
+    (".github/workflows/sanitizers.yml", "tsan"),
 }
 # Internal execution clients receive no BuildBuddy credential.
 SELF_HOSTED_BUILDBUDDY_JOBS = set()
@@ -2208,6 +2215,34 @@ def _docs_deploy_violations(workflow):
         "Publish the verified complete site with approved recovery", False)
 
 
+def _perf_rows(text):
+    """The entries of the Perf matrix as dictionaries."""
+    matrix = _jobs(text)["perf"].split("\n    runs-on:", 1)[0]
+    return [dict(re.findall(r"(?m)^ *(\w+): (.+)$", row)) for row in matrix.split("\n          - ")[1:]]
+
+
+def _covers_every_target_once(scopes):
+    """Whether the query scopes are all targets, or one part of them and its complement."""
+    part = min(scopes, key=len, default="")
+    return scopes == ["//..."] or sorted(scopes) == sorted([part, "//... except %s" % part])
+
+
+def _perf_row_problems(text):
+    """Problems of the Perf matrix: a perf target in no row or in two, or a shared cache or name."""
+    rows = _perf_rows(text)
+    problems = [
+        "%s: not every target runs once" % tag for tag in ("perf", "perf_linux")
+        if not _covers_every_target_once([row["scope"] for row in rows if row["target_tag"] == tag])]
+    discover = _step_body(_jobs(text)["perf"], "Discover perf-tagged test targets")
+    if " intersect (${TARGET_SCOPE})" not in discover:
+        problems.append("the query ignores the scope of its row")
+    if len({(row["os"], row["cache"]) for row in rows}) != len(rows):
+        problems.append("two rows on one image share a cache")
+    if len({row["row"] for row in rows}) != len(rows):
+        problems.append("two rows share a name")
+    return problems
+
+
 class SecurityWorkflowPolicyTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -2309,8 +2344,33 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         # Both matrix entries run the same job, so each artifact name needs the entry.
         for name in ("Upload perf test logs", "Upload perf test failure artifacts"):
             step = _step_body(job, name)
-            for identity in ("github.run_id", "github.run_attempt", "matrix.target_tag"):
+            for identity in ("github.run_id", "github.run_attempt", "matrix.row"):
                 self.assertIn(identity, step, name)
+
+    def test_perf_rows_together_run_every_perf_target(self):
+        path = ".github/workflows/perf.yml"
+        text = self.supply_chain_files[path]
+        self.assertEqual([], _perf_row_problems(text))
+        browser = "            scope: //donner/editor/wasm/...\n"
+        native = "            scope: //... except //donner/editor/wasm/...\n"
+        for name, old, new, problem in (
+                ("a test in no row", native, native.replace("wasm/", ""), "perf: not every"),
+                ("a test in two rows", native, "            scope: //...\n", "perf: not every"),
+                ("a smaller row", browser, browser.replace("wasm/", "wasm/tests/"), "perf: not every"),
+                ("a row less", "            target_tag: perf\n", "            target_tag: other\n",
+                 "perf: not every"),
+                ("no Linux row", "            target_tag: perf_linux\n", "            target_tag: other\n",
+                 "perf_linux: not every"),
+                ("Linux without a part", "            scope: //...\n", native, "perf_linux: not every"),
+                ("a shared cache", "            cache: perf-browser\n", "            cache: perf\n",
+                 "share a cache"),
+                ("a shared row name", "            row: browser\n", "            row: native\n",
+                 "share a name"),
+                ("a query without the scope", " intersect (${TARGET_SCOPE})", "", "ignores the scope")):
+            with self.subTest(case=name):
+                self.assertIn(old, text)
+                problems = _perf_row_problems(text.replace(old, new, 1))
+                self.assertTrue(any(problem in found for found in problems), problems)
 
     def test_action_cache_preserves_setup_bazel_rc_without_a_final_newline(self):
         action = self.supply_chain_files[".github/actions/cache-bazel-actions/action.yml"]
@@ -4365,11 +4425,13 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
     def test_linux_buildbuddy_apt_packages_are_accounted_for_in_package_digest(self):
         jobs, packages = _buildbuddy_linux_apt_packages(self.supply_chain_files)
         self.assertEqual({
+            (".github/workflows/coverage.yml", "build"),
             (".github/workflows/github_hosted_nightly.yml", "build"),
             (".github/workflows/main.yml", "linux"),
             (".github/workflows/sanitizers-pr.yml", "asan-geode"),
             (".github/workflows/sanitizers.yml", "asan"),
             (".github/workflows/sanitizers.yml", "ubsan"),
+            (".github/workflows/sanitizers.yml", "tsan"),
         }, jobs)
         # `ci_runtime_workflow_tests` pins `no-cache` on the `requires_xvfb` targets that run them.
         self.assertLessEqual(BUILDBUDDY_RUNTIME_ONLY_APT_PACKAGES, packages)
@@ -4649,6 +4711,10 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
                                    "--test_env=ASAN_OPTIONS=detect_leaks=0", *filters],
             "ubsan-lane": ["--config=ubsan", "--test_output=errors", "--jobs=64", *filters],
             "asan-geode-pr": ["--config=asan", "--config=geode", "--test_output=errors"],
+            "tsan-lane": ["--config=ci", "--config=latest_llvm", "--test_output=errors", "--jobs=64",
+                          "--build_tests_only", "--test_tag_filters=sanitizer_tsan",
+                          "--build_tag_filters=sanitizer_tsan", "--nocache_test_results",
+                          "--runs_per_test=5"],
         }
         for lane, flags in expected.items():
             self.assertEqual(_lane_config_flags(lane), flags, lane)
@@ -4712,6 +4778,14 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
             "            --nobuild_event_json_file_path_conversion \\\n"
             '            -- "${targets[@]}"\n',
             ubsan,
+        )
+        self.assertIn(
+            "          bazelisk test --config=tsan-lane \\\n"
+            "            --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \\\n"
+            '            --build_event_json_file="${diag_root}/tsan/bep.json" \\\n'
+            "            --nobuild_event_json_file_path_conversion \\\n"
+            "            //donner/...\n",
+            _step_body(self.sanitizers, "Test the ThreadSanitizer variants") + "\n",
         )
         pull_request = _read(".github/workflows/sanitizers-pr.yml")
         self.assertIn("run: bazelisk test --config=asan-geode-pr //tools/ci:asan_geode_pr\n",
@@ -5011,7 +5085,7 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         self.assertEqual([], _self_hosted_violations(workflows))
         # Matrix and reviewed-expression runners resolve to hosted images.
         hosted = {".github/workflows/bcr_preflight.yml": ("consumer", ["ubuntu-24.04", "xcode-27"]),
-                  ".github/workflows/perf.yml": ("perf", ["xcode-27", "ubuntu-24.04"])}
+                  ".github/workflows/perf.yml": ("perf", ["xcode-27", "xcode-27", "ubuntu-24.04"])}
         for path, (job, labels) in hosted.items():
             expected = [{label} for label in labels]
             with self.subTest(path=path):

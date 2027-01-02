@@ -225,6 +225,9 @@ public:
   /// Document-space bounds of the instantiated content, including its stroke.
   std::optional<Box2d> worldBounds() const;
 
+  /// Document-space bounds of the instantiated content without its stroke.
+  std::optional<Box2d> worldFillBounds() const;
+
   /// Bounds of other rendered instances that reuse this definition.
   std::vector<Box2d> sharedInstanceWorldBounds() const;
   /// Source-to-instance transforms of other rendered uses of this definition.

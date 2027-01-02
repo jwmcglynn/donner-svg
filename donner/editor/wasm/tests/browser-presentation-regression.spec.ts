@@ -96,6 +96,8 @@ declare global {
       activatedAtMs: number;
     };
     __donnerMainLoopRenderedFrames?: number;
+    /** Pointer moves that reached the page; see countPointerMoves. */
+    __donnerPointerMoves?: { count: number; lastAtMs: number | null };
     __donnerWorkerStats?: {
       cachedTileCount?: number;
       completedResults: number;
@@ -240,6 +242,7 @@ declare global {
       captureId: number;
       inputRepresented: boolean;
       viewportZoom: number;
+      heldDragSubmissionDeferrals?: number;
       deviceLost?: boolean;
       timeoutSerial?: number;
       timeoutAgeMs?: number;
@@ -3051,6 +3054,97 @@ test("Firefox host counters record a refused surface frame and later recovery", 
   expect(failures).toEqual([]);
 });
 
+/** Count the pointer moves that reach the page. */
+async function countPointerMoves(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const moves: NonNullable<Window["__donnerPointerMoves"]> = { count: 0, lastAtMs: null };
+    window.__donnerPointerMoves = moves;
+    window.addEventListener("pointermove", () => {
+      ++moves.count;
+      moves.lastAtMs = performance.now();
+    }, { capture: true, passive: true });
+  });
+}
+
+/**
+ * The input that the page has received and the frames that the editor has drawn, read together.
+ *
+ * `renderedFrames` also counts a frame that the editor held back until an earlier GPU submission
+ * completes; such a frame adds one to `coalescedFrames`, and to `heldDragDeferrals` in a drag. The
+ * editor publishes the last three values when it next looks at its submissions, so they can trail
+ * `renderedFrames` by a frame.
+ */
+function readDragProgress(page: Page) {
+  return page.evaluate(() => {
+    const queue = window.__donnerPresentationQueueStats;
+    return {
+      pageMs: performance.now(),
+      pointerMoves: window.__donnerPointerMoves?.count ?? null,
+      lastPointerMoveAtMs: window.__donnerPointerMoves?.lastAtMs ?? null,
+      renderedFrames: window.__donnerMainLoopRenderedFrames || 0,
+      lastFrameAtMs: window.__donnerFrameLoopStats?.lastFrameAtMs ?? null,
+      heldDragDeferrals: queue?.heldDragSubmissionDeferrals ?? null,
+      coalescedFrames: queue?.coalescedFrames ?? null,
+      framesInFlight: queue?.framesInFlight ?? null,
+    };
+  });
+}
+
+type DragProgress = Awaited<ReturnType<typeof readDragProgress>>;
+
+/**
+ * Wait for a frame newer than \p before, the progress read before the step's pointer move.
+ *
+ * On failure, logs `splash-step-frame-missing`. Its records tell the possible causes apart:
+ * - no new pointer move: the page did not receive the move;
+ * - a new pointer move and no new frame: the editor did not run a frame for it;
+ * - a last read that has no `answeredMs`, or one after the timeout: the page did not answer in time,
+ *   so the wait says nothing about the editor, and `afterFailure` shows what the editor did.
+ */
+async function waitForSplashStepFrame(
+  page: Page,
+  step: number,
+  before: DragProgress,
+): Promise<DragProgress> {
+  const waitStartedAtMs = performance.now();
+  const sinceWaitStart = () => Math.round(performance.now() - waitStartedAtMs);
+  const reads: Array<{ sentMs: number; answeredMs?: number; progress?: DragProgress }> = [];
+  let latest = before;
+  try {
+    await expect
+      .poll(async () => {
+        const read: (typeof reads)[number] = { sentMs: sinceWaitStart() };
+        reads.push(read);
+        latest = await readDragProgress(page);
+        read.progress = latest;
+        read.answeredMs = sinceWaitStart();
+        return latest.renderedFrames;
+      }, {
+        message: `expected a Splash drag-preview frame for step ${step}`,
+        timeout: scaledMs(2_000),
+        intervals: [16, 25, 50, 100],
+      })
+      .toBeGreaterThan(before.renderedFrames);
+  } catch (error) {
+    const readCount = reads.length;
+    const lastReads = reads.slice(-8);
+    const afterFailure = await boundFailureDiagnostic(readDragProgress(page));
+    console.log(`splash-step-frame-missing ${
+      JSON.stringify({
+        step,
+        before,
+        firstRead: reads[0],
+        readCount,
+        lastReads,
+        afterFailure,
+        afterFailureMs: sinceWaitStart(),
+      })
+    }`);
+    throw error;
+  }
+  return latest;
+}
+
 test("Firefox never exposes the checkerboard while dragging a Splash letter", async ({ browserName, page }) => {
   test.skip(browserName !== "firefox", "Firefox Geode regression");
   const caseStartedAtMs = performance.now();
@@ -3273,17 +3367,16 @@ test("Firefox never exposes the checkerboard while dragging a Splash letter", as
   // with both positions named rather than quietly contributing a duplicate
   // sample.
   let previousLetterMinX = letterAtRest.minX;
+  await countPointerMoves(page);
   for (let step = 1; step <= kSplashDragSteps; ++step) {
     const stepStartedAtMs = performance.now();
-    const framesBeforeMove = await page.evaluate(
-      () => window.__donnerMainLoopRenderedFrames || 0,
-    );
+    const beforeMove = await readDragProgress(page);
     const moveSentAtMs = performance.now();
     console.log(`splash-step-move ${
       JSON.stringify({
         step,
         elapsedCaseMs: Math.round(moveSentAtMs - caseStartedAtMs),
-        framesBeforeMove,
+        beforeMove,
       })
     }`);
     await page.mouse.move(
@@ -3298,13 +3391,7 @@ test("Firefox never exposes the checkerboard while dragging a Splash letter", as
         elapsedCaseMs: Math.round(moveFinishedAtMs - caseStartedAtMs),
       })
     }`);
-    await expect
-      .poll(async () => page.evaluate(() => window.__donnerMainLoopRenderedFrames || 0), {
-        message: `expected a Splash drag-preview frame for step ${step}`,
-        timeout: scaledMs(2_000),
-        intervals: [16, 25, 50, 100],
-      })
-      .toBeGreaterThan(framesBeforeMove);
+    const afterFrame = await waitForSplashStepFrame(page, step, beforeMove);
     const frameAdvancedAtMs = performance.now();
     console.log(`splash-step-frame ${
       JSON.stringify({
@@ -3312,6 +3399,7 @@ test("Firefox never exposes the checkerboard while dragging a Splash letter", as
         moveMs: Math.round(moveFinishedAtMs - moveSentAtMs),
         frameWaitMs: Math.round(frameAdvancedAtMs - moveFinishedAtMs),
         elapsedCaseMs: Math.round(frameAdvancedAtMs - caseStartedAtMs),
+        afterFrame,
       })
     }`);
     console.log(`splash-step-composite-start ${JSON.stringify({ step })}`);

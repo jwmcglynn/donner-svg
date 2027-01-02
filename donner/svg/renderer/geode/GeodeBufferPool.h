@@ -91,8 +91,6 @@ public:
       return;
     }
     if (entries_.size() >= kMaxEntries) {
-      // Find the smallest pooled entry; keep the incoming buffer only if
-      // it is larger.
       size_t smallest = 0;
       for (size_t i = 1; i < entries_.size(); ++i) {
         if (entries_[i].capacity < entries_[smallest].capacity) {
@@ -100,7 +98,7 @@ public:
         }
       }
       if (entries_[smallest].capacity >= capacity) {
-        return;  // Incoming buffer is the smallest; drop it.
+        return;
       }
       entries_.erase(entries_.begin() + static_cast<ptrdiff_t>(smallest));
     }

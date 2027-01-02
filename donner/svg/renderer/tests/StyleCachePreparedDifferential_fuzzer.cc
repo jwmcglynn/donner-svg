@@ -16,6 +16,7 @@
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
+#include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/components/style/MatchedPropertiesCache.h"
 #include "donner/svg/components/style/StyleCascadeMetrics.h"
 #include "donner/svg/parser/SVGParser.h"
@@ -87,9 +88,9 @@ std::optional<ExternalDocument> ParseExternal(std::string_view host, std::string
   SVGDocument::Settings settings;
   settings.resourceFamilyBudget = family;
   settings.resourceLoader = std::make_unique<SingleResourceLoader>(resource);
-  settings.svgParseCallback = [family, resourceHandle, cacheDisabled](
-                                  const std::vector<std::uint8_t>& bytes,
-                                  ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
+  auto parseFile = [family, resourceHandle, cacheDisabled](
+                       const std::vector<std::uint8_t>& bytes,
+                       ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
     SVGDocument::Settings resourceSettings;
     resourceSettings.processingMode = ProcessingMode::SecureStatic;
     resourceSettings.resourceFamilyBudget = family;
@@ -113,6 +114,7 @@ std::optional<ExternalDocument> ParseExternal(std::string_view host, std::string
     return std::nullopt;
   }
   SVGDocument document = std::move(parsed.result());
+  document.registry().ctx().get<ResourceManagerContext>().setSvgParseCallback(std::move(parseFile));
   if (cacheDisabled) {
     document.registry().ctx().emplace<DisableMatchedPropertiesCacheForTesting>();
   }

@@ -3061,26 +3061,31 @@ TEST_F(XMLParserTests, WellFormednessWarningsAndAdversarialSafety) {
 TEST(XMLParserAttribute, ParsePseudoAttributesValidatesAndBounds) {
   const auto parsed = XMLParser::ParsePseudoAttributes(
       R"(  type="text/css" href='a&amp;b&#x2e;css' media="screen"  )");
-  ASSERT_TRUE(parsed.has_value());
-  ASSERT_EQ(parsed->size(), 3u);
-  EXPECT_EQ((*parsed)[0].name, "type");
-  EXPECT_EQ((*parsed)[0].value, "text/css");
-  EXPECT_EQ((*parsed)[1].name, "href");
-  EXPECT_EQ((*parsed)[1].value, "a&b.css");
-  EXPECT_EQ((*parsed)[2].name, "media");
-  EXPECT_EQ((*parsed)[2].value, "screen");
+  ASSERT_THAT(parsed, NoParseError());
+  const auto attribute = [](std::string_view name, std::string_view value) {
+    return testing::AllOf(testing::Field("name", &XMLParser::XMLPseudoAttribute::name, name),
+                          testing::Field("value", &XMLParser::XMLPseudoAttribute::value, value));
+  };
+  EXPECT_THAT(parsed.result(),
+              testing::ElementsAre(attribute("type", "text/css"), attribute("href", "a&b.css"),
+                                   attribute("media", "screen")));
 
   // Reject duplicate names, missing whitespace separator, `<`, namespace prefix, unknown/custom
   // entities, and malformed syntax.
+  const auto errorKind = [](std::string_view data, std::size_t maxAttributes = 64) {
+    const auto result = XMLParser::ParsePseudoAttributes(data, maxAttributes);
+    return result.hasError() ? std::optional(result.error().kind) : std::nullopt;
+  };
   for (const std::string_view invalid :
        {R"(href="a.css" href="b.css")", R"(type="text/css"href="a.css")", R"(href="a<b.css")",
         R"(h:href="a.css")", R"(href="&custom;")", R"(href="unterminated)", R"(href=unquoted)"}) {
-    EXPECT_EQ(XMLParser::ParsePseudoAttributes(invalid), std::nullopt) << invalid;
+    EXPECT_THAT(errorKind(invalid), testing::Optional(DiagnosticKind::General)) << invalid;
   }
 
-  // Enforce the pseudo-attribute count cap.
-  EXPECT_EQ(XMLParser::ParsePseudoAttributes(R"(a="1" b="2" c="3")", /*maxAttributes=*/2),
-            std::nullopt);
+  // The count has a limit, which is no error in the text.
+  EXPECT_THAT(errorKind(R"(a="1" b="2" c="3")", /*maxAttributes=*/3), testing::Eq(std::nullopt));
+  EXPECT_THAT(errorKind(R"(a="1" b="2" c="3")", /*maxAttributes=*/2),
+              testing::Optional(DiagnosticKind::AttributeLimit));
 }
 
 }  // namespace donner::xml

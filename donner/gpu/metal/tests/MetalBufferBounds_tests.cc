@@ -199,7 +199,7 @@ protected:
         IsOk());
     CommandBuffer commands = GetResultOrFail(encoder->finish());
     const uint64_t serial = GetResultOrFail(device_->submit(std::move(commands)));
-    ASSERT_THAT(device_->waitForSerial(serial, 5.0), testing::IsTrue())
+    ASSERT_THAT(device_->waitForSerial(serial, kHangGuardSeconds), testing::IsTrue())
         << device_->lastErrorForTest();
     auto result = device_->readBackBuffer(readback);
     ASSERT_THAT(result, HasResult());

@@ -4,10 +4,14 @@ Implements Bazel's sharding protocol (TEST_SHARD_STATUS_FILE, TEST_TOTAL_SHARDS,
 without adding third-party dependencies. Selected cases are distributed round-robin after sorting
 by test ID so uneven test classes balance across shards, then kept sorted by test ID so each
 class's setUpClass/tearDownClass runs once per shard.
+
+A run that is about to reach Bazel's time limit prints its stacks and fails by itself. Remote
+execution can drop all output of a test that it stops at the limit, which hides where the test was.
 """
 
 from __future__ import annotations
 
+import faulthandler
 import fnmatch
 import os
 from pathlib import Path
@@ -15,6 +19,9 @@ import sys
 from typing import Iterator, Mapping
 import unittest
 
+
+# Leaves time to start the interpreter before the count begins, and to send the output after it.
+_REPORT_MARGIN_SECONDS = 10
 
 _VERBOSITY_FLAGS = {
     "-v": 2,
@@ -89,6 +96,13 @@ def _parse_shard_env(environ: Mapping[str, str]) -> tuple[int, int] | None:
     return shard_index, total_shards
 
 
+def _report_before_time_limit(environ: Mapping[str, str]) -> None:
+    """Prints the stack of every thread and exits with a failure shortly before Bazel's limit."""
+    seconds = int(environ.get("TEST_TIMEOUT") or 0) - _REPORT_MARGIN_SECONDS
+    if seconds > 0:
+        faulthandler.dump_traceback_later(seconds, exit=True)
+
+
 def _consume_pattern_arg(arg: str, iterator: Iterator[str]) -> str:
     if arg != "-k":
         return arg[2:]
@@ -141,9 +155,10 @@ def run_unittest_main(
     argv: list[str] | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> None:
-    """Runs unittest for ``module``, honoring Bazel's sharding environment variables."""
+    """Runs unittest for ``module``, honoring Bazel's sharding and time limit variables."""
     env = os.environ if environ is None else environ
     _touch_shard_status_file(env)
+    _report_before_time_limit(env)
 
     parsed = _parse_shard_env(env)
     if parsed is None or parsed[1] == 1:

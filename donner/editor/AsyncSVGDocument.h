@@ -31,6 +31,7 @@
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLParser.h"
 #include "donner/editor/CommandQueue.h"
+#include "donner/script/ScriptLimits.h"
 #include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/source/SourceView.h"
@@ -182,6 +183,10 @@ public:
    * and its elements are not those of \ref document.
    */
   void startPreview();
+
+  /// Set what the scripts of the next \ref startPreview can use. The default limits measure real
+  /// time, so a busy computer can end a script that does little.
+  void setPreviewScriptLimits(const script::ScriptLimits& limits) { previewScriptLimits_ = limits; }
 
   /// End what \ref startPreview started, and throw the copy away.
   void endPreview();
@@ -487,6 +492,7 @@ private:
 
   std::optional<svg::source::SourceView> sourceView_;
   std::optional<ScriptPreview> preview_;
+  script::ScriptLimits previewScriptLimits_;
   RcString documentUrl_;             //!< URL of the open document, or empty.
   bool documentUrlPending_ = false;  //!< \ref sourceView_ does not have \ref documentUrl_ yet.
   CommandQueue queue_;

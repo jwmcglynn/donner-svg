@@ -1766,6 +1766,7 @@ void RenderCoordinator::installFrameDecision(
   framePresentation_ = std::move(next);
   immediateOverlaySnapshot_ = framePresentation_->chrome();
   selectionBoundsCache_.displayedBoundsDoc = framePresentation_->selectionBounds();
+  selectionBoundsCache_.displayedPaintBoundsDoc = framePresentation_->selectionPaintBounds();
   if (!presentationNeedsRender_ && HasOnlyStaticFrameIntent(input)) {
     reusableFrameInput_ = input;
     reusableFrameResources_ = resources;
@@ -1786,6 +1787,7 @@ void RenderCoordinator::retireIncompatibleTextFrame(const FramePresentationInput
     framePresentation_.reset();
     immediateOverlaySnapshot_.reset();
     selectionBoundsCache_.displayedBoundsDoc.clear();
+    selectionBoundsCache_.displayedPaintBoundsDoc.clear();
   }
 }
 

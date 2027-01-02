@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <concepts>
+#include <cstdint>
 #include <limits>
 #include <memory>
 #include <tuple>
@@ -933,7 +934,8 @@ public:
         includeStroke_(includeStroke),
         budget_(budget),
         collector_(collector),
-        relativeToRoot_(relativeToRoot) {
+        relativeToRoot_(relativeToRoot),
+        referenceBoxPass_(*root.registry()) {
     if (const auto* document = root.registry()->ctx().find<SVGDocumentContext>()) {
       conditionalContext_ = {.userLanguages = document->userLanguages,
                              .supportedExtensions = document->supportedExtensions};
@@ -1476,6 +1478,7 @@ private:
   CircleClipGeometryBudget* budget_;
   const BoundsGeometryCollector* collector_;
   bool relativeToRoot_;
+  ScopedTransformReferenceBoxPass referenceBoxPass_;
   ConditionalProcessingContext conditionalContext_;
   ParseWarningSink warningSink_ = ParseWarningSink::Disabled();
   std::optional<Box2d> bounds_;
@@ -1607,13 +1610,34 @@ void ShapeSystem::ensureTransformReferenceBoxProvider(Registry& registry) {
 
 std::optional<Box2d> ShapeSystem::getLocalTransformReferenceBox(EntityHandle handle,
                                                                 bool includeStroke) {
+  const ScopedTransformReferenceBoxPass pass(*handle.registry());
+  const auto& measured = pass.boxes(includeStroke);
+  if (const auto known = measured.find(handle.entity()); known != measured.end()) {
+    return known->second;
+  }
   ScopedActiveTransformBox activeGuard(*handle.registry(), handle.entity());
   if (!activeGuard.entered()) {
+    ++pass.boxes().refusals;
     return std::nullopt;
   }
+  const std::uint64_t refusalsBefore = pass.boxes().refusals;
+  const std::optional<Box2d> box = measureTransformReferenceBox(handle, includeStroke);
+  // INVARIANT: Do not keep a box that was measured without one that was still being measured. It
+  // depends on where the measurement started.
+  if (pass.boxes().refusals == refusalsBefore) {
+    pass.boxes(includeStroke).insert_or_assign(handle.entity(), box);
+  }
+  return box;
+}
+
+std::optional<Box2d> ShapeSystem::measureTransformReferenceBox(EntityHandle handle,
+                                                               bool includeStroke) {
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   if (IsDisplayNone(handle, disabledSink)) {
     return std::nullopt;
+  }
+  if (auto* renderState = handle.registry()->ctx().find<RenderTreeState>()) {
+    ++renderState->counters.transformReferenceBoxes;
   }
   const ScopedTextPathBoundsWorkEpoch textPathWorkEpoch(*handle.registry());
   const Transform2d identity;

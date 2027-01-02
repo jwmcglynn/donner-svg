@@ -4,11 +4,18 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "donner/svg/components/animation/AnimationInterpolation.h"
 
 namespace donner::svg::components {
+
+/// Whether an empty string is a value of \p attribute, rather than the absence of a value.
+inline bool AcceptsEmptyAnimationValue(std::string_view attribute) {
+  return attribute == "href" || attribute == "xlink:href" || attribute == "result" ||
+         attribute == "d" || attribute == "gradientTransform" || attribute == "patternTransform";
+}
 
 /**
  * Component storing `<animate>`-specific value data.
@@ -17,7 +24,8 @@ namespace donner::svg::components {
  * The `values` list takes precedence when present.
  */
 struct AnimateValueComponent : AnimationInterpolation {
-  /// The `attributeName` identifying which attribute to animate.
+  /// The `attributeName` identifying which attribute to animate. It is `xlink:href` for `href` in
+  /// the XLink namespace, whatever its prefix.
   std::string attributeName;
 
   /// Optional `href` pointing to the target element. If absent, targets the parent element.
@@ -32,7 +40,8 @@ struct AnimateValueComponent : AnimationInterpolation {
   /// The `by` value (offset from start).
   std::optional<std::string> by;
 
-  /// The `values` list (semicolon-separated keyframes). Takes precedence over from/to/by.
+  /// The `values` list (semicolon-separated keyframes). Takes precedence over from/to/by. An item
+  /// that is empty in the attribute stays in the list, except the last one.
   std::vector<std::string> values;
 };
 

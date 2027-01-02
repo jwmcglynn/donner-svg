@@ -838,9 +838,6 @@ std::optional<EditorShell::SelectionChipBounds> EditorShell::selectionChipBounds
   const Box2d documentBounds = CombinedSelectionBounds(frame->selectionBounds());
   const ViewportState& viewport = frame->viewport();
   const Box2d screenBounds = viewport.documentToScreen(documentBounds);
-  if (screenBounds.isEmpty()) {
-    return std::nullopt;
-  }
   Vector2d anchorDoc = documentBounds.topLeft;
   if (activeGesturePreview.has_value() &&
       activeGesturePreview->kind == SelectTool::ActiveGestureKind::Rotate &&

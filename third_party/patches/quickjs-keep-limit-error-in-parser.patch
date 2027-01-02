@@ -1,0 +1,76 @@
+Keep the error of a limit in the parser.
+
+The parser looks ahead at brackets with `js_parse_skip_parens_token`, and ignores an error that it
+gets there. If that was the limit of the stack or of the time, it went on with a token that was wrong,
+and could replace the error with a syntax error for correct code.
+
+- `next_token` notes that a limit was reached. After that it reads no token, and the error stays
+  pending.
+- `js_parse_error` then keeps that error, in place of a syntax error.
+- `js_parse_regexp` and the end of the parser also return that error.
+
+`script_engine_tests` stops the parser at each token. Apply this patch after
+quickjs-parse-operators-in-a-loop.patch.
+
+diff --git a/quickjs.c b/quickjs.c
+index 7cd4036..a3d11a3 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -23024,6 +23024,7 @@ typedef struct JSParseState {
+     JSFunctionDef *cur_func;
+     bool is_module; /* parsing a module */
+     bool allow_html_comments;
++    bool limit_reached; /* of the stack or the time. The error is pending. */
+ } JSParseState;
+ 
+ typedef struct JSOpCode {
+@@ -23168,6 +23169,8 @@ int JS_PRINTF_FORMAT_ATTR(2, 3) js_parse_error(JSParseState *s, JS_PRINTF_FORMAT
+     va_list ap;
+     int backtrace_flags;
+ 
++    if (s->limit_reached)
++        return -1;
+     va_start(ap, fmt);
+     JS_ThrowError2(ctx, JS_SYNTAX_ERROR, false, fmt, ap);
+     va_end(ap);
+@@ -23460,6 +23463,9 @@ static __exception int js_parse_regexp(JSParseState *s)
+     uint32_t c;
+     JSValue body_str, flags_str;
+ 
++    /* After a limit, the token before can be an old one. */
++    if (s->limit_reached)
++        return -1;
+     p = s->buf_ptr;
+     p++;
+     in_class = false;
+@@ -23681,12 +23687,19 @@ static __exception int next_token(JSParseState *s)
+     bool ident_has_escape;
+     JSAtom atom;
+ 
++    /* The parser ignores errors while it looks ahead, and then goes on. After a
++       limit no token can be read, and js_parse_error() keeps the error. */
++    if (s->limit_reached)
++        return -1;
+     if (js_check_stack_overflow(s->ctx->rt, 1000)) {
+         JS_ThrowStackOverflow(s->ctx);
++        s->limit_reached = true;
+         return -1;
+     }
+-    if (js_poll_interrupts(s->ctx))
++    if (js_poll_interrupts(s->ctx)) {
++        s->limit_reached = true;
+         return -1;
++    }
+ 
+     free_token(s, &s->token);
+ 
+@@ -39045,7 +39058,8 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
+     fd->body_scope = fd->scope_level;
+ 
+     err = js_parse_program(s);
+-    if (err) {
++    /* Code that was not read to its end never runs. */
++    if (err || s->limit_reached) {
+     fail:
+         free_token(s, &s->token);
+         js_free_function_def(ctx, fd);

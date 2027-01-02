@@ -145,6 +145,10 @@ struct RenderTreeState {
   /// True when stale text-query geometry was retired for the current pre-render styles.
   bool preRenderTextGeometryCurrent = false;
 
+  /// True if a limit dropped rules of an author style sheet that applies, or left out an `@import`
+  /// of one. Each style pass sets this. The rules can have been for any element.
+  bool lacksStylesheetRules = false;
+
   /// True if the render tree has been built at least once.
   bool hasBeenBuilt = false;
 
@@ -261,6 +265,8 @@ struct RenderTreeState {
     uint64_t boundsVisits = 0;
     /// Elements visited to find out whether an id or a style sheet was lost to a limit.
     uint64_t lostValueVisits = 0;
+    /// Times the content of an element was measured for the reference box of its transform.
+    uint64_t transformReferenceBoxes = 0;
   };
 
   /// Work counters for this document.

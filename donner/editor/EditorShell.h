@@ -53,6 +53,7 @@
 #include "donner/editor/NativeDialogCoordinator.h"
 #include "donner/editor/PaintPopupController.h"
 #include "donner/editor/PenTool.h"
+#include "donner/editor/PreviewCursor.h"
 #include "donner/editor/RenderCoordinator.h"
 #include "donner/editor/RenderPanePresenter.h"
 #include "donner/editor/RotateCursorSet.h"
@@ -1186,6 +1187,8 @@ private:
   struct PreviewPointerInput {
     std::optional<Vector2d> point;          ///< Position on the screen.
     std::optional<Vector2d> documentPoint;  ///< The same position in the frame that was shown.
+    /// Whether that frame was from before Preview. It has no targets, so \ref target is not known.
+    bool awaitsFirstFrame = false;
     std::optional<svg::SVGElement> target;
     std::vector<svg::SVGElement> instancePath;
     std::uint64_t documentGeneration = 0;
@@ -1193,6 +1196,10 @@ private:
     bool released = false;
     bool doubleClick = false;
     svg::DonnerController::PointerInput keys;  ///< The keys that are held, and nothing else.
+
+    /// Set the target to what a frame of Preview shows at \ref documentPoint, which must be set.
+    /// @param frame Frame of Preview.
+    void resolveTarget(const FramePresentation& frame);
   };
   struct PreviewMouseDispatch {
     svg::EventType type;
@@ -1200,6 +1207,11 @@ private:
     std::vector<svg::SVGElement> instancePath = {};
   };
   void capturePreviewPointer(bool canvasHovered, bool spaceHeld, bool overScrollbar);
+  /// Find the position in the document, and the target if the shown frame belongs to Preview.
+  /// @param input Input with a position on the screen.
+  void locatePreviewPointer(PreviewPointerInput& input) const;
+  /// Find the targets of the input from before the first frame of Preview, which is shown now.
+  void resolveEarlyPreviewPointers();
   void queuePreviewPointerEdge();
   void collectPreviewCancellationEvents(std::vector<PreviewMouseDispatch>& events);
   [[nodiscard]] bool canApplyPreviewPointerInput() const;
@@ -1227,6 +1239,12 @@ private:
                                   const std::optional<svg::SVGElement>& target,
                                   std::vector<PreviewMouseDispatch>& events);
   void resetPreviewPointer();
+  /// Show the CSS cursor of the document under the pointer, if the frame on screen is current and
+  /// no render holds the document. Otherwise the pointer keeps its cursor until the next frame.
+  void updatePreviewCursor();
+  /// Whether the cursor of the canvas stays, although no tool may use the canvas.
+  /// @param showPanCursor Whether the hand for panning shows.
+  [[nodiscard]] bool keepsCanvasCursor(bool showPanCursor) const;
   std::optional<RcString> pendingPreviewWebUrl_;
   PreviewPointerInput previewPointerInput_;
   std::vector<PreviewPointerInput> previewPointerEdges_;
@@ -1240,6 +1258,7 @@ private:
   /// Last position in the document while a button is down that a script's document saw pressed.
   std::optional<Vector2d> previewPressedPoint_;
   bool previewPointerOverflow_ = false;
+  PreviewCursor previewCursor_;
 
   Box2d animationPreviewControlRect_;
   /// One-shot host context; every frame consumes it before any early return.

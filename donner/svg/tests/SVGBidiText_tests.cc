@@ -727,5 +727,35 @@ TEST(SVGBidiTextTests, PreservedTabSeparatesRtlText) {
   EXPECT_THAT(rtl.inlineSpan(2, 1).second, DoubleNear(200.0 - stop, 1e-6));
 }
 
+TEST(SVGBidiTextTests, HebrewMaqafHasOwnPositionsAndBreaksPositionLists) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = MakeTextDocument("x='100' y='50'", "&#x5D0;&#x5BE;&#x5D1;");
+  const auto element = document.querySelector("#t");
+  ASSERT_THAT(element, testing::Optional(testing::_));
+  const auto text = element->cast<SVGTextElement>();
+  ASSERT_THAT(text.getNumberOfChars(), testing::Eq(3));
+
+  const double alefWidth = ValueOrTestFailure(text.getSubStringLength(0, 1));
+  const double maqafWidth = ValueOrTestFailure(text.getSubStringLength(1, 1));
+  EXPECT_THAT(alefWidth, Gt(0.0));
+  EXPECT_THAT(maqafWidth, Gt(0.0));
+
+  const Vector2d start0 = ValueOrTestFailure(text.getStartPositionOfChar(0));
+  const Vector2d end0 = ValueOrTestFailure(text.getEndPositionOfChar(0));
+  const Vector2d start1 = ValueOrTestFailure(text.getStartPositionOfChar(1));
+  const Vector2d end1 = ValueOrTestFailure(text.getEndPositionOfChar(1));
+  const Vector2d start2 = ValueOrTestFailure(text.getStartPositionOfChar(2));
+  EXPECT_THAT(end0, Vector2Near(start0.x - alefWidth, 50.0));
+  EXPECT_THAT(start1, Vector2Near(end0.x, end0.y));
+  EXPECT_THAT(end1, Vector2Near(start1.x - maqafWidth, 50.0));
+  EXPECT_THAT(start2, Vector2Near(end1.x, end1.y));
+
+  const TextGeometry positioned = LayOut("x='100 60 20' y='50'", "&#x5D0;&#x5BE;&#x5D1;");
+  ASSERT_THAT(positioned.cells, testing::SizeIs(3));
+  EXPECT_THAT(positioned.inlineSpan(0, 1).first, DoubleNear(100.0, 1e-6));
+  EXPECT_THAT(positioned.inlineSpan(1, 1).first, DoubleNear(60.0, 1e-6));
+  EXPECT_THAT(positioned.inlineSpan(2, 1).first, DoubleNear(20.0, 1e-6));
+}
+
 }  // namespace
 }  // namespace donner::svg
