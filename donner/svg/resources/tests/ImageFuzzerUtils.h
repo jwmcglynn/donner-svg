@@ -311,6 +311,22 @@ inline void CheckAnimationLimits(const ImageAnimation& animation, std::size_t fi
       "One pass takes more work than the file pays for");
 }
 
+/// Returns the document bytes left after a failed image load: zero when `ResourceTooLarge`
+/// latched the budget, \p uncharged when the image was refused or failed before admission, and
+/// \p uncharged minus the admitted decoded bytes otherwise.
+inline std::size_t ExpectedRemainingDocumentBytesOnFailure(
+    UrlLoaderError error, bool admissionRefused, std::optional<std::size_t> requestedBytes,
+    std::size_t uncharged) {
+  if (error == UrlLoaderError::ResourceTooLarge && !admissionRefused) {
+    return 0;
+  }
+  if (admissionRefused || !requestedBytes.has_value()) {
+    return uncharged;
+  }
+  UTILS_RELEASE_ASSERT_MSG(*requestedBytes <= uncharged, "Admitted bytes exceed remaining budget");
+  return uncharged - *requestedBytes;
+}
+
 /// Loads \p bytes within \p budget and checks the sizes, the charges to the budget and the
 /// callbacks, which are the same for every format and for damaged files.
 inline LoadedImage LoadImage(const std::vector<std::uint8_t>& bytes, const LoadBudget& budget) {
@@ -365,11 +381,12 @@ inline LoadedImage LoadImage(const std::vector<std::uint8_t>& bytes, const LoadB
   } else {
     const auto* error = std::get_if<UrlLoaderError>(&result);
     UTILS_RELEASE_ASSERT_MSG(error != nullptr, "Raster image taken for an SVG");
-    // Data that is too large uses up the document's budget. Data that does not decode, and an image
-    // that the caller refused, only cost their encoded bytes.
-    const bool usesUpBudget =
-        *error == UrlLoaderError::ResourceTooLarge && !loader.decodedImageAdmissionRefused();
-    UTILS_RELEASE_ASSERT_MSG(loaded.remainingDocumentBytes == (usesUpBudget ? 0 : uncharged),
+    // Data that is too large uses up the document's budget. An image that the caller refused, or
+    // one that failed before admission, only costs its encoded bytes. Any other failure after
+    // admission also costs its admitted decoded bytes.
+    const std::size_t expectedRemaining = ExpectedRemainingDocumentBytesOnFailure(
+        *error, loader.decodedImageAdmissionRefused(), loaded.requestedBytes, uncharged);
+    UTILS_RELEASE_ASSERT_MSG(loaded.remainingDocumentBytes == expectedRemaining,
                              "Document not charged exactly for a failed image");
     loaded.error = *error;
   }
