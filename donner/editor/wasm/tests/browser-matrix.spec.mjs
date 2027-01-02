@@ -2897,7 +2897,8 @@ test("animation, page capture and page leaving cases run first in Firefox, and i
 
 // Each browser pays its one-time startup cost in the first-boot case or, in Chromium, before it, so
 // the animation cases after it budget only their own boot and probes. That holds only while a lane
-// runs one worker, in declaration order.
+// runs one worker, in declaration order. For a target with `shards`, the test of its parts checks
+// that no part starts with a timed animation case.
 test("each animation preview browser boots in its own case before the timed cases", () => {
   const spec = readFileSync(path.join(testDirectory, "smoke.spec.ts"), "utf8");
   const titles = [
@@ -2917,8 +2918,11 @@ test("each animation preview browser boots in its own case before the timed case
     .map(([, title]) => title);
   assert.deepEqual(animationCases, titles, "no other animation preview case runs before it");
 
-  const macro = readFileSync(path.join(testDirectory, "editor_browser_test.bzl"), "utf8");
-  assert.doesNotMatch(macro, /shard_count/, "the editor browser lanes are not sharded");
+  const build = readFileSync(path.join(testDirectory, "BUILD.bazel"), "utf8");
+  const firefoxLane = /editor_browser_test\(\n {4}name = "firefox_editor_compatibility_test",[\s\S]*?\n\)/
+    .exec(build);
+  assert.ok(firefoxLane, "the Firefox lane is an editor_browser_test");
+  assert.doesNotMatch(firefoxLane[0], /shard/, "the Firefox lane runs as a whole");
 
   const configs = [
     "playwright.compatibility.config.js",
@@ -2926,7 +2930,12 @@ test("each animation preview browser boots in its own case before the timed case
     "playwright.config.js",
     "playwright.editor-ci.config.js",
   ].map((file) => readFileSync(path.join(testDirectory, file), "utf8"));
-  for (const config of configs) assert.doesNotMatch(config, /fullyParallel/);
+  for (const config of configs.slice(0, 3)) assert.doesNotMatch(config, /fullyParallel/);
+  assert.deepEqual(
+    configs[3].match(/^.*fullyParallel:.*$/gm),
+    ["  fullyParallel: parts > 1,"],
+    "only the parts of a divided target take single cases",
+  );
   assert.match(configs[0], /^ {2}workers: 1,$/m, "the Firefox lane runs one Playwright worker");
   assert.match(configs[1], /^ {2}workers: 1,$/m, "the Chromium lane runs one Playwright worker");
   assert.doesNotMatch(configs[3], /workers/, "the lane config keeps the one worker");
