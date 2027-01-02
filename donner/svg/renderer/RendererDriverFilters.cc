@@ -460,7 +460,7 @@ RendererFilterImageDocumentRevision FilterImageDocumentRevision(const Registry& 
       .fonts = fonts ? fonts->fontResourceRevision() : 0,
       .hostFonts = fonts ? fonts->hostFontKey() : 0,
 #endif
-      .resources = resources != nullptr ? resources->cacheGeneration() : 0,
+      .resources = resources != nullptr ? resources->contentGeneration() : 0,
   };
 }
 

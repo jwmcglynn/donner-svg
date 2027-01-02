@@ -1000,7 +1000,7 @@ TEST(ViewFragmentTests, ExternalUseIgnoresTheViewAndDecodesItsFragment) {
   }
 }
 
-/// Paint servers in other files are not supported, so the fallback paint applies. The fragment of a
+/// A view in another file is not a paint server, so the fallback paint applies. The fragment of a
 /// paint is never taken for a view.
 TEST(ViewFragmentTests, ExternalPaintServerIsUnchanged) {
   const auto content = [](std::string_view fill) {

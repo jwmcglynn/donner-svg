@@ -18,15 +18,17 @@ struct ImportedGradientComponent {
 };
 
 /**
- * Copies of the gradients that `fill` and `stroke` reference in `data:` URLs.
+ * Copies of the gradients that `fill` and `stroke` reference in other files and in `data:` URLs.
  *
- * The document in the URL is prepared with its own styles, and the computed gradient is copied to
+ * The other document is prepared with its own styles, and the computed gradient is copied to
  * an entity of the referencing document. Renderers paint with the copy as with any other gradient,
  * and never need the access of the other document.
  *
- * There is one copy for each data and fragment ID. Every pass that instantiates the render tree
+ * There is one copy for each URL and fragment ID. Every pass that instantiates the render tree
  * makes the copies that its paint needs, updates each of them once, and removes the others. A
- * changed reference, style, animated value or tree therefore needs no invalidation of its own.
+ * changed reference, style, animated value or tree therefore needs no invalidation of its own. A
+ * file that becomes available later invalidates the render tree, see
+ * \ref ResourceManagerContext::hasMissedPaintServers.
  *
  * A pass admits and prepares each document once, however many of its gradients are used. If the
  * document and the media settings are unchanged, it only looks up the copies.
@@ -49,14 +51,26 @@ public:
   static void EndPass(Registry& registry);
 
   /**
+   * Load the files that the last pass needed and left out, because the resource loader is code of
+   * the application, see \ref ResourceManagerContext::deferPaintServerDocument. Call this outside a
+   * pass.
+   *
+   * @param registry Registry of the referencing document.
+   * @param warningSink Receives a warning for each file that cannot be used.
+   * @return Whether there were any. The pass must then be repeated.
+   */
+  static bool LoadMissed(Registry& registry, ParseWarningSink& warningSink);
+
+  /**
    * Get the copy of the gradient that \p reference names, making or updating it if this is its
    * first use in the pass.
    *
    * @param registry Registry of the referencing document.
    * @param reference Reference of a `fill` or `stroke`.
-   * @param warningSink Receives a warning if the document in the URL cannot be used.
-   * @return The copy, or `std::nullopt` if \p reference is not a `data:` URL or names no gradient.
-   *   If a limit refused the document, or an element in it lost its id, a gradient with \ref
+   * @param warningSink Receives a warning if the other document cannot be used.
+   * @return The copy, or `std::nullopt` if \p reference names no gradient of another document, or
+   *   if that document is not available. If a limit refused the document, or an element in it lost
+   *   its id, a gradient with \ref
    *   ComputedGradientComponent::contentRefused, since the document may define it.
    */
   static std::optional<ResolvedReference> Acquire(Registry& registry, const Reference& reference,
@@ -71,7 +85,7 @@ public:
   static std::optional<ResolvedReference> Find(Registry& registry, const Reference& reference);
 
   /**
-   * Whether the last pass of \p registry painted with a reference to a `data:` URL.
+   * Whether the last pass of \p registry painted with a reference to another document.
    *
    * @param registry Registry of the referencing document.
    */

@@ -7,6 +7,7 @@
 #include <tuple>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include "donner/svg/SVGDocumentHandle.h"
 #include "donner/svg/components/AttachedIdLookup.h"
@@ -26,7 +27,7 @@ namespace donner::svg::components {
 
 namespace {
 
-/// The data and the decoded fragment ID of a reference.
+/// The URL of the document and the decoded fragment ID of a reference.
 struct GradientName {
   RcString url;
   RcString id;
@@ -40,7 +41,7 @@ struct ImportedGradient {
   std::optional<ComputedLocalTransformComponent> transform;
 };
 
-/// A document in a `data:` URL, and the gradients that are copied from it.
+/// Another document, and the gradients that are copied from it.
 struct ImportedDocument {
   std::optional<SVGDocumentHandle> document;  //!< Empty if the URL cannot be used.
   bool refused = false;                       //!< Whether a limit is the reason for that.
@@ -59,11 +60,12 @@ struct AuthoredReference {
 
 /// The copies of a document, stored in its registry context.
 struct ImportedGradientStore {
-  std::unordered_map<RcString, ImportedDocument> documents;  //!< By `data:` URL.
+  std::unordered_map<RcString, ImportedDocument> documents;  //!< By URL.
   /// References of the current pass by the address of their characters. Many elements can inherit
   /// one long URL, and this avoids hashing it for each of them.
   std::unordered_map<const char*, AuthoredReference> authored;
   std::uint64_t pass = 1;
+  bool isLoading = false;  //!< Whether \ref ImportedGradients::LoadMissed is running.
 
   std::optional<Entity> findAuthored(const RcString& href) const {
     const auto it = authored.find(href.data());
@@ -83,12 +85,17 @@ struct ImportedGradientStore {
   }
 };
 
-std::optional<GradientName> NameOf(const Reference& reference) {
-  const std::optional<RcString> fragment = reference.dataUrlFragment();
+/// What \p reference names in another document, or `std::nullopt` if it names nothing there.
+/// @param reference Reference of a `fill` or `stroke`.
+/// @param isFile Whether it is external to its document, see \ref Reference::isExternal.
+std::optional<GradientName> NameOf(const Reference& reference, bool isFile) {
+  const std::optional<RcString> fragment =
+      isFile ? reference.fragment() : reference.dataUrlFragment();
   if (!fragment || fragment->empty() || fragment->size() > Reference::kMaximumHrefBytes) {
     return std::nullopt;
   }
-  return GradientName{reference.dataUrl(), DecodeFragmentId(*fragment)};
+  return GradientName{isFile ? reference.documentUrl() : reference.dataUrl(),
+                      DecodeFragmentId(*fragment)};
 }
 
 std::optional<ResolvedReference> ToReference(Registry& registry, Entity copy) {
@@ -134,13 +141,15 @@ bool HasLostStylesheetIn(const std::optional<SVGDocumentHandle>& document) {
   return HasLostStylesheet(access.registry());
 }
 
-/// Load and prepare the document in the `data:` URL of \p reference, once in each pass.
+/// Load and prepare the document that \p reference names, once in each pass. A file that needs the
+/// resource loader is left to \ref ImportedGradients::LoadMissed.
 void UpdateDocument(Registry& registry, const Reference& reference, ImportedDocument& imported,
                     ParseWarningSink& warningSink) {
   auto* resources = registry.ctx().find<ResourceManagerContext>();
   std::optional<SVGDocumentHandle> document =
-      resources != nullptr ? resources->loadPaintServerDocument(reference, warningSink)
-                           : std::nullopt;
+      resources != nullptr && !resources->deferPaintServerDocument(reference)
+          ? resources->loadPaintServerDocument(reference, warningSink)
+          : std::nullopt;
   std::uint64_t preparations = 0;
   if (document) {
     const DocumentWriteAccess access = (*document)->write();
@@ -274,6 +283,26 @@ void ImportedGradients::EndPass(Registry& registry) {
   }
 }
 
+bool ImportedGradients::LoadMissed(Registry& registry, ParseWarningSink& warningSink) {
+  auto* store = registry.ctx().find<ImportedGradientStore>();
+  auto* resources = registry.ctx().find<ResourceManagerContext>();
+  // INVARIANT: The loader can draw this document. That pass loads nothing, because this call does.
+  if (store == nullptr || resources == nullptr || store->isLoading) {
+    return false;
+  }
+  const std::vector<Reference> missed = resources->takeMissedPaintServers();
+  if (missed.empty()) {
+    return false;
+  }
+  store->isLoading = true;
+  for (const Reference& reference : missed) {
+    std::ignore = resources->loadPaintServerDocument(reference, warningSink);
+  }
+  store->isLoading = false;
+  resources->markPaintServersLoaded();
+  return true;
+}
+
 std::optional<ResolvedReference> ImportedGradients::Acquire(Registry& registry,
                                                             const Reference& reference,
                                                             ParseWarningSink& warningSink) {
@@ -283,14 +312,14 @@ std::optional<ResolvedReference> ImportedGradients::Acquire(Registry& registry,
       return ToReference(registry, *copy);
     }
   }
-  const RcString url = reference.url();
-  if (!std::string_view(url).starts_with("data:")) {
+  const bool isFile = reference.isExternal(registry);
+  if (!isFile && reference.dataUrl().empty()) {
     return std::nullopt;
   }
   if (store == nullptr) {
     store = &registry.ctx().emplace<ImportedGradientStore>();
   }
-  const std::optional<GradientName> name = NameOf(reference);
+  const std::optional<GradientName> name = NameOf(reference, isFile);
   if (!name) {
     store->rememberAuthored(reference.href, entt::null);
     return std::nullopt;
@@ -319,7 +348,7 @@ std::optional<ResolvedReference> ImportedGradients::Find(Registry& registry,
   if (const std::optional<Entity> copy = store->findAuthored(reference.href)) {
     return ToReference(registry, *copy);
   }
-  const std::optional<GradientName> name = NameOf(reference);
+  const std::optional<GradientName> name = NameOf(reference, reference.isExternal(registry));
   const auto document = name ? store->documents.find(name->url) : store->documents.end();
   if (document == store->documents.end()) {
     return std::nullopt;

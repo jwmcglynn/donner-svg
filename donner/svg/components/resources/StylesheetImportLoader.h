@@ -80,12 +80,17 @@ using StylesheetImportFetch = std::function<std::variant<UrlLoader::Result, RcSt
  * never include URLs. Diagnostics from parsing imported text are not reported, since their offsets
  * refer to another resource.
  *
- * With a document URL, a `url()` value in an imported sheet is changed if it means something else
- * relative to the document than relative to the sheet: `../drawing.svg#a` in `css/theme.css`, which
- * names an element of `drawing.svg` itself, becomes `#a`, and `drawing.svg#a` becomes
- * `css/drawing.svg#a`. The second kind of change counts toward
- * \ref StylesheetImportBudget::kMaximumBytes. Past that limit, such a value becomes empty and names
- * nothing.
+ * A relative `url()` value of `fill`, `stroke`, `cursor` or a custom property in an imported sheet
+ * is resolved against the URL of that sheet, because the document can load a file from it. It
+ * becomes empty and names nothing if it cannot be resolved.
+ *
+ * With a document URL, any other `url()` value in an imported sheet is changed if it means
+ * something else relative to the document than relative to the sheet: `../drawing.svg#a` in
+ * `css/theme.css`, which names an element of `drawing.svg` itself, becomes `#a`, and
+ * `drawing.svg#a` becomes `css/drawing.svg#a`.
+ *
+ * Resolving a value counts toward \ref StylesheetImportBudget::kMaximumBytes. Past that limit, such
+ * a value becomes empty and names nothing.
  *
  * @param stylesheet Stylesheet whose imports should be loaded.
  * @param media Environment for the media conditions of the imported stylesheets.

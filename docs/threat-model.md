@@ -141,8 +141,14 @@ compression or gain external-resource access.
 
 Donner performs no general network fetch by itself. An application grants external-resource
 authority by installing `ResourceLoaderInterface` on a document. No loader means no external
-resource access, and secure processing modes refuse external image loads and all document font
-loads. Embedded data URI images need no loader.
+resource access, and secure processing modes refuse external image loads, gradients in other files
+and all document font loads. Embedded data URI images and gradients need no loader.
+
+Images, files for `<use>`, gradients that `fill` and `stroke` reference in other SVG files, style
+sheet imports and fonts all reach the loader through the same call with the same limits. The call
+receives only the URL, without the kind of reference or a request mode, so a policy that depends on
+them is not possible. An SVG file that a gradient comes from is processed in secure static mode and
+loads nothing itself.
 
 The loader is an application security boundary. It must enforce URL policy, credentials, redirects,
 protocols, response limits, decompression limits, caching, cancellation, and tenant or origin scope

@@ -274,11 +274,8 @@ StyleResourceBudget& GetStyleResourceBudget(Registry& registry) {
 /// falling back to the registry's persistent style budget for standalone callers. The reference is
 /// valid while \p registry exists and that scope is open.
 StyleResourceBudget& GetOccurrencePseudoStyleBudget(Registry& registry UTILS_LIFETIME_BOUND) {
-  if (const auto* active = registry.ctx().find<ActiveRenderStyleWorkContext>();
-      active && active->budget) {
-    return *active->budget;
-  }
-  return GetStyleResourceBudget(registry);
+  auto* active = StyleResourceBudget::ActiveBudget(registry);
+  return active != nullptr ? *active : GetStyleResourceBudget(registry);
 }
 
 StyleCascadeMetrics& GetStyleCascadeMetrics(Registry& registry) {
@@ -1842,6 +1839,11 @@ void StyleResourceBudget::restoreFrameUsage(const FrameUsage& usage) {
   externalMeasureGeometryExhausted_ = usage.externalMeasureGeometryExhausted;
   occurrenceTextCopyBytes_ = usage.occurrenceTextCopyBytes;
   rejected_ = usage.rejected;
+}
+
+StyleResourceBudget* StyleResourceBudget::ActiveBudget(Registry& registry) {
+  const auto* active = registry.ctx().find<ActiveRenderStyleWorkContext>();
+  return active != nullptr ? active->budget : nullptr;
 }
 
 StyleResourceBudget::ActiveRegistryScope::ActiveRegistryScope(StyleResourceBudget& budget,

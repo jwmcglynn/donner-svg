@@ -5,6 +5,7 @@
 
 using testing::ElementsAre;
 using testing::IsEmpty;
+using testing::SizeIs;
 
 namespace donner {
 namespace {
@@ -196,6 +197,35 @@ TEST(ParseWarningSink, MarkResourceLimitExceededReportsIncompleteAndDropsLaterWa
   ParseWarningSink disabled = ParseWarningSink::Disabled();
   disabled.markResourceLimitExceeded();
   EXPECT_FALSE(disabled.resourceLimitExceeded());
+}
+
+TEST(ParseWarningSink, RemainingAllowanceHasRoomForRepeatedWarnings) {
+  const auto warning = [](const char* reason) {
+    return ParseDiagnostic::Warning(reason, FileOffset::Offset(0));
+  };
+  ParseWarningSink destination = ParseWarningSink::Bounded(3, 7);
+  destination.add(warning("one"));
+  const std::vector<ParseDiagnostic> reported = destination.warnings();
+
+  ParseWarningSink full = destination.remainingAllowance(reported);
+  full.add(warning("one"));
+  full.add(warning("four"));
+  EXPECT_THAT(full.warnings(), SizeIs(2));
+  EXPECT_FALSE(full.resourceLimitExceeded());
+  full.add(warning("x"));
+  EXPECT_THAT(full.warnings(), SizeIs(2)) << "Only the bytes of the repeated warning are added.";
+  EXPECT_TRUE(full.resourceLimitExceeded());
+
+  ParseWarningSink counted = destination.remainingAllowance(reported);
+  for (const char* reason : {"one", "a", "b"}) {
+    counted.add(warning(reason));
+  }
+  EXPECT_FALSE(counted.resourceLimitExceeded());
+  counted.add(warning("c"));
+  EXPECT_TRUE(counted.resourceLimitExceeded());
+
+  destination.markResourceLimitExceeded();
+  EXPECT_FALSE(destination.remainingAllowance(reported).isEnabled());
 }
 
 TEST(ParseWarningSink, MergeRespectsDestinationBudget) {

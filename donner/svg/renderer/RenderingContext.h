@@ -52,6 +52,17 @@ enum class RectMatch {
 void ForgetMissingFallbackFontReport(Registry& registry);
 
 /**
+ * Add the warnings of a repeated preparation to a sink, without those that an earlier one gave.
+ *
+ * @param warnings Warnings of the preparation. Create this sink with \ref
+ *   ParseWarningSink::remainingAllowance for \p reported.
+ * @param reported Warnings of the earlier preparations. Receives the new ones.
+ * @param destination Receives the new warnings.
+ */
+void MergeNewWarnings(const ParseWarningSink& warnings, std::vector<ParseDiagnostic>& reported,
+                      ParseWarningSink& destination);
+
+/**
  * Let the next render-tree preparation of the document report an exceeded transform reference box
  * visit limit again, for a caller that discarded an earlier report. The report is otherwise made
  * once per document.
@@ -465,6 +476,15 @@ public:
   void clearIsolatedTarget();
 
 private:
+  /**
+   * Bring the render tree up to date once, without the files of paint that the resource loader has
+   * to load first. The parameters and the result are those of
+   * \ref instantiateRenderTreeInterruptibly.
+   */
+  [[nodiscard]] bool updateRenderTree(bool verbose, ParseWarningSink& warningSink,
+                                      const std::function<bool()>& shouldCancel,
+                                      const StylePassScheduler& scheduler);
+
   /**
    * Bring the computed components up to date without the full rebuild when the frame's dirty set
    * only moves content, changes its compositing, or retargets external `<use>` elements; see

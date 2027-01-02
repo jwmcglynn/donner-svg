@@ -4,6 +4,7 @@
 #include <array>
 #include <cassert>
 #include <cmath>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -44,6 +45,9 @@
 #include "donner/svg/components/animation/AnimationBaseValue.h"
 #include "donner/svg/components/animation/AnimationSystem.h"
 #include "donner/svg/components/animation/AnimationValueMath.h"
+#include "donner/svg/components/filter/FilterComponent.h"
+#include "donner/svg/components/filter/FilterGraph.h"
+#include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/filter/FilterSupport.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
@@ -102,6 +106,7 @@
 #include "donner/svg/parser/TransformParser.h"
 #include "donner/svg/renderer/ExternalUseStyleRetention.h"
 #include "donner/svg/renderer/ImportedGradients.h"
+#include "donner/svg/renderer/RenderedElements.h"
 #include "donner/svg/renderer/RetainedRenderTreeUpdate.h"
 #include "donner/svg/text/BitmapGlyphSilhouette.h"
 #include "donner/svg/text/GraphemeBreak.h"
@@ -932,7 +937,7 @@ public:
   }
 
   /// Resolves the reference of a `fill` or `stroke` to an element of this document, or to the copy
-  /// of a gradient in a `data:` URL.
+  /// of a gradient in another document.
   std::optional<ResolvedReference> resolvePaintServerReference(const Reference& reference) {
     if (auto resolved = reference.resolve(registry_)) {
       return resolved;
@@ -1056,8 +1061,8 @@ public:
                                   refused};
   }
 
-  /// Records a direct `url(#...)` pattern reference on a text span. A gradient in a `data:` URL is
-  /// imported here, because spans resolve their paint again while they are drawn.
+  /// Records a direct `url(#...)` pattern reference on a text span. A gradient in another document
+  /// is imported here, because spans resolve their paint again while they are drawn.
   void collectDirectSpanPattern(Entity styleEntity, Entity dataEntity, bool forStroke,
                                 ShadowBranchType branch,
                                 const PaintServer::ElementReference& elementRef,
@@ -3983,6 +3988,18 @@ void RecordUnrenderedChangesBeforePrepare(Registry& registry, RenderTreeState& r
 
 namespace {
 
+/// Warn once per document if measuring transform reference boxes exceeded the visit limit.
+void ReportTransformBoxLimitOnce(Registry& registry, ParseWarningSink& warningSink) {
+  auto* boxes = registry.ctx().find<TransformReferenceBoxes>();
+  if (boxes == nullptr || !boxes->limitExceeded || boxes->limitReported ||
+      !warningSink.isEnabled()) {
+    return;
+  }
+  boxes->limitReported = true;
+  warningSink.add(ParseDiagnostic::Warning("Transform reference box visit limit exceeded",
+                                           FileOffset::Offset(0)));
+}
+
 /// Warns about what the prepared frame of \p registry lacks, if no warning has told it yet.
 void ReportMissingParts(Registry& registry, ParseWarningSink& warningSink) {
   ReportOmittedFilters(registry, warningSink);
@@ -3994,6 +4011,7 @@ void ReportMissingParts(Registry& registry, ParseWarningSink& warningSink) {
     warningSink.add(ParseDiagnostic::Warning(
         "Animation work limit exceeded; some elements lack animations", FileOffset::Offset(0)));
   }
+  ReportTransformBoxLimitOnce(registry, warningSink);
 }
 
 bool IsRenderTreeCurrent(const RenderTreeState& renderState, bool hasDirtyEntities) {
@@ -4013,23 +4031,24 @@ std::optional<DetachedNodeCollectionDeferral> DeferDetachedNodeCollection(Regist
                             : std::nullopt;
 }
 
-/// Warn once per document if measuring transform reference boxes exceeded the visit limit.
-void ReportTransformBoxLimitOnce(Registry& registry, ParseWarningSink& warningSink) {
-  auto* boxes = registry.ctx().find<TransformReferenceBoxes>();
-  if (boxes == nullptr || !boxes->limitExceeded || boxes->limitReported ||
-      !warningSink.isEnabled()) {
-    return;
-  }
-  boxes->limitReported = true;
-  warningSink.add(ParseDiagnostic::Warning("Transform reference box visit limit exceeded",
-                                           FileOffset::Offset(0)));
-}
-
 }  // namespace
 
 void RenderingContext::instantiateRenderTree(bool verbose, ParseWarningSink& warningSink,
                                              StylePassScheduler scheduler) {
   std::ignore = instantiateRenderTreeInterruptibly(verbose, warningSink, {}, std::move(scheduler));
+}
+
+void MergeNewWarnings(const ParseWarningSink& warnings, std::vector<ParseDiagnostic>& reported,
+                      ParseWarningSink& destination) {
+  std::vector<ParseDiagnostic> added;
+  std::copy_if(warnings.warnings().begin(), warnings.warnings().end(), std::back_inserter(added),
+               [&](const ParseDiagnostic& warning) {
+                 return std::find(reported.begin(), reported.end(), warning) == reported.end();
+               });
+  destination.mergeRecorded(added.size(), warnings.warningAttempts(),
+                            warnings.resourceLimitExceeded(),
+                            [&](std::size_t index) { return added[index]; });
+  reported.insert(reported.end(), added.begin(), added.end());
 }
 
 bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
@@ -4040,6 +4059,38 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
   // have released elements.
   NodeLifetimeCollector::CollectPutOff(registry_);
   const auto deferral = DeferDetachedNodeCollection(registry_);
+  StyleResourceBudget* const styleWork = StyleResourceBudget::ActiveBudget(registry_);
+  const auto usageBefore =
+      styleWork != nullptr ? std::make_optional(styleWork->frameUsage()) : std::nullopt;
+  // INVARIANT: Two passes. Only the first one finds the files that paint needs, and the second one
+  // uses them. The resource loader can change the document each time so that it needs another file.
+  // That file is loaded for the next frame.
+  constexpr int kMaximumPasses = 2;
+  std::vector<ParseDiagnostic> reported;
+  const auto update = [&] {
+    // INVARIANT: Leave room for the warnings of earlier passes. They come again and are not merged.
+    ParseWarningSink passWarnings = warningSink.remainingAllowance(reported);
+    const bool isUpdated = updateRenderTree(verbose, passWarnings, shouldCancel, scheduler);
+    MergeNewWarnings(passWarnings, reported, warningSink);
+    return isUpdated;
+  };
+  for (int pass = 1; update(); ++pass) {
+    if (pass == kMaximumPasses || !ImportedGradients::LoadMissed(registry_, warningSink)) {
+      ReportMissingParts(registry_, warningSink);
+      return true;
+    }
+    // INVARIANT: Only the repeated pass is drawn, so only its work counts for the frame.
+    if (usageBefore) {
+      styleWork->restoreFrameUsage(*usageBefore);
+    }
+    getRenderTreeState(registry_).needsInstanceRebuild = true;
+  }
+  return false;
+}
+
+bool RenderingContext::updateRenderTree(bool verbose, ParseWarningSink& warningSink,
+                                        const std::function<bool()>& shouldCancel,
+                                        const StylePassScheduler& scheduler) {
   if (IsPreparationCancelled(shouldCancel)) {
     return false;
   }
@@ -4055,8 +4106,6 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
 
   if (IsRenderTreeCurrent(renderState, hasDirtyEntities)) {
     renderState.counters.contentFrameOnlyPrepares += contentFrames.any() ? 1 : 0;
-    ReportMissingParts(registry_, warningSink);
-    ReportTransformBoxLimitOnce(registry_, warningSink);
     return true;
   }
   const StyleResourceBudget::ScopedOccurrenceWork preparationStyleWork(registry_);
@@ -4084,8 +4133,6 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
   renderState.needsInstanceRebuild = false;
   renderState.hasBeenBuilt = true;
   renderState.markPreRenderQueriesCurrent();
-  ReportMissingParts(registry_, warningSink);
-  ReportTransformBoxLimitOnce(registry_, warningSink);
   return true;
 }
 
@@ -7136,6 +7183,241 @@ std::vector<Entity> BuildIsolatedTargetSpine(const Registry& registry, Entity ro
   return isolatedSpine;
 }
 
+/// Acquire the gradients of other documents that \p properties paint with.
+void AcquireImportedPaint(Registry& registry, const PropertyRegistry& properties,
+                          ParseWarningSink& warningSink) {
+  for (const auto* property : {&properties.fill, &properties.stroke}) {
+    const PaintServer* paint = property->getStoredValue();
+    const auto* ref = paint ? std::get_if<PaintServer::ElementReference>(&paint->value) : nullptr;
+    if (ref && !std::string_view(ref->reference.href).starts_with("#")) {
+      std::ignore = ImportedGradients::Acquire(registry, ref->reference, warningSink);
+    }
+  }
+}
+
+/// Acquires the gradients of other documents for all that an `<feImage>` draws: its element, and
+/// what that refers to with `<use>`, or as a mask, pattern or marker. A clip path has no paint. The
+/// instances are created while the document is drawn, when nothing can be loaded. Starts from the
+/// filters of the rendering instances, because a filter that nothing uses draws nothing, and its
+/// gradients would count toward the limits of the document.
+class FeImagePaintFinder {
+public:
+  FeImagePaintFinder(Registry& registry, ParseWarningSink& warningSink)
+      : registry_(registry),
+        warningSink_(warningSink),
+        conditions_{
+            .userLanguages = registry.ctx().get<SVGDocumentContext>().userLanguages,
+            .supportedExtensions = registry.ctx().get<SVGDocumentContext>().supportedExtensions} {}
+
+  void run() {
+    for (const auto& [entity, instance] :
+         registry_.view<const RenderingInstanceComponent>().each()) {
+      if (!instance.resolvedFilter) {
+        continue;
+      }
+      if (const auto* filter = std::get_if<ResolvedReference>(&*instance.resolvedFilter)) {
+        addImages(filter->handle.entity());
+      } else {
+        addFilters(std::get<std::vector<FilterEffect>>(*instance.resolvedFilter));
+      }
+    }
+    while (!pending_.empty()) {
+      const Content content = pending_.back();
+      pending_.pop_back();
+      // INVARIANT: Visit each element at most twice: once in its own place, and once as a copy.
+      // Elements can be used many times, and in a circle. One that is not drawn in its own place
+      // can still be drawn through a reference.
+      const auto known = visited_.find(content.entity);
+      if ((known == visited_.end() || (content.isCopy && !known->second)) && isDrawn(content)) {
+        visited_.insert_or_assign(content.entity, content.isCopy);
+        visit(content);
+      }
+    }
+  }
+
+private:
+  /// What leads to an element.
+  enum class Origin { Parent, FeImage, Use, Resource };
+
+  struct Content {
+    Entity entity;
+    Origin origin;
+    bool inText = false;  //!< Whether it is in a `<text>`.
+    /// Whether it is drawn as a copy, in a `<use>` or for a pattern that has it as a template. Then
+    /// it can have another style: it inherits from other elements, and other rules match.
+    bool isCopy = false;
+  };
+
+  ElementType typeOf(Entity entity) const {
+    const auto* type = registry_.try_get<ElementTypeComponent>(entity);
+    return type != nullptr ? type->type() : ElementType::Unknown;
+  }
+
+  /// Whether the traversal of an instance tree enters the instance of \p content.
+  bool isDrawn(const Content& content) const {
+    const auto* style = registry_.try_get<ComputedStyleComponent>(content.entity);
+    if (style == nullptr) {
+      return false;
+    }
+    const ElementType type = typeOf(content.entity);
+    const bool isMask = type == ElementType::Mask;
+    // SPEC: SVG 2 section 5.6.1 and the definitions of these elements: conditional processing and
+    // `display` have no effect on a mask, pattern or marker that an element refers to.
+    if (content.origin == Origin::Resource &&
+        (isMask || type == ElementType::Pattern || type == ElementType::Marker)) {
+      return true;
+    }
+    if (!CanBeRendered(EntityHandle(registry_, content.entity), conditions_) ||
+        (content.origin == Origin::Parent && needsReference(content.entity))) {
+      return false;
+    }
+    return content.isCopy || ignoresDisplay(type, content.origin) ||
+           style->properties()->display.get() != Display::None;
+  }
+
+  /// Whether an instance of \p content can need the paint of the element. A hidden shape does not
+  /// paint, but its filter can use the paint. Any other element can pass it on to visible content.
+  bool needsPaint(const Content& content, const PropertyRegistry& properties) const {
+    return content.isCopy || properties.filter.getStoredValue() != nullptr ||
+           !registry_.any_of<ComputedPathComponent, RefusedComputedPathComponent>(content.entity) ||
+           properties.visibility.get().value() == Visibility::Visible;
+  }
+
+  /// Whether the content of \p entity is drawn only where another element refers to it.
+  bool needsReference(Entity entity) const {
+    const auto* behavior = registry_.try_get<RenderingBehaviorComponent>(entity);
+    return behavior != nullptr && behavior->behavior == RenderingBehavior::ShadowOnlyChildren;
+  }
+
+  /// Whether the instance of an element of \p type is drawn even if the element has
+  /// `display: none`. The style sheet of the user agent sets that for each `<symbol>`, and the
+  /// style of an instance below a `<use>` replaces it.
+  static bool ignoresDisplay(ElementType type, Origin origin) {
+    return (type == ElementType::Symbol && origin == Origin::Use) ||
+           (type == ElementType::Mask && origin != Origin::Parent);
+  }
+
+  void addFilters(const std::vector<FilterEffect>& effects) {
+    for (const FilterEffect& effect : effects) {
+      if (!effect.is<FilterEffect::ElementReference>()) {
+        continue;
+      }
+      const Reference& reference = effect.get<FilterEffect::ElementReference>().reference;
+      if (const auto filter = reference.resolve(registry_)) {
+        addImages(filter->handle.entity());
+      }
+    }
+  }
+
+  /// Add the elements that the `<feImage>` primitives of \p filter draw.
+  void addImages(Entity filter) {
+    const auto* computed = registry_.try_get<ComputedFilterComponent>(filter);
+    if (computed == nullptr || !visitedFilters_.insert(filter).second) {
+      return;
+    }
+    for (const FilterNode& node : computed->filterGraph.nodes) {
+      const auto* image = std::get_if<filter_primitive::Image>(&node.primitive);
+      if (image == nullptr || !image->isFragmentReference) {
+        continue;
+      }
+      addTarget(Reference(image->href), Origin::FeImage);
+    }
+  }
+
+  void visit(const Content& content) {
+    const Entity entity = content.entity;
+    const PropertyRegistry& properties =
+        *registry_.get<ComputedStyleComponent>(entity).properties();
+    const bool usesPaint = needsPaint(content, properties);
+    if (usesPaint) {
+      AcquireImportedPaint(registry_, properties, warningSink_);
+    }
+    // INVARIANT: The filter of a `<mask>` is never drawn, see `resolveElementFilter`.
+    if (const std::vector<FilterEffect>* effects = properties.filter.getStoredValue();
+        effects != nullptr && typeOf(entity) != ElementType::Mask) {
+      addFilters(*effects);
+    }
+    if (const auto* pseudo = registry_.try_get<ComputedTextPseudoStylesComponent>(entity)) {
+      for (const auto* style : {pseudo->firstLine.get(), pseudo->firstLetter.get()}) {
+        if (style != nullptr) {
+          AcquireImportedPaint(registry_, *style, warningSink_);
+        }
+      }
+    }
+    addResources(entity, usesPaint);
+
+    // INVARIANT: A `<use>`, or a pattern without content, shows its target and not its children.
+    if (const auto* tree = registry_.try_get<ShadowTreeComponent>(entity)) {
+      if (const auto target = tree->mainTargetEntity(registry_)) {
+        pending_.push_back(
+            {.entity = target->handle.entity(),
+             .origin = typeOf(entity) == ElementType::Use ? Origin::Use : Origin::Resource,
+             .isCopy = true});
+      }
+      return;
+    }
+    addChildren(content);
+  }
+
+  void addTarget(const Reference& reference, Origin origin) {
+    if (const auto target = reference.resolve(registry_)) {
+      pending_.push_back({target->handle.entity(), origin});
+    }
+  }
+
+  /// Add the masks and markers of \p entity, and with \p usesPaint its patterns.
+  void addResources(Entity entity, bool usesPaint) {
+    const auto* offscreen = registry_.try_get<OffscreenShadowTreeComponent>(entity);
+    if (offscreen == nullptr) {
+      return;
+    }
+    for (const auto& [type, reference] : offscreen->branches()) {
+      if (usesPaint ||
+          (type != ShadowBranchType::OffscreenFill && type != ShadowBranchType::OffscreenStroke)) {
+        addTarget(reference, Origin::Resource);
+      }
+    }
+    // INVARIANT: Read each list once. Many elements can share a long list of masks.
+    const std::span<const Reference> masks = offscreen->extraMaskBranches();
+    if (!masks.empty() && visitedMaskLists_.insert(masks.data()).second) {
+      for (const Reference& mask : masks) {
+        addTarget(mask, Origin::Resource);
+      }
+    }
+  }
+
+  /// Add the children of \p content that can be drawn.
+  void addChildren(const Content& content) {
+    const Entity entity = content.entity;
+    const bool inText = content.inText || typeOf(entity) == ElementType::Text;
+    // INVARIANT: Select the child of a `<switch>` once, and not again for each child. The selection
+    // looks at all of them.
+    if (!inText && typeOf(entity) == ElementType::Switch) {
+      if (const Entity child = SelectSwitchChild(registry_, entity, conditions_);
+          child != entt::null) {
+        pending_.push_back({child, Origin::Parent, false, content.isCopy});
+      }
+      return;
+    }
+    for (Entity child = registry_.get<donner::components::TreeComponent>(entity).lastChild();
+         child != entt::null;
+         child = registry_.get<donner::components::TreeComponent>(child).previousSibling()) {
+      if (RendersChild(registry_, entity, inText, child, conditions_)) {
+        pending_.push_back({child, Origin::Parent, inText, content.isCopy});
+      }
+    }
+  }
+
+  Registry& registry_;
+  ParseWarningSink& warningSink_;
+  ConditionalProcessingContext conditions_;
+  std::vector<Content> pending_;
+  /// The elements that were visited, and whether as a copy.
+  std::unordered_map<Entity, bool> visited_;
+  std::unordered_set<Entity> visitedFilters_;
+  std::unordered_set<const Reference*> visitedMaskLists_;
+};
+
 /// The elements whose transform depends on the bounds of their content. With an \p instanceRoot,
 /// only those in that external instance: the absolute transforms of the elements around it are
 /// different when another instance is drawn from the same document.
@@ -7208,6 +7490,7 @@ bool RenderingContext::instantiateRenderTreeWithPrecomputedTree(
     StyleSystem::discardComputedStylesForFullRestyle(registry_);
     return false;
   }
+  FeImagePaintFinder(registry_, warningSink).run();
   ImportedGradients::EndPass(registry_);
 
   registry_.sort<RenderingInstanceComponent>(

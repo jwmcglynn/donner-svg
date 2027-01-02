@@ -28,7 +28,8 @@ inline std::string_view ToString(ResourceLoaderError error) {
 }
 
 /**
- * Interface for loading external resources, such as images. To load files from the local
+ * Interface for loading external resources: images, SVG files that `<use>` elements refer to or
+ * whose gradients `fill` and `stroke` use, style sheets and fonts. To load files from the local
  * filesystem, use \ref SandboxedFileResourceLoader.
  */
 class ResourceLoaderInterface {
@@ -46,6 +47,12 @@ public:
 
   /**
    * Fetch external resource from a given URL.
+   *
+   * The URL is all that this call receives. It does not tell which element or property needs the
+   * resource, or in which request mode: a gradient in another file is requested in the same way as
+   * a file for `<use>` or an image. A loader that applies a policy, such as the same-origin rule of
+   * a browser, has to decide from the URL. A document keeps the answer, also an error, for later
+   * references.
    *
    * @param url URL of the external resource.
    * @returns A vector containing the fetched data, or \c std::nullopt if the resource could not be

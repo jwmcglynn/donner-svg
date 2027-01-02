@@ -108,8 +108,8 @@ TEST(StylesheetImportLoader, DeclarationsDoNotReadAVeryLongSheetUrl) {
                "rect { fill: url(https://example.test/icons/drawing.svg#g) }");
 
   ASSERT_THAT(result.sheets, SizeIs(1));
-  std::vector<std::string> expected(kReferences, "");
-  expected.insert(expected.end(), {"other.svg#g", "#g"});
+  std::vector<std::string> expected(kReferences + 1, "");
+  expected.push_back("#g");
   EXPECT_EQ(UrlValues(result.sheets[0]), expected);
   // The sheet URL is read once, to find that it can be a base URL. Each of the relative references
   // is compared once with the short URL of the document; the absolute one needs no base URL.
@@ -123,7 +123,7 @@ TEST(StylesheetImportLoader, ComparingValuesDoesNotReadTheSheetUrl) {
   for (int i = 0; i < 20; ++i) {
     values += " url(other.svg#g)";
   }
-  const LoadResult result = LoadImportedSheet(url, Repeat("rect { fill:" + values + " }"));
+  const LoadResult result = LoadImportedSheet(url, Repeat("rect { clip-path:" + values + " }"));
 
   ASSERT_THAT(result.sheets, SizeIs(1));
   EXPECT_THAT(UrlValues(result.sheets[0]), AllOf(SizeIs(20 * kReferences), Each("other.svg#g")));
@@ -161,6 +161,19 @@ TEST(StylesheetImportLoader, CycleAtALimitDoesNotExceedIt) {
   };
   EXPECT_FALSE(load("theme.css").limitExceeded);
   EXPECT_TRUE(load("other.css").limitExceeded);
+}
+
+// A file that paint uses is loaded, so its URL must have the base of the sheet.
+TEST(StylesheetImportLoader, ResolvesPaintUrlsAgainstTheSheet) {
+  const LoadResult result = LoadImportedSheet(
+      "css/theme.css",
+      "rect { fill: url(paint.svg#g); STROKE: url(../up.svg#g) red; clip-path: url(paint.svg#c) }"
+      "rect { fill: url(#own); stroke: url(../drawing.svg#own) }"
+      "rect { fill: url(https://cdn.example/a.svg#g); stroke: url(data:image/svg+xml,x#g) }");
+  ASSERT_THAT(result.sheets, SizeIs(1));
+  EXPECT_THAT(UrlValues(result.sheets[0]),
+              ElementsAre("css/paint.svg#g", "up.svg#g", "paint.svg#c", "#own", "#own",
+                          "https://cdn.example/a.svg#g", "data:image/svg+xml,x#g"));
 }
 
 TEST(StylesheetImportLoader, RebasesCursorUrlsAndLeavesTypeStringsUntouched) {
