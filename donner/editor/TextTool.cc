@@ -495,9 +495,8 @@ std::vector<std::u32string> BuildDisplayLines(const std::u32string& content,
   return wrapped;
 }
 
-struct CharacterSpan {
-  Vector2d start;
-  Vector2d end;
+struct CharacterEdge {
+  Vector2d position;
   std::optional<std::pair<double, double>> verticalBounds;
 };
 
@@ -518,7 +517,15 @@ struct TextCaretLayout {
   double lineHeight = 0.0;
   TextVerticalMetrics verticalMetrics;
 
-  std::optional<CharacterSpan> characterAt(std::size_t domIndex) const {
+  std::optional<CharacterEdge> startOfCharacter(std::size_t domIndex) const {
+    return characterEdge(domIndex, /*useEnd=*/false);
+  }
+
+  std::optional<CharacterEdge> endOfCharacter(std::size_t domIndex) const {
+    return characterEdge(domIndex, /*useEnd=*/true);
+  }
+
+  std::optional<CharacterEdge> characterEdge(std::size_t domIndex, bool useEnd) const {
     if (domIndex >= domCharCount) {
       return std::nullopt;
     }
@@ -528,10 +535,12 @@ struct TextCaretLayout {
                                 ? std::make_optional(std::pair(character.extent.topLeft.y,
                                                                character.extent.bottomRight.y))
                                 : std::nullopt;
-      return CharacterSpan{character.startPosition, character.endPosition, vertical};
+      return CharacterEdge{useEnd ? character.endPosition : character.startPosition, vertical};
     }
-    return CharacterSpan{text->getStartPositionOfChar(domIndex).value_or(Vector2d()),
-                         text->getEndPositionOfChar(domIndex).value_or(Vector2d()), std::nullopt};
+    const Vector2d position =
+        (useEnd ? text->getEndPositionOfChar(domIndex) : text->getStartPositionOfChar(domIndex))
+            .value_or(Vector2d());
+    return CharacterEdge{position, std::nullopt};
   }
 };
 
@@ -566,20 +575,21 @@ CaretPlacement FallbackCaretPlacement(const TextCaretLayout& layout, std::size_t
                         .bottom = baselineY + layout.verticalMetrics.descent};
 }
 
-CaretPlacement CaretPlacementFromSpan(const CharacterSpan& span, bool useEnd,
+CaretPlacement CaretPlacementFromEdge(const CharacterEdge& edge,
                                       const TextVerticalMetrics& metrics) {
-  const Vector2d position = useEnd ? span.end : span.start;
-  const double top = span.verticalBounds ? span.verticalBounds->first : position.y - metrics.ascent;
+  const double top =
+      edge.verticalBounds ? edge.verticalBounds->first : edge.position.y - metrics.ascent;
   const double bottom =
-      span.verticalBounds ? span.verticalBounds->second : position.y + metrics.descent;
-  return CaretPlacement{.x = position.x, .baselineY = position.y, .top = top, .bottom = bottom};
+      edge.verticalBounds ? edge.verticalBounds->second : edge.position.y + metrics.descent;
+  return CaretPlacement{
+      .x = edge.position.x, .baselineY = edge.position.y, .top = top, .bottom = bottom};
 }
 
 /// Returns the local-space cursor placement at (@p line, @p column) in @p layout.
 ///
-/// SPEC: At a mixed-direction boundary, the cursor takes the end of the character before it on the
-/// line, and the start of the next character only when none precedes it on that line. Callers
-/// querying the leading edge of a specific character pass @p preferNextCharacter = true.
+/// At a mixed-direction boundary, the cursor takes the end of the character before it on the line,
+/// and the start of the next character only when none precedes it on that line. Callers querying
+/// the leading edge of a specific character pass @p preferNextCharacter = true.
 CaretPlacement CaretPlacementOnLine(const TextCaretLayout& layout, std::size_t line,
                                     std::size_t column, std::size_t domCharsBefore,
                                     bool preferNextCharacter = false) {
@@ -588,12 +598,12 @@ CaretPlacement CaretPlacementOnLine(const TextCaretLayout& layout, std::size_t l
   const bool hasPrev = column > 0u && domCharsBefore > 0u;
   const bool hasNext = column < visible;
   if (preferNextCharacter ? hasNext : (!hasPrev && hasNext)) {
-    if (const auto span = layout.characterAt(domCharsBefore)) {
-      return CaretPlacementFromSpan(*span, /*useEnd=*/false, layout.verticalMetrics);
+    if (const auto edge = layout.startOfCharacter(domCharsBefore)) {
+      return CaretPlacementFromEdge(*edge, layout.verticalMetrics);
     }
   } else if (hasPrev) {
-    if (const auto span = layout.characterAt(domCharsBefore - 1u)) {
-      return CaretPlacementFromSpan(*span, /*useEnd=*/true, layout.verticalMetrics);
+    if (const auto edge = layout.endOfCharacter(domCharsBefore - 1u)) {
+      return CaretPlacementFromEdge(*edge, layout.verticalMetrics);
     }
   }
   return FallbackCaretPlacement(layout, line);
@@ -678,41 +688,40 @@ struct CaretLine {
   std::vector<CaretCell> cells;
 };
 
-void AppendCaretCell(CaretLine& caretLine, std::size_t logical, const CaretPlacement& start,
-                     const CaretPlacement& end) {
+constexpr double kBaselineYToleranceLocal = 0.25;
+
+void AppendCaretCell(std::vector<CaretLine>& caretLines, std::size_t firstLineIndex,
+                     std::size_t logical, const CaretPlacement& start, const CaretPlacement& end) {
   const double cellMinX = std::min(start.x, end.x);
   const double cellMaxX = std::max(start.x, end.x);
-  if (caretLine.cells.empty()) {
-    caretLine.baselineY = start.baselineY;
-    caretLine.minX = cellMinX;
-    caretLine.maxX = cellMaxX;
+  if (caretLines.size() == firstLineIndex ||
+      std::abs(start.baselineY - caretLines.back().baselineY) > kBaselineYToleranceLocal) {
+    caretLines.push_back(
+        CaretLine{.baselineY = start.baselineY, .minX = cellMinX, .maxX = cellMaxX});
   } else {
-    caretLine.minX = std::min(caretLine.minX, cellMinX);
-    caretLine.maxX = std::max(caretLine.maxX, cellMaxX);
+    caretLines.back().minX = std::min(caretLines.back().minX, cellMinX);
+    caretLines.back().maxX = std::max(caretLines.back().maxX, cellMaxX);
   }
-  caretLine.cells.push_back(
+  caretLines.back().cells.push_back(
       CaretCell{.before = logical, .after = logical + 1u, .startX = start.x, .endX = end.x});
 }
 
-std::optional<CaretLine> BuildCaretLineForDisplayLine(const TextCaretLayout& layout,
-                                                      std::size_t lineIndex,
-                                                      std::size_t lineLogicalStart,
-                                                      std::size_t lineDomStart) {
+void AppendCaretLinesForDisplayLine(const TextCaretLayout& layout, std::size_t lineIndex,
+                                    std::size_t lineLogicalStart, std::size_t lineDomStart,
+                                    std::vector<CaretLine>& caretLines) {
   const std::u32string& line = (*layout.lines)[lineIndex];
   const std::size_t visible = VisibleLength(line);
+  const std::size_t firstLineIndex = caretLines.size();
   std::size_t domOffset = lineDomStart;
-  CaretLine caretLine;
-  caretLine.cells.reserve(visible);
   for (std::size_t col = 0u; col < visible && domOffset < layout.domCharCount; ++col) {
     const std::size_t units = DomUnitsForCodepoint(line[col]);
     const CaretPlacement start =
         CaretPlacementOnLine(layout, lineIndex, col, domOffset, /*preferNextCharacter=*/true);
     const CaretPlacement end = CaretPlacementOnLine(layout, lineIndex, col + 1u, domOffset + units,
                                                     /*preferNextCharacter=*/false);
-    AppendCaretCell(caretLine, lineLogicalStart + col, start, end);
+    AppendCaretCell(caretLines, firstLineIndex, lineLogicalStart + col, start, end);
     domOffset += units;
   }
-  return caretLine.cells.empty() ? std::nullopt : std::make_optional(std::move(caretLine));
 }
 
 std::vector<CaretLine> BuildCaretLines(const TextCaretLayout& layout) {
@@ -724,10 +733,7 @@ std::vector<CaretLine> BuildCaretLines(const TextCaretLayout& layout) {
   std::size_t lineDomStart = 0u;
   for (std::size_t lineIndex = 0u; lineIndex < layout.lines->size(); ++lineIndex) {
     const std::u32string& line = (*layout.lines)[lineIndex];
-    if (std::optional<CaretLine> caretLine =
-            BuildCaretLineForDisplayLine(layout, lineIndex, lineLogicalStart, lineDomStart)) {
-      lines.push_back(std::move(*caretLine));
-    }
+    AppendCaretLinesForDisplayLine(layout, lineIndex, lineLogicalStart, lineDomStart, lines);
     lineLogicalStart += line.size();
     lineDomStart += DomUnitsInLine(line);
   }
