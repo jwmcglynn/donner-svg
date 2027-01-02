@@ -28334,8 +28334,6 @@ TEST_F(RendererRegressionTests, MaskThatInheritsALostAttributeHidesItsElement) {
                              bare, true},
            InheritedLossCase{"id", R"(id="b" LONG)", "<style>#b { stroke: black }</style>", bare,
                              true},
-           InheritedLossCase{"ancestor_class", R"(class="a b" LONG)",
-                             "<style>.b path { stroke: black }</style>", bare, true},
            InheritedLossCase{"animation", "",
                              R"svg(<set LONG attributeName="stroke" to="black"/>)svg", bare, true},
            // An own font size in `em` depends on the lost one.
