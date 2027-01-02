@@ -2428,7 +2428,7 @@ std::optional<std::uint64_t> PreparedFragmentRoot(Registry& registry, Entity hos
 std::optional<std::pair<Entity, Entity>> ResolveFeImageSliceRange(
     Registry& registry, Entity hostEntity, Entity targetEntity, bool verbose,
     const std::function<bool(Registry&, Entity)>& reserveShadowTree,
-    const std::function<bool(std::size_t)>& reserveRebuiltEntities) {
+    const std::function<bool(std::size_t)>& reserveRebuild) {
   if (CanReuseVisibleFeImageTarget(registry, hostEntity, targetEntity)) {
     const auto& targetInstance = registry.get<components::RenderingInstanceComponent>(targetEntity);
     const Entity lastEntity = targetInstance.subtreeLastEntity != entt::null
@@ -2443,11 +2443,11 @@ std::optional<std::pair<Entity, Entity>> ResolveFeImageSliceRange(
     registry.ctx().emplace<components::RenderingContext>(registry);
   }
   auto& renderCtx = registry.ctx().get<components::RenderingContext>();
-  const auto shadowResult = renderCtx.createFeImageShadowTree(hostEntity, targetEntity, verbose);
-  if (!shadowResult || !reserveRebuiltEntities(shadowResult->rebuiltEntities)) {
-    return std::nullopt;
+  if (auto shadowResult =
+          renderCtx.createFeImageShadowTree(hostEntity, targetEntity, verbose, reserveRebuild)) {
+    return std::make_pair(shadowResult->firstEntity, shadowResult->lastEntity);
   }
-  return std::make_pair(shadowResult->firstEntity, shadowResult->lastEntity);
+  return std::nullopt;
 }
 
 }  // namespace

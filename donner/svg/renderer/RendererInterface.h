@@ -646,7 +646,7 @@ public:
     return reserveCounter(usage_.shadowEntities, count, limits_.shadowEntities);
   }
 
-  /// Counts the entities of a fragment copy that was built again. \ref
+  /// Counts the entities of a fragment copy that is built again. \ref
   /// components::ShadowTreeResourceBudget limits the copies that exist at the same time, and this
   /// limits the work of one frame.
   [[nodiscard]] bool reserveRebuiltShadowEntities(std::size_t count) {
@@ -667,7 +667,7 @@ public:
   [[nodiscard]] std::uint64_t payloadBytes() const { return usage_.payloadBytes; }
   /// Aggregate reserved shadow entities.
   [[nodiscard]] std::size_t shadowEntities() const { return usage_.shadowEntities; }
-  /// Entities in the fragment copies that this frame built again.
+  /// Entities in the fragment copies that this frame destroyed to build them again.
   [[nodiscard]] std::size_t rebuiltShadowEntities() const { return usage_.rebuiltShadowEntities; }
   /// Whether a capacity check has failed in this frame.
   [[nodiscard]] bool rejected() const { return usage_.rejected; }

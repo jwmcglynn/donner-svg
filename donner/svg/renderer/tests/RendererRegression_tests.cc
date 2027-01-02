@@ -30223,7 +30223,8 @@ void CountCreatedCopy(std::size_t& count, Registry& /*registry*/, Entity /*copy*
 // Each size of an external document builds the copy of its <feImage> fragment again. The copies
 // return their share of the shadow tree budget, so another limit must end this work within a frame.
 // A pattern that a <use> in the fragment passes on is part of each copy.
-TEST_F(RendererRegressionTests, RebuiltFeImageFragmentsOfOneFrameHaveALimit) {
+void ExpectLimitOfRebuiltFeImageFragments(std::string_view artAttributes,
+                                          const std::array<std::uint8_t, 4>& expectedPixel) {
   constexpr std::size_t kSizes = 4;
   constexpr std::size_t kPatternShapes = 8;
   std::string external = R"svg(
@@ -30236,7 +30237,8 @@ TEST_F(RendererRegressionTests, RebuiltFeImageFragmentsOfOneFrameHaveALimit) {
   }
   external += R"svg(</pattern>
         <rect id="shape" width="16" height="16"/>
-        <g id="art"><use href="#shape" fill="url(#p)"/></g>
+        <g id="art" )svg" +
+              std::string(artAttributes) + R"svg(><use href="#shape" fill="url(#p)"/></g>
       </defs>
       <symbol id="s" viewBox="0 0 16 16">
         <rect width="16" height="16" fill="black" filter="url(#f)"/>
@@ -30265,7 +30267,7 @@ TEST_F(RendererRegressionTests, RebuiltFeImageFragmentsOfOneFrameHaveALimit) {
   RendererFilterPreparationBudget* frameBudget = renderer->filterPreparationBudget();
   ASSERT_NE(frameBudget, nullptr);
   renderer->draw(document);
-  ASSERT_THAT(PixelAt(renderer->takeSnapshot(), 48, 48), testing::ElementsAre(255, 0, 0, 255));
+  ASSERT_THAT(PixelAt(renderer->takeSnapshot(), 48, 48), testing::ElementsAreArray(expectedPixel));
 
   const std::vector<SVGDocumentHandle> files =
       document.unsafeRegistry().ctx().get<components::SubDocumentCache>().documents();
@@ -30290,9 +30292,18 @@ TEST_F(RendererRegressionTests, RebuiltFeImageFragmentsOfOneFrameHaveALimit) {
   frameBudget->setLimitsForTesting({.rebuiltShadowEntities = copySize});
   created = 0;
   renderer->draw(document);
-  EXPECT_THAT(created, testing::Eq(2 * copySize));
+  EXPECT_THAT(created, testing::Eq(copySize));
   EXPECT_THAT(frameBudget->rebuiltShadowEntities(), testing::Eq(copySize));
   EXPECT_TRUE(frameBudget->rejected());
+}
+
+TEST_F(RendererRegressionTests, RebuiltFeImageFragmentsOfOneFrameHaveALimit) {
+  ExpectLimitOfRebuiltFeImageFragments("", {255, 0, 0, 255});
+}
+
+// A hidden fragment gives no picture, but its copy is built for each size too.
+TEST_F(RendererRegressionTests, RebuiltHiddenFeImageFragmentsOfOneFrameHaveALimit) {
+  ExpectLimitOfRebuiltFeImageFragments(R"svg(display="none")svg", {0, 0, 0, 0});
 }
 
 }  // namespace
