@@ -1,0 +1,122 @@
+load("//build_defs:rules.bzl", "donner_cc_binary", "donner_cc_library", "donner_cc_test")
+
+exports_files([
+    "demo/demo_scene.json",
+    "demo/hiker.svg",
+    "demo/snow_trail.svg",
+    "demo/target_ring.svg",
+])
+
+donner_cc_library(
+    name = "shaders",
+    srcs = [
+        "CompositeShader.cc",
+        "GeometryShader.cc",
+        "ResolveShader.cc",
+        "ShadowShader.cc",
+    ],
+    hdrs = ["Shaders.h"],
+    copts = select({
+        "@rules_cc//cc/compiler:gcc": ["-fconstexpr-ops-limit=268435456"],
+        "//conditions:default": ["-fconstexpr-steps=4194304"],
+    }),
+    visibility = ["//visibility:private"],
+    deps = [
+        "//donner/gpu/shader:compiled_shader",
+        "//donner/gpu/shader/wgsl:compiler",
+    ],
+)
+
+donner_cc_library(
+    name = "render3d",
+    srcs = [
+        "Mesh.cc",
+        "MeshPrimitives.cc",
+        "Renderer3D.cc",
+        "SvgTextureCache.cc",
+        "Texture.cc",
+    ],
+    hdrs = [
+        "Math3d.h",
+        "Mesh.h",
+        "MeshPrimitives.h",
+        "Renderer3D.h",
+        "Scene3D.h",
+        "SvgTextureCache.h",
+        "Texture.h",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":shaders",
+        "//donner/base",
+        "//donner/gpu",
+        "//donner/gpu/shader:compiled_shader",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "//donner/svg/renderer",
+    ],
+)
+
+donner_cc_library(
+    name = "headless_device",
+    srcs = ["HeadlessDevice.cc"],
+    hdrs = ["HeadlessDevice.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":render3d",
+        "//donner/gpu",
+    ] + select({
+        "@platforms//os:linux": ["//donner/gpu/vulkan:vulkan_device"],
+        "@platforms//os:macos": ["//donner/gpu/metal:metal_device"],
+        "//conditions:default": [],
+    }),
+)
+
+donner_cc_library(
+    name = "scene_json",
+    srcs = ["SceneJson.cc"],
+    hdrs = ["SceneJson.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":render3d",
+        "//donner/base",
+        "//donner/base/json",
+        "@stb//:image_write",
+    ],
+)
+
+donner_cc_binary(
+    name = "render3d_preview",
+    srcs = ["render3d_preview.cc"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":headless_device",
+        ":render3d",
+        ":scene_json",
+    ],
+)
+
+donner_cc_test(
+    name = "render3d_tests",
+    size = "small",
+    srcs = ["tests/Renderer3D_tests.cc"],
+    data = [
+        "demo/demo_scene.json",
+        "demo/hiker.svg",
+        "demo/snow_trail.svg",
+        "demo/target_ring.svg",
+        "tests/testdata/demo_scene_golden.png",
+    ],
+    env = {
+        "XDG_RUNTIME_DIR": "/tmp",
+    },
+    opens_gpu_device = True,
+    deps = [
+        ":headless_device",
+        ":render3d",
+        ":scene_json",
+        "//donner/base:runfiles",
+        "//tools/svg_suite:image_compare",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
