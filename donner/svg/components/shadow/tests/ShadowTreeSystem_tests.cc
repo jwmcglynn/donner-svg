@@ -942,6 +942,14 @@ TEST_F(ShadowTreeSystemTest, TeardownReturnsBudgetShareForMainOffscreenAndNested
   EXPECT_THAT(warnings.warnings(), IsEmpty());
 }
 
+// Uses up the number of copies in @p budget except for @p freeInstances, without any entities.
+void FillInstancesExceptFor(ShadowTreeResourceBudget& budget, std::size_t freeInstances) {
+  while (budget.instances() + freeInstances < ShadowTreeResourceBudget::kMaximumInstances) {
+    ASSERT_TRUE(budget.reserve(/*generatedEntities=*/0, /*referenceDepth=*/0,
+                               /*traversalDepth=*/0));
+  }
+}
+
 TEST_F(ShadowTreeSystemTest, RepeatedTeardownAndPopulateExceedingLimitsKeepsCopy) {
   {
     auto document = ParseSVG(R"svg(
@@ -958,7 +966,10 @@ TEST_F(ShadowTreeSystemTest, RepeatedTeardownAndPopulateExceedingLimitsKeepsCopy
     ComputedShadowTreeComponent shadow;
     ParseWarningSink warnings;
 
-    constexpr std::size_t kRounds = ShadowTreeResourceBudget::kMaximumInstances + 1;
+    auto& budget = registry.ctx().emplace<ShadowTreeResourceBudget>();
+    FillInstancesExceptFor(budget, 1);
+
+    constexpr std::size_t kRounds = 3;
     for (std::size_t i = 0; i < kRounds; ++i) {
       system.teardown(registry, shadow);
       EXPECT_THAT(system.populateInstance(host, shadow, ShadowBranchType::Main, target,
@@ -968,11 +979,9 @@ TEST_F(ShadowTreeSystemTest, RepeatedTeardownAndPopulateExceedingLimitsKeepsCopy
       ASSERT_THAT(shadow.mainBranch->shadowEntities, SizeIs(1u)) << "instance round " << i;
     }
 
-    const auto* budget = registry.ctx().find<ShadowTreeResourceBudget>();
-    ASSERT_NE(budget, nullptr);
-    EXPECT_FALSE(budget->rejected());
-    EXPECT_EQ(budget->instances(), 1u);
-    EXPECT_EQ(budget->generatedEntities(), 1u);
+    EXPECT_FALSE(budget.rejected());
+    EXPECT_EQ(budget.instances(), ShadowTreeResourceBudget::kMaximumInstances);
+    EXPECT_EQ(budget.generatedEntities(), 1u);
     EXPECT_THAT(warnings.warnings(), IsEmpty());
   }
 
@@ -994,8 +1003,12 @@ TEST_F(ShadowTreeSystemTest, RepeatedTeardownAndPopulateExceedingLimitsKeepsCopy
     ComputedShadowTreeComponent shadow;
     ParseWarningSink warnings;
 
-    constexpr std::size_t kRounds =
-        ShadowTreeResourceBudget::kMaximumGeneratedEntities / kEntitiesPerCopy + 2;
+    constexpr std::size_t kFilledEntities =
+        ShadowTreeResourceBudget::kMaximumGeneratedEntities - kEntitiesPerCopy;
+    auto& budget = registry.ctx().emplace<ShadowTreeResourceBudget>();
+    ASSERT_TRUE(budget.reserve(kFilledEntities, /*referenceDepth=*/0, /*traversalDepth=*/0));
+
+    constexpr std::size_t kRounds = 3;
     for (std::size_t i = 0; i < kRounds; ++i) {
       system.teardown(registry, shadow);
       EXPECT_THAT(system.populateInstance(host, shadow, ShadowBranchType::Main, target,
@@ -1006,11 +1019,9 @@ TEST_F(ShadowTreeSystemTest, RepeatedTeardownAndPopulateExceedingLimitsKeepsCopy
           << "entity round " << i;
     }
 
-    const auto* budget = registry.ctx().find<ShadowTreeResourceBudget>();
-    ASSERT_NE(budget, nullptr);
-    EXPECT_FALSE(budget->rejected());
-    EXPECT_EQ(budget->instances(), 1u);
-    EXPECT_EQ(budget->generatedEntities(), kEntitiesPerCopy);
+    EXPECT_FALSE(budget.rejected());
+    EXPECT_EQ(budget.instances(), 2u);
+    EXPECT_EQ(budget.generatedEntities(), kFilledEntities + kEntitiesPerCopy);
     EXPECT_THAT(warnings.warnings(), IsEmpty());
   }
 
@@ -1028,7 +1039,10 @@ TEST_F(ShadowTreeSystemTest, RepeatedTeardownAndPopulateExceedingLimitsKeepsCopy
     ShadowTreeSystem system;
     ComputedShadowTreeComponent shadow;
 
-    constexpr std::size_t kRounds = ShadowTreeResourceBudget::kMaximumInstances + 1;
+    auto& budget = registry.ctx().emplace<ShadowTreeResourceBudget>();
+    FillInstancesExceptFor(budget, 1);
+
+    constexpr std::size_t kRounds = 3;
     for (std::size_t i = 0; i < kRounds; ++i) {
       ParseWarningSink warnings = ParseWarningSink::Disabled();
       system.teardown(registry, shadow);
@@ -1039,11 +1053,9 @@ TEST_F(ShadowTreeSystemTest, RepeatedTeardownAndPopulateExceedingLimitsKeepsCopy
       EXPECT_THAT(shadow.mainBranch->shadowEntities, IsEmpty()) << "zero-entity round " << i;
     }
 
-    const auto* budget = registry.ctx().find<ShadowTreeResourceBudget>();
-    ASSERT_NE(budget, nullptr);
-    EXPECT_FALSE(budget->rejected());
-    EXPECT_EQ(budget->instances(), 1u);
-    EXPECT_EQ(budget->generatedEntities(), 0u);
+    EXPECT_FALSE(budget.rejected());
+    EXPECT_EQ(budget.instances(), ShadowTreeResourceBudget::kMaximumInstances);
+    EXPECT_EQ(budget.generatedEntities(), 0u);
   }
 }
 
