@@ -6770,4 +6770,34 @@ TEST(PropertyRegistry, FilterRejectsCommasAndTrailingTokensAfterNone) {
   }
 }
 
+TEST(PropertyRegistry, StrokeDasharrayAcceptsCommentsBetweenSpaces) {
+  for (const std::string_view valid : {
+           "5 /* */ /* */ 10",
+           "5 /* */ , 10",
+           "5, /* */ 10",
+           "5 /* */ , /* */ 10",
+       }) {
+    SCOPED_TRACE(valid);
+    PropertyRegistry registry;
+    const css::Declaration declaration =
+        css::CSS::ParseStyleAttribute("stroke-dasharray: " + std::string(valid)).at(0);
+    EXPECT_THAT(registry.parseProperty(declaration, css::Specificity::StyleAttribute()),
+                testing::Eq(std::nullopt));
+    ASSERT_TRUE(registry.strokeDasharray.isSpecified());
+    EXPECT_THAT(*registry.strokeDasharray.getStoredValue(),
+                StrokeDasharrayIs(std::vector<Lengthd>{Lengthd(5, Lengthd::Unit::None),
+                                                       Lengthd(10, Lengthd::Unit::None)}));
+  }
+
+  for (const std::string_view invalid : {"5,,10", "5 /* */ , /* */ , 10"}) {
+    SCOPED_TRACE(invalid);
+    PropertyRegistry registry;
+    const css::Declaration declaration =
+        css::CSS::ParseStyleAttribute("stroke-dasharray: " + std::string(invalid)).at(0);
+    EXPECT_THAT(registry.parseProperty(declaration, css::Specificity::StyleAttribute()),
+                Optional(ParseErrorIs("Unexpected token in dasharray")));
+    EXPECT_FALSE(registry.strokeDasharray.isSpecified());
+  }
+}
+
 }  // namespace donner::svg

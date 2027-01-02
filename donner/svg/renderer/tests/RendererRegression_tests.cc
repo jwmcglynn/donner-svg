@@ -30818,5 +30818,20 @@ TEST_F(RendererRegressionTests, FilterInvalidCommaAndNoneListPreservesEarlierDec
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST_F(RendererRegressionTests, CssTransformWithCommentsBetweenSpacesMatchesPlain) {
+  const auto renderTransform = [](std::string_view transformValue) {
+    return RenderFullSvgDocument64(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+                <rect width="16" height="12" fill="green" style="transform: )svg" +
+        std::string(transformValue) + R"svg("/>
+              </svg>)svg");
+  };
+
+  editor::tests::CompareBitmapToBitmap(
+      renderTransform("translate(12px /* */ , 8px) /* */ scale(2)"),
+      renderTransform("translate(12px, 8px) scale(2)"), "css_transform_comments_between_spaces",
+      editor::tests::PixelmatchIdentityParams());
+}
+
 }  // namespace
 }  // namespace donner::svg
