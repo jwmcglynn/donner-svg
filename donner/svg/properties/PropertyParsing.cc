@@ -144,6 +144,19 @@ ParseResult<std::optional<Lengthd>> ParseNonNegativeLengthOrAuto(
                                      /*minClamp=*/0.0);
 }
 
+ParseResult<LineHeight> ParseLineHeightMath(const css::ComponentValue& component, double minClamp) {
+  auto asLength = css::parser::ParseMathLength(component, /*allowPercentage=*/true,
+                                               /*allowNumber=*/false, minClamp);
+  if (!asLength.hasError()) {
+    return LineHeight::Length(std::move(asLength.result()));
+  }
+  auto asNumber = css::parser::ParseMathNumber(component, minClamp);
+  if (!asNumber.hasError()) {
+    return LineHeight::Number(std::move(asNumber.result()));
+  }
+  return std::move(asLength.error());
+}
+
 ParseResult<double> ParseAlphaValue(std::span<const css::ComponentValue> components) {
   if (components.size() == 1) {
     const css::ComponentValue& component = components.front();

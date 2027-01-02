@@ -787,17 +787,45 @@ bool ExternalPaintOrigin(PropertyState local, bool root, const ComputedStyleComp
   return root || (parent && (stroke ? parent->externalStroke : parent->externalFill));
 }
 
+void ApplyAnimatedProperty(std::string_view name, std::string_view value,
+                           PropertyRegistry& properties) {
+  auto parsed = properties.parsePresentationAttribute(name, value, EntityHandle(),
+                                                      css::Specificity::Animation());
+  if (parsed.hasResult() && !parsed.result()) {
+    std::ignore = properties.parseAnimatedCssProperty(name, value);
+  }
+}
+
+/// Applies shorthands before their longhands, so that a longhand always wins. The order of the
+/// other values does not matter, because they set different properties.
+void ApplyAnimatedOverrides(const AnimatedValuesComponent& animated, PropertyRegistry& properties) {
+  using Override = decltype(animated.overrides)::value_type;
+  SmallVector<const Override*, 4> shorthands;
+  for (const Override& item : animated.overrides) {
+    if (!PropertyRegistry::longhandsOf(item.first).empty()) {
+      shorthands.push_back(&item);
+    }
+  }
+  // SPEC: Web Animations, "calculate computed keyframes": a shorthand with fewer longhands wins
+  // over one with more, such as `font-variant` over `font`.
+  std::ranges::sort(shorthands, std::ranges::greater(), [](const Override* item) {
+    return PropertyRegistry::longhandsOf(item->first).size();
+  });
+  for (const Override* item : shorthands) {
+    ApplyAnimatedProperty(item->first, item->second, properties);
+  }
+  for (const auto& [name, value] : animated.overrides) {
+    if (PropertyRegistry::longhandsOf(name).empty()) {
+      ApplyAnimatedProperty(name, value, properties);
+    }
+  }
+}
+
 void ApplyAnimatedStyle(const Registry& registry, Entity dataEntity, PropertyRegistry& properties) {
   if (const auto* animationStyle = registry.ctx().find<AnimationStyleContext>();
       animationStyle && animationStyle->enabled) {
     if (const auto* animated = registry.try_get<AnimatedValuesComponent>(dataEntity)) {
-      for (const auto& [name, value] : animated->overrides) {
-        auto parsed = properties.parsePresentationAttribute(name, value, EntityHandle(),
-                                                            css::Specificity::Animation());
-        if (parsed.hasResult() && !parsed.result()) {
-          std::ignore = properties.parseAnimatedCssProperty(name, value);
-        }
-      }
+      ApplyAnimatedOverrides(*animated, properties);
     }
   }
 }
