@@ -2061,13 +2061,14 @@ TEST(SVGAnimationElementTests, CssOnlyLineHeightNumberAndLengthStepDiscretely) {
 
   EXPECT_THAT(SampleAnimatedCssStyle(svg, "#numToEm", 0.5).lineHeight.get(),
               Optional(LineHeight::Number(1.5)));
+  // The computed value of a length or percentage is absolute. The font size is 12px.
   EXPECT_THAT(SampleAnimatedCssStyle(svg, "#numToEm", 1.5).lineHeight.get(),
-              Optional(LineHeight::Length(Lengthd(2.0, Lengthd::Unit::Em))));
+              Optional(LineHeight::Length(Lengthd(24.0, Lengthd::Unit::Px))));
 
   EXPECT_THAT(SampleAnimatedCssStyle(svg, "#numToPct", 0.5).lineHeight.get(),
               Optional(LineHeight::Number(1.5)));
   EXPECT_THAT(SampleAnimatedCssStyle(svg, "#numToPct", 1.5).lineHeight.get(),
-              Optional(LineHeight::Length(Lengthd(150.0, Lengthd::Unit::Percent))));
+              Optional(LineHeight::Length(Lengthd(18.0, Lengthd::Unit::Px))));
 
   EXPECT_THAT(SampleAnimatedCssStyle(svg, "#zeroNumToPx", 0.5).lineHeight.get(),
               Optional(LineHeight::Number(0.0)));
