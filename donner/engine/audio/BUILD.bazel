@@ -22,3 +22,20 @@ donner_cc_library(
         "//third_party/miniaudio",
     ],
 )
+
+donner_cc_library(
+    name = "audio_mixer",
+    srcs = [
+        "AudioMixer.cc",
+    ],
+    hdrs = [
+        "AudioMixer.h",
+        "AudioOutput.h",
+        "SpscQueue.h",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":audio_core",
+        "//donner/base",
+    ],
+)
