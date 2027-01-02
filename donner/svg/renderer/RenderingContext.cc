@@ -7033,7 +7033,7 @@ std::optional<RenderingContext::FeImageSubtreeResult> RenderingContext::createFe
     return std::nullopt;
   }
 
-  LayoutSystem().cacheAbsoluteTransforms(registry_, trees.back());
+  LayoutSystem().cacheAbsoluteTransforms(registry_, fragmentEntities);
   RenderingContextImpl impl(registry_, verbose, disabledSink);
   impl.beginFeImageFragment();
   Entity lastEntity = entt::null;
