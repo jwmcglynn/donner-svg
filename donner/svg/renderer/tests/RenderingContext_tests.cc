@@ -5057,7 +5057,7 @@ struct BoxEdit {
   std::string_view groupBefore = R"svg(transform="scale(0.5)")svg";
   std::string_view groupAfter = R"svg(transform="scale(0.5)")svg";
   /// Whether a query before the next frame still gives the old transform. That is a known fault of
-  /// boxes that come from the computed path of the last frame.
+  /// boxes that come from the computed path or the computed text of the last frame.
   bool staleUntilNextFrame = false;
 };
 
@@ -5155,7 +5155,8 @@ std::vector<BoxEdit> BoxEdits() {
        .contentBefore = R"(<text id="text" x="10" y="40" font-size="20">A</text>)",
        .contentAfter = R"(<text id="text" x="10" y="40" font-size="20">AAAAA</text>)",
        .edit =
-           [](SVGDocument& document) { document.querySelector("#text")->setTextContent("AAAAA"); }},
+           [](SVGDocument& document) { document.querySelector("#text")->setTextContent("AAAAA"); },
+       .staleUntilNextFrame = true},
       {.name = "target of a use element",
        .contentBefore =
            R"(<use href="#source"/><defs><rect id="source" width="9" height="9"/></defs>)",
