@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <optional>
 #include <sstream>
 
 #include "donner/base/ParseWarningSink.h"
@@ -20,6 +21,7 @@
 #include "donner/svg/components/style/DoNotInheritFillOrStrokeTag.h"
 #include "donner/svg/parser/SVGParser.h"
 
+using testing::_;
 using testing::Eq;
 using testing::IsEmpty;
 using testing::Ne;
@@ -906,7 +908,7 @@ TEST_F(ShadowTreeSystemTest, TeardownReturnsBudgetShareForMainOffscreenAndNested
   EXPECT_THAT(system.populateInstance(mainHost, mainShadow, ShadowBranchType::Main, group,
                                       RcString("#group"), warnings),
               Eq(std::nullopt));
-  ASSERT_TRUE(mainShadow.mainBranch.has_value());
+  ASSERT_THAT(mainShadow.mainBranch, Optional(_));
   ASSERT_THAT(mainShadow.mainBranch->shadowEntities, SizeIs(3u));
 
   EXPECT_THAT(
@@ -975,7 +977,7 @@ TEST_F(ShadowTreeSystemTest, RepeatedTeardownAndPopulateExceedingLimitsKeepsCopy
       EXPECT_THAT(system.populateInstance(host, shadow, ShadowBranchType::Main, target,
                                           RcString("#r"), warnings),
                   Eq(std::nullopt));
-      ASSERT_TRUE(shadow.mainBranch.has_value()) << "instance round " << i;
+      ASSERT_THAT(shadow.mainBranch, Optional(_)) << "instance round " << i;
       ASSERT_THAT(shadow.mainBranch->shadowEntities, SizeIs(1u)) << "instance round " << i;
     }
 
@@ -1014,7 +1016,7 @@ TEST_F(ShadowTreeSystemTest, RepeatedTeardownAndPopulateExceedingLimitsKeepsCopy
       EXPECT_THAT(system.populateInstance(host, shadow, ShadowBranchType::Main, target,
                                           RcString("#target"), warnings),
                   Eq(std::nullopt));
-      ASSERT_TRUE(shadow.mainBranch.has_value()) << "entity round " << i;
+      ASSERT_THAT(shadow.mainBranch, Optional(_)) << "entity round " << i;
       ASSERT_THAT(shadow.mainBranch->shadowEntities, SizeIs(kEntitiesPerCopy))
           << "entity round " << i;
     }
@@ -1049,7 +1051,7 @@ TEST_F(ShadowTreeSystemTest, RepeatedTeardownAndPopulateExceedingLimitsKeepsCopy
       EXPECT_THAT(system.populateInstance(host, shadow, ShadowBranchType::Main, missing,
                                           RcString("#missing"), warnings),
                   Eq(std::nullopt));
-      ASSERT_TRUE(shadow.mainBranch.has_value()) << "zero-entity round " << i;
+      ASSERT_THAT(shadow.mainBranch, Optional(_)) << "zero-entity round " << i;
       EXPECT_THAT(shadow.mainBranch->shadowEntities, IsEmpty()) << "zero-entity round " << i;
     }
 
@@ -1119,7 +1121,7 @@ TEST_F(ShadowTreeSystemTest, BudgetLimitsStillHoldWithinOneFrame) {
       EXPECT_THAT(system.populateInstance(host, shadows[i], ShadowBranchType::Main, target,
                                           RcString("#target"), warnings),
                   Eq(std::nullopt));
-      ASSERT_TRUE(shadows[i].mainBranch.has_value()) << "live copy " << i;
+      ASSERT_THAT(shadows[i].mainBranch, Optional(_)) << "live copy " << i;
     }
 
     const auto* budget = registry.ctx().find<ShadowTreeResourceBudget>();
@@ -1131,7 +1133,7 @@ TEST_F(ShadowTreeSystemTest, BudgetLimitsStillHoldWithinOneFrame) {
     EXPECT_THAT(system.populateInstance(host, shadows[kMaxCopies], ShadowBranchType::Main, target,
                                         RcString("#target"), warnings),
                 Eq(std::nullopt));
-    EXPECT_FALSE(shadows[kMaxCopies].mainBranch.has_value());
+    EXPECT_THAT(shadows[kMaxCopies].mainBranch, Eq(std::nullopt));
     EXPECT_TRUE(budget->rejected());
     EXPECT_EQ(budget->generatedEntities(), kMaxCopies * kEntitiesPerCopy);
 
@@ -1144,7 +1146,7 @@ TEST_F(ShadowTreeSystemTest, BudgetLimitsStillHoldWithinOneFrame) {
     EXPECT_THAT(system.populateInstance(host, shadows[0], ShadowBranchType::Main, target,
                                         RcString("#target"), warnings),
                 Eq(std::nullopt));
-    EXPECT_FALSE(shadows[0].mainBranch.has_value());
+    EXPECT_THAT(shadows[0].mainBranch, Eq(std::nullopt));
   }
 }
 
@@ -1178,8 +1180,8 @@ TEST_F(ShadowTreeSystemTest, TeardownNeverReturnsShareTwice) {
   EXPECT_THAT(system.populateInstance(hostB, shadowB, ShadowBranchType::Main, target,
                                       RcString("#target"), warnings),
               Eq(std::nullopt));
-  ASSERT_TRUE(shadowA.mainBranch.has_value());
-  ASSERT_TRUE(shadowB.mainBranch.has_value());
+  ASSERT_THAT(shadowA.mainBranch, Optional(_));
+  ASSERT_THAT(shadowB.mainBranch, Optional(_));
 
   const auto* budget = registry.ctx().find<ShadowTreeResourceBudget>();
   ASSERT_NE(budget, nullptr);
@@ -1261,7 +1263,7 @@ TEST_F(ShadowTreeSystemTest, TeardownNeverReturnsMoreThanReserved) {
   EXPECT_THAT(system.populateInstance(hostA, inflated, ShadowBranchType::Main, leaf,
                                       RcString("#leaf"), warnings),
               Eq(std::nullopt));
-  ASSERT_TRUE(inflated.mainBranch.has_value());
+  ASSERT_THAT(inflated.mainBranch, Optional(_));
   ASSERT_EQ(budget->instances(), 2u);
   ASSERT_EQ(budget->generatedEntities(), 4u);
 

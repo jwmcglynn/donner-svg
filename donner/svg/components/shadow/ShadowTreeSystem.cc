@@ -542,8 +542,6 @@ bool ShadowTreeSystem::appendStyleOccurrences(Registry& registry, std::vector<En
 
 void ShadowTreeSystem::teardown(Registry& registry, ComputedShadowTreeComponent& shadow) {
   InvalidateStyleOccurrenceIndex(registry);
-  // TODO(jwmcglynn): Ideally TreeComponents should automatically cleanup when the Entity is
-  // deleted.
   struct TeardownFrame {
     std::vector<ComputedShadowTreeComponent::BranchStorage> branches;
     std::size_t branchIndex = 0;
@@ -594,6 +592,8 @@ void ShadowTreeSystem::teardown(Registry& registry, ComputedShadowTreeComponent&
     TeardownFrame completed = std::move(pending.back());
     pending.pop_back();
     for (auto& branch : completed.branches) {
+      // INVARIANT: An entity leaves its tree before it is destroyed, because destroying it does not
+      // update the links of its parent and siblings.
       for (const Entity entity : branch.shadowEntities) {
         ReleaseShadowGeometry(registry, entity);
         registry.get<donner::components::TreeComponent>(entity).remove(registry);

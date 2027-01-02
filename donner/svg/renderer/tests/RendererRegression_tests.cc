@@ -11942,7 +11942,7 @@ TEST_F(RendererRegressionTests, FeImageFragmentBranchRebuiltBeyondShadowBudgetSt
   for (std::size_t round = 0; round < kRounds; ++round) {
     registry.clear<components::RenderingInstanceComponent>();
     const auto rebuilt = renderingContext.createFeImageShadowTree(host, target, false);
-    ASSERT_TRUE(rebuilt.has_value()) << "round " << round;
+    ASSERT_THAT(rebuilt, testing::Optional(testing::_)) << "round " << round;
     EXPECT_EQ(FeImageBranchCount(document), 1u) << "round " << round;
   }
 
