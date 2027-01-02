@@ -8457,6 +8457,13 @@ private:
 
   using Purpose = FallbackCoverage::Purpose;
 
+  /// Adjacent clusters for which a limit ended the search for a face.
+  struct UnsearchedClusters {
+    ChunkRange range;
+    /// End of the last character in \ref range that needs a glyph. Only joiners follow it.
+    size_t neededEnd = 0;
+  };
+
   /// The face that covers the longest part of a cluster, counted from its start.
   struct ClusterMatch {
     FontHandle face;          ///< Unset when no face covers the start of the cluster.
@@ -8572,10 +8579,18 @@ private:
     if (!match.searchRefused) {
       return;
     }
-    if (!unsearchedClusters_.empty() && unsearchedClusters_.back().byteEnd >= cluster.byteStart) {
-      unsearchedClusters_.back().byteEnd = cluster.byteEnd;
-    } else {
-      unsearchedClusters_.push_back(cluster);
+    if (unsearchedClusters_.empty() ||
+        unsearchedClusters_.back().range.byteEnd < cluster.byteStart) {
+      unsearchedClusters_.push_back({cluster, cluster.byteStart});
+    } else if (unsearchedClusters_.back().range.byteEnd == cluster.byteEnd) {
+      return;
+    }
+    UnsearchedClusters& last = unsearchedClusters_.back();
+    last.range.byteEnd = cluster.byteEnd;
+    for (size_t position = cluster.byteStart; position < cluster.byteEnd;) {
+      if (!IsClusterJoiner(decodeUtf8(text_, position))) {
+        last.neededEnd = position;
+      }
     }
   }
 
@@ -8594,20 +8609,12 @@ private:
   /// Whether \p byte is in one of the \ref unsearchedClusters_, and a character from there to the
   /// end of that range needs a glyph.
   bool isUnsearched(size_t byte) const {
-    const auto next =
-        std::ranges::upper_bound(unsearchedClusters_, byte, {}, &ChunkRange::byteStart);
-    if (next == unsearchedClusters_.begin() || byte >= std::prev(next)->byteEnd) {
-      return false;
-    }
+    const auto next = std::ranges::upper_bound(
+        unsearchedClusters_, byte, {},
+        [](const UnsearchedClusters& clusters) { return clusters.range.byteStart; });
     // INVARIANT: Look past joiners. The glyphs of a cluster with several faces all name its first
     // byte, which can be a joiner although the missing glyph is a later character.
-    const size_t end = std::prev(next)->byteEnd;
-    while (byte < end) {
-      if (!IsClusterJoiner(decodeUtf8(text_, byte))) {
-        return true;
-      }
-    }
-    return false;
+    return next != unsearchedClusters_.begin() && byte < std::prev(next)->neededEnd;
   }
 
   /// Adds \p item to \p items, or extends the last one when both are drawn together.
@@ -8986,7 +8993,7 @@ private:
   mutable std::unordered_map<std::string_view, ClusterMatch> partMatches_;
   /// The clusters of the last fragment for which a limit ended the search for a face, in logical
   /// order. Adjacent ones are joined.
-  mutable std::vector<ChunkRange> unsearchedClusters_;
+  mutable std::vector<UnsearchedClusters> unsearchedClusters_;
   mutable std::vector<FontHandle> candidates_;
   /// Number of \ref candidates_ that belong to the listed families. They come first.
   mutable size_t listedCandidates_ = 0;
