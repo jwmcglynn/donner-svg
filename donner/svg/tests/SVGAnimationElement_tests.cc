@@ -1879,6 +1879,26 @@ TEST(SVGAnimationElementTests, CssOnlyColorPropertiesInterpolateAndUseBaseValue)
               Optional(kPurple));
 }
 
+// `vertical-align` has no name for `hanging`, so the longhands stay until the value changes.
+TEST(SVGAnimationElementTests, VerticalAlignToAnimationKeepsABaselineItCannotName) {
+  const auto sampleAt = [](std::string_view style, double time) {
+    const std::string svg = "<text><tspan id='span' style='" + std::string(style) +
+                            "'>a<animate attributeName='vertical-align' to='text-top' dur='2s'/>"
+                            "</tspan></text>";
+    const PropertyRegistry sampled = SampleAnimatedCssStyle(svg, "#span", time);
+    return std::pair(sampled.alignmentBaseline.get(), sampled.baselineShift.get());
+  };
+  const BaselineShift shift(Lengthd(3.0, Lengthd::Unit::Px));
+  EXPECT_THAT(sampleAt("alignment-baseline: hanging", 0.5),
+              testing::Pair(Optional(DominantBaseline::Hanging), Optional(BaselineShift())));
+  EXPECT_THAT(sampleAt("alignment-baseline: hanging; baseline-shift: 3px", 0.5),
+              testing::Pair(Optional(DominantBaseline::Hanging), Optional(shift)));
+  EXPECT_THAT(sampleAt("alignment-baseline: hanging; baseline-shift: 3px", 1.5),
+              testing::Pair(Optional(DominantBaseline::TextTop), Optional(BaselineShift())));
+  EXPECT_THAT(sampleAt("baseline-shift: 3px", 0.5),
+              testing::Pair(Optional(DominantBaseline::Auto), Optional(shift)));
+}
+
 TEST(SVGAnimationElementTests, CssOnlyLengthPropertiesInterpolateMixedUnitsAndPreserveCalc) {
   const std::string_view svg = R"svg(
     <text id="thicknessPxIn">a

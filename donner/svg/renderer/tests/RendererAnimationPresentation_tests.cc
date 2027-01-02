@@ -2045,5 +2045,53 @@ TEST(RendererAnimationPresentation, AnimatedTextDecorationLonghandsMatchAuthored
       "animated-text-decoration-longhands", editor::tests::PixelmatchIdentityParams());
 }
 
+// Each `<use>` of the text inherits another `color`, and `currentColor` is that color.
+TEST(RendererAnimationPresentation, AnimatedTextColorsStartFromTheColorOfEachUse) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  struct TestCase {
+    std::string_view name;
+    std::string_view style;
+    std::string_view animation;
+    double time;
+    std::string_view redUse;
+    std::string_view limeUse;
+  };
+  const TestCase testCases[] = {
+      {"decoration-to", "text-decoration: underline 3px",
+       R"(attributeName="text-decoration-color" to="blue")", 1.0, "text-decoration-color: #800080",
+       "text-decoration-color: #008080"},
+      {"decoration-from-to", "text-decoration: underline 3px",
+       R"(attributeName="text-decoration-color" from="currentColor" to="blue")", 1.0,
+       "text-decoration-color: #800080", "text-decoration-color: #008080"},
+      {"emphasis-to", "text-emphasis-style: filled circle",
+       R"(attributeName="text-emphasis-color" to="blue")", 1.0, "text-emphasis-color: #800080",
+       "text-emphasis-color: #008080"},
+      {"emphasis-shorthand-base", "text-emphasis: filled circle currentColor",
+       R"(attributeName="text-emphasis" to="open circle blue")", 0.5, "text-emphasis-color: red",
+       "text-emphasis-color: lime"},
+  };
+  for (const TestCase& testCase : testCases) {
+    SCOPED_TRACE(testCase.name);
+    const auto text = [&](std::string_view style, std::string_view content) {
+      return std::string(R"(<text x="1" y="11" font-size="8" fill="black" style=")") +
+             std::string(testCase.style) + "; " + std::string(style) + R"(">A)" +
+             std::string(content) + "</text>";
+    };
+    auto document = ParsePresentation(
+        "<defs><g id=\"t\">" +
+        text("", "<animate " + std::string(testCase.animation) + " dur=\"2s\"/>") +
+        R"(</g></defs><use href="#t" color="red"/>)"
+        R"(<use href="#t" x="8" color="lime"/>)");
+    auto expected = ParsePresentation(R"(<g color="red">)" + text(testCase.redUse, "") +
+                                      R"svg(</g><g color="lime" transform="translate(8 0)">)svg" +
+                                      text(testCase.limeUse, "") + "</g>");
+    document.setTime(testCase.time);
+    editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(document),
+                                         RenderDocumentWithActiveBackend(expected),
+                                         "animated-text-colors-" + std::string(testCase.name),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg
