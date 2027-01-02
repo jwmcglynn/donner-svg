@@ -163,7 +163,14 @@ INSTANTIATE_TEST_SUITE_P(
         ExpressionCase{"ValueDetachesTheItem",
                        "(c.value = { valueOf() { setX('4'); return 1; } },"
                        "    [text.getAttribute('x'), c.value])",
-                       "4,1"}),
+                       "4,1"},
+        ExpressionCase{"UnitDetachesTheItem",
+                       "(setX('50%'), ((item) => {"
+                       "    item.convertToSpecifiedUnits({ valueOf() {"
+                       "        text.removeAttribute('x'); return item.SVG_LENGTHTYPE_PX; } });"
+                       "    return [text.hasAttribute('x'), item.valueAsString]; })("
+                       "    text.x.baseVal[0]))",
+                       "false,50px"}),
     CaseName);
 
 TEST_F(DomListTest, ItemsShowAChangeByTheProgram) {
