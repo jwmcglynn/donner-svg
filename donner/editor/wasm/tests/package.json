@@ -16,7 +16,7 @@
     "eslint": "9.39.4",
     "espree": "11.2.0",
     "globals": "14.0.0",
-    "pngjs": "7.0.0"
+    "pngjs": "8.0.0"
   },
   "pnpm": {
     "onlyBuiltDependencies": []
