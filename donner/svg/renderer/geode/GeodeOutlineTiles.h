@@ -3,6 +3,8 @@
 /// Divides a stroke outline with too many pieces for one encode into tiles of the target.
 
 #include <cstddef>
+#include <limits>
+#include <optional>
 #include <vector>
 
 #include "donner/base/Box.h"
@@ -18,6 +20,18 @@ struct OutlineTile {
   Box2d pixels;         ///< Whole pixels of the target. Two tiles of an outline share none.
   Path outline;         ///< The subpaths of the outline that can cover \ref pixels.
   EncodedPath encoded;  ///< Encode of \ref outline.
+
+  /// Bytes this tile retains beyond its own struct storage: the dynamic capacity of \ref outline
+  /// and \ref encoded, or nullopt on overflow.
+  [[nodiscard]] std::optional<std::size_t> retainedBytes() const {
+    const std::optional<std::size_t> pathBytes = outline.retainedBytes();
+    const std::size_t encodedBytes = encoded.retainedBytes();
+    if (!pathBytes.has_value() || encodedBytes == std::numeric_limits<std::size_t>::max() ||
+        *pathBytes > std::numeric_limits<std::size_t>::max() - encodedBytes) {
+      return std::nullopt;
+    }
+    return *pathBytes + encodedBytes;
+  }
 };
 
 /// Result of \ref DivideOutline.
@@ -35,6 +49,23 @@ struct OutlineTiles {
   std::size_t encodes = 0;         ///< Parts that were encoded, rejected ones included.
   std::size_t rejectedPoints = 0;  ///< Points of the parts that were rejected.
   bool complete = true;            ///< Whether the tiles hold all of the outline that is in view.
+
+  /// Bytes \ref tiles retains beyond this struct's own storage: the vector capacity plus every
+  /// tile's outline and encode capacity, or nullopt on overflow.
+  [[nodiscard]] std::optional<std::size_t> retainedBytes() const {
+    if (tiles.capacity() > std::numeric_limits<std::size_t>::max() / sizeof(OutlineTile)) {
+      return std::nullopt;
+    }
+    std::size_t total = tiles.capacity() * sizeof(OutlineTile);
+    for (const OutlineTile& tile : tiles) {
+      const std::optional<std::size_t> tileBytes = tile.retainedBytes();
+      if (!tileBytes.has_value() || *tileBytes > std::numeric_limits<std::size_t>::max() - total) {
+        return std::nullopt;
+      }
+      total += *tileBytes;
+    }
+    return total;
+  }
 };
 
 /**

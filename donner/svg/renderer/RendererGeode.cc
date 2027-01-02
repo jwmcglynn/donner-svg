@@ -10925,34 +10925,135 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     }
   }
 
+  /// Persistent stroke variant that can retain divided outline tiles across frames.
+  struct OutlineTileCacheTarget {
+    EntityHandle source;
+    geode::GeodePathCacheComponent::StrokeVariant* variant = nullptr;
+  };
+
+  /// Cache target for a stroke whose outline is held in \p source's persistent stroke variant.
+  OutlineTileCacheTarget outlineTileCacheTarget(EntityHandle source,
+                                                const StrokeDerived& strokeDerived) const {
+    if (!strokeDerived.persistent || !source) {
+      return {};
+    }
+    auto* cache = source.try_get<geode::GeodePathCacheComponent>();
+    if (cache == nullptr || strokeDerived.variant >= cache->strokeVariants.size()) {
+      return {};
+    }
+    return {source, cache->strokeVariants[strokeDerived.variant].get()};
+  }
+
+  /// Slot in \p variant's tile cache to fill: an empty slot first, else the least recently used.
+  static std::unique_ptr<geode::GeodePathCacheComponent::CachedOutlineTiles>& tileSlotToReplace(
+      geode::GeodePathCacheComponent::StrokeVariant& variant) {
+    std::size_t lru = 0;
+    for (std::size_t i = 0; i < variant.tileVariants.size(); ++i) {
+      if (!variant.tileVariants[i]) {
+        return variant.tileVariants[i];
+      }
+      if (variant.tileVariants[i]->lastUse < variant.tileVariants[lru]->lastUse) {
+        lru = i;
+      }
+    }
+    return variant.tileVariants[lru];
+  }
+
+  /// Stores \p tiles in \p target's stroke variant, charging its retained bytes to the document
+  /// geometry cache budget. Returns the stored tiles, or null if the budget refused them (leaving
+  /// \p tiles intact for transient drawing).
+  const geode::OutlineTiles* storeOutlineTiles(const OutlineTileCacheTarget& target,
+                                               const Transform2d& deviceFromOutline,
+                                               const Vector2d& drawTargetSize,
+                                               geode::OutlineTiles& tiles) {
+    if (!target.source || target.variant == nullptr) {
+      return nullptr;
+    }
+    auto candidate = std::make_unique<geode::GeodePathCacheComponent::CachedOutlineTiles>(
+        geode::GeodePathCacheComponent::CachedOutlineTiles{
+            .deviceFromOutline = deviceFromOutline,
+            .targetSize = drawTargetSize,
+            .encoderLimits = pathEncoderLimits,
+            .tiles = std::move(tiles),
+        });
+    const std::optional<std::size_t> retainedBytes = candidate->retainedBytes();
+    std::unique_ptr<geode::GeodePathCacheComponent::CachedOutlineTiles>& slot =
+        tileSlotToReplace(*target.variant);
+    // INVARIANT: A replaced tile entry hands its charge over so the budget never holds both sets.
+    geode::GeodeGeometryCacheReservation& reservation =
+        slot ? slot->reservation : candidate->reservation;
+    if (!retainedBytes.has_value() ||
+        !reservation.replace(documentGeometryBudget(*target.source.registry()), *retainedBytes)) {
+      tiles = std::move(candidate->tiles);
+      return nullptr;
+    }
+    if (slot) {
+      candidate->reservation = std::move(slot->reservation);
+    }
+    candidate->lastUse = ++target.variant->tileUseClock;
+    slot = std::move(candidate);
+    return &slot->tiles;
+  }
+
+  /// Returns outline tiles for \p outline at the current transform, target size and encoder limits:
+  /// from \p cacheTarget on hit, or computed by \ref geode::DivideOutline and stored in
+  /// \p cacheTarget when admitted by the document budget (otherwise kept in \p transient). Returns
+  /// null when the frame geometry budget refuses the outline's work.
+  const geode::OutlineTiles* resolveOutlineTiles(const Path& outline,
+                                                 const OutlineTileCacheTarget& cacheTarget,
+                                                 std::optional<geode::OutlineTiles>& transient) {
+    const Vector2d drawTargetSize = targetSize();
+    if (cacheTarget.variant != nullptr) {
+      if (auto* hit = cacheTarget.variant->tileVariantFor(deviceFromLocalTransform, drawTargetSize,
+                                                          pathEncoderLimits)) {
+        hit->lastUse = ++cacheTarget.variant->tileUseClock;
+        return geometryBudget->reserve(0u, outline.points().size() + hit->tiles.rejectedPoints, 0u)
+                   ? &hit->tiles
+                   : nullptr;
+      }
+    }
+    transient = geode::DivideOutline(outline, deviceFromLocalTransform, drawTargetSize,
+                                     geode::FillCubicToleranceFor(deviceFromLocalTransform),
+                                     pathEncoderLimits);
+    for (std::size_t i = 0; i < transient->encodes; ++i) {
+      device->countPathEncode();
+    }
+    if (!geometryBudget->reserve(0u, outline.points().size() + transient->rejectedPoints, 0u)) {
+      return nullptr;
+    }
+    const geode::OutlineTiles* stored =
+        storeOutlineTiles(cacheTarget, deviceFromLocalTransform, drawTargetSize, *transient);
+    return stored != nullptr ? stored : &*transient;
+  }
+
   /// Draws the outline of a stroke that the encoder's limits reject as a whole, in tiles that
-  /// share no pixel. If that takes too much work, only this stroke is left out, and it counts as a
-  /// refusal for the masks. The points that are encoded for nothing count for the frame.
+  /// share no pixel. When \p cacheTarget is set, caches the tiles on the stroke variant for the
+  /// current device transform, target size and encoder limits, charged to the document's cached
+  /// geometry budget. If tiling takes too much work, only this stroke is left out, and it counts
+  /// as a refusal for the masks. The points that are encoded for nothing count for the frame.
   /// @param outline Outline of the stroke in local space.
   /// @param draw Paints a part of \p outline: called with the part and its encode.
+  /// @param cacheTarget Optional persistent stroke variant to cache the divided tiles on.
   template <typename DrawFn>
-  void drawOutlineInTiles(const Path& outline, const DrawFn& draw) {
+  void drawOutlineInTiles(const Path& outline, const DrawFn& draw,
+                          const OutlineTileCacheTarget& cacheTarget = {}) {
     // INVARIANT: An outline that does not fit in floats is left out, as on the CPU renderer, also
     // if some of its parts fit.
     if (geometryBudget->rejected() || boxPastFloat(outline).has_value()) {
       return;
     }
     flushPendingBatch();
-    const geode::OutlineTiles tiles = geode::DivideOutline(
-        outline, deviceFromLocalTransform, targetSize(),
-        geode::FillCubicToleranceFor(deviceFromLocalTransform), pathEncoderLimits);
-    for (std::size_t i = 0; i < tiles.encodes; ++i) {
-      device->countPathEncode();
-    }
-    if (!geometryBudget->reserve(0u, outline.points().size() + tiles.rejectedPoints, 0u)) {
+    std::optional<geode::OutlineTiles> transient;
+    const geode::OutlineTiles* tiles = resolveOutlineTiles(outline, cacheTarget, transient);
+    if (tiles == nullptr) {
       return;
     }
-    if (!tiles.complete) {
+    if (!tiles->complete) {
       ++counters.strokeOutlinesRefused;
       cssMaskWorkBudget->recordRefusal();
       return;
     }
-    for (const geode::OutlineTile& tile : tiles.tiles) {
+    for (const geode::OutlineTile& tile : tiles->tiles) {
       ClipStackEntry clip;
       clip.pixelRect = tile.pixels;
       clip.valid = true;
@@ -10968,14 +11069,20 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// the staged stroke pattern, which it consumes.
   /// @param geometry Path that is stroked. A gradient maps to its bounds.
   /// @param outline Outline of the stroke.
-  void drawStrokeInTiles(const Path& geometry, const Path& outline) {
+  /// @param cacheTarget Optional persistent stroke variant to cache the divided tiles on.
+  void drawStrokeInTiles(const Path& geometry, const Path& outline,
+                         const OutlineTileCacheTarget& cacheTarget = {}) {
     const double opacity = paint.strokeOpacity;
     if (patternStrokePaint.has_value()) {
-      drawOutlineInTiles(outline, [&](const Path& part, const geode::EncodedPath& encoded) {
-        syncTransform();
-        emitPatternFill(part, FillRule::NonZero, buildPatternPaint(*patternStrokePaint, opacity),
-                        &encoded, /*residentSlot=*/nullptr);
-      });
+      drawOutlineInTiles(
+          outline,
+          [&](const Path& part, const geode::EncodedPath& encoded) {
+            syncTransform();
+            emitPatternFill(part, FillRule::NonZero,
+                            buildPatternPaint(*patternStrokePaint, opacity), &encoded,
+                            /*residentSlot=*/nullptr);
+          },
+          cacheTarget);
       releasePatternPaintSlot(patternStrokePaint);
       return;
     }
@@ -10991,10 +11098,14 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       resolveInlineGradient(**inlineGradient, outline, static_cast<float>(opacity),
                             gradientStopScratch, charge, gradient);
     }
-    drawOutlineInTiles(outline, [&](const Path& part, const geode::EncodedPath& encoded) {
-      drawPaintedPathAgainst(geometry, part, paint.stroke, opacity, FillRule::NonZero, &encoded,
-                             /*residentSlot=*/nullptr, /*gradientResidentSlot=*/nullptr, &gradient);
-    });
+    drawOutlineInTiles(
+        outline,
+        [&](const Path& part, const geode::EncodedPath& encoded) {
+          drawPaintedPathAgainst(geometry, part, paint.stroke, opacity, FillRule::NonZero, &encoded,
+                                 /*residentSlot=*/nullptr, /*gradientResidentSlot=*/nullptr,
+                                 &gradient);
+        },
+        cacheTarget);
   }
 
   // The cache-invalidation listener is a free function with no dependency
@@ -13056,7 +13167,8 @@ void RendererGeode::drawPath(const PathShape& path, const StrokeParams& stroke) 
   const Path& strokedOutline = *strokeDerived.strokedPath;
   impl_->refuseLostStroke(stroke, strokeDerived.encoded->pathBounds);
   if (strokeDerived.encoded->rejected()) {
-    impl_->drawStrokeInTiles(drawPathGeometry, strokedOutline);
+    impl_->drawStrokeInTiles(drawPathGeometry, strokedOutline,
+                             impl_->outlineTileCacheTarget(path.sourceEntity, strokeDerived));
     return;
   }
 
