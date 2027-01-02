@@ -1580,7 +1580,8 @@ void EditorShell::followPreviewLink(const RcString& href) {
   if (!target) {
     return;
   }
-  const auto bounds = SnapshotSelectionWorldBounds(std::span<const svg::SVGElement>(&*target, 1));
+  const auto bounds = SnapshotSelectionWorldBounds(std::span<const svg::SVGElement>(&*target, 1),
+                                                   BoundsCoverage::Paint);
   if (!bounds.empty()) {
     auto& viewport = interactionController_.viewport();
     const Vector2d center = (bounds.front().topLeft + bounds.front().bottomRight) * 0.5;

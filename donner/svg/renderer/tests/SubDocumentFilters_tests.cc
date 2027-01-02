@@ -58,30 +58,29 @@ private:
 
 using Documents = std::map<std::string, std::string, std::less<>>;
 
-/// Settings that load @p documents for this document and, recursively, for the documents it
-/// references, so a referenced document can reference another.
-SVGDocument::Settings SettingsFor(
-    const Documents& documents, std::shared_ptr<components::DocumentResourceFamilyBudget> family) {
+/// Parses \p source with \p documents for it and, recursively, for the documents it references, so
+/// a referenced document can reference another.
+ParseResult<SVGDocument> ParseWithDocuments(
+    std::string_view source, ParseWarningSink& warnings, const Documents& documents,
+    const std::shared_ptr<components::DocumentResourceFamilyBudget>& family) {
   SVGDocument::Settings settings;
   settings.resourceLoader = std::make_unique<InMemoryLoader>(documents);
   settings.resourceFamilyBudget = family;
-  settings.svgParseCallback = [documents, family](
-                                  const std::vector<uint8_t>& bytes,
-                                  ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
-    auto child = parser::SVGParser::ParseSVG(
-        std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()), warnings,
-        parser::SVGParser::Options(), SettingsFor(documents, family));
-    return child.hasError() ? std::nullopt : std::optional(child.result().handle());
-  };
-  return settings;
+  return ParseSvgWithFileParser(
+      source, warnings, std::move(settings),
+      [documents, family](const std::vector<uint8_t>& bytes,
+                          ParseWarningSink& childWarnings) -> std::optional<SVGDocumentHandle> {
+        auto child = ParseWithDocuments(
+            std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()),
+            childWarnings, documents, family);
+        return child.hasError() ? std::nullopt : std::optional(child.result().handle());
+      });
 }
 
-SVGDocument Parse(std::string_view source, Documents documents = {}) {
-  SVGDocument::Settings settings =
-      SettingsFor(documents, std::make_shared<components::DocumentResourceFamilyBudget>());
+SVGDocument Parse(std::string_view source, const Documents& documents = {}) {
   ParseWarningSink warnings;
-  auto parsed = parser::SVGParser::ParseSVG(source, warnings, parser::SVGParser::Options(),
-                                            std::move(settings));
+  auto parsed = ParseWithDocuments(source, warnings, documents,
+                                   std::make_shared<components::DocumentResourceFamilyBudget>());
   EXPECT_FALSE(parsed.hasError());
   return std::move(parsed.result());
 }

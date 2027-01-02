@@ -327,6 +327,15 @@ public:
    */
   void invalidateAbsoluteTransforms(EntityHandle entity);
 
+  /**
+   * Compute the absolute transforms of \p entities that are not cached, in one pass that measures
+   * each transform reference box once.
+   *
+   * @param registry ECS registry.
+   * @param entities Entities in the document tree or in a shadow tree.
+   */
+  void cacheAbsoluteTransforms(Registry& registry, std::span<const Entity> entities);
+
   /// @}
 
   /// @name Computed properties
@@ -352,16 +361,18 @@ public:
   void recomputeBoxDependentTransforms(Registry& registry, ParseWarningSink& warningSink);
 
   /**
-   * Recreate the computed layout of one entity that \ref invalidate dropped while its viewport
+   * Recreate the computed layout of the entities that \ref invalidate dropped while their viewport
    * stayed the same (for example after a transform write), matching what \ref
-   * instantiateAllComputedComponents computes for it: its computed size, local transform and
-   * viewBox. Descendants keep their computed layout; only their absolute transforms were dropped,
+   * instantiateAllComputedComponents computes for them: their computed sizes, local transforms and
+   * viewBoxes. Descendants keep their computed layout; only their absolute transforms were dropped,
    * and those are recomputed on demand.
    *
-   * @param entity Entity whose layout was invalidated. Must have a computed style.
+   * @param registry ECS registry.
+   * @param entities Entities whose layout was invalidated. Each must have a computed style.
    * @param warningSink Output vector of parse errors, if any.
    */
-  void recomputeInvalidatedLayout(EntityHandle entity, ParseWarningSink& warningSink);
+  void recomputeInvalidatedLayout(Registry& registry, std::span<const Entity> entities,
+                                  ParseWarningSink& warningSink);
 
   /** Apply the size-property cascade while preserving unresolved lengths.
    * @param sizeProperties Typed properties, including their cascade specificity.
@@ -476,6 +487,12 @@ public:
   static Property<CssTransform> resolveCssTransform(EntityHandle lightEntity,
                                                     const ComputedStyleComponent& style,
                                                     ParseWarningSink& warningSink);
+
+  /// Create the \ref ComputedLocalTransformComponent of each element, in one pass that measures
+  /// each transform reference box once.
+  /// @param registry ECS registry.
+  /// @param warningSink Output vector of parse errors, if any.
+  void computeLocalTransforms(Registry& registry, ParseWarningSink& warningSink);
 
   /**
    * Creates a \ref ComputedLocalTransformComponent for the linked entity, using precomputed style

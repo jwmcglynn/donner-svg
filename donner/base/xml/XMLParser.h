@@ -328,10 +328,10 @@ public:
    *
    * @param data Processing instruction data payload.
    * @param maxAttributes Maximum number of pseudo-attributes permitted.
-   * @return Parsed pseudo-attributes in source order, or `std::nullopt` if malformed or
-   *   exceeding \p maxAttributes.
+   * @return Parsed pseudo-attributes in source order, or an error. \ref IsLimit is true for its
+   * kind if the payload exceeds a limit and is not malformed.
    */
-  static std::optional<std::vector<XMLPseudoAttribute>> ParsePseudoAttributes(
+  static ParseResult<std::vector<XMLPseudoAttribute>> ParsePseudoAttributes(
       std::string_view data, std::size_t maxAttributes = 64);
 };
 

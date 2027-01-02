@@ -688,6 +688,18 @@ _IMAGE_LOADER_FUZZER_DEPS = [
     ":gif_animation",
     ":image_loader",
     ":resource_loader_interface",
+    "//donner/base:runfiles",
+]
+
+_IMAGE_LOADER_FUZZER_DATA = [
+    "tests/image_loader_corpus/valid-15x13-baseline-444.jpg",
+    "tests/image_loader_corpus/valid-16x12-baseline-gray.jpg",
+    "tests/image_loader_corpus/valid-16x16-baseline-420-restart.jpg",
+    "tests/image_loader_corpus/valid-16x16-progressive-420.jpg",
+    "tests/image_loader_corpus/valid-1x1.gif",
+    "tests/image_loader_corpus/valid-9x16-progressive-gray.jpg",
+    "tests/image_loader_corpus/valid-animated-disposals.gif",
+    "tests/image_loader_corpus/valid-animated-interlaced.gif",
 ]
 
 # Runs a fuzzer of the image loader with the product's decode budget.
@@ -697,6 +709,7 @@ donner_cc_fuzzer(
     name = "image_loader_fuzzer",
     srcs = _IMAGE_LOADER_FUZZER_SRCS,
     corpus = "tests/image_loader_corpus",
+    data = _IMAGE_LOADER_FUZZER_DATA,
     deps = _IMAGE_LOADER_FUZZER_DEPS,
 )
 
@@ -713,6 +726,7 @@ donner_cc_fuzzer(
     srcs = _IMAGE_LOADER_FUZZER_SRCS,
     copts = _IMAGE_FUZZER_PRODUCTION_COPTS,
     corpus = ":image_loader_production_corpus",
+    data = _IMAGE_LOADER_FUZZER_DATA,
     tags = ["manual"],
     deps = _IMAGE_LOADER_FUZZER_DEPS,
 )
