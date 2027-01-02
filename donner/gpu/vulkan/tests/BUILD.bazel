@@ -176,6 +176,7 @@ vulkan_driver_test(
         "//donner/gpu:flat_interface_scene",
         "//donner/gpu:float_texture_scene",
         "//donner/gpu:flood_scene",
+        "//donner/gpu:gpu_test_utils",
         "//donner/gpu:image_blit_scene",
         "//donner/gpu:lighting_scene",
         "//donner/gpu:merge_scene",
@@ -393,6 +394,20 @@ donner_cc_test(
 donner_cc_test(
     name = "vulkan_upload_teardown_tests",
     srcs = ["VulkanUploadTeardown_tests.cc"],
+    deps = [
+        "//donner/gpu",
+        "//donner/gpu:gpu_test_utils",
+        "//donner/gpu/vulkan:vulkan_device",
+        "@com_google_gtest//:gtest_main",
+        "@vulkan_headers",
+    ],
+)
+
+# Barriers around a texture-to-buffer copy, recorded through a fake Vulkan entry-point table, so the
+# suite needs no driver.
+donner_cc_test(
+    name = "vulkan_copy_barriers_tests",
+    srcs = ["VulkanCopyBarriers_tests.cc"],
     deps = [
         "//donner/gpu",
         "//donner/gpu:gpu_test_utils",

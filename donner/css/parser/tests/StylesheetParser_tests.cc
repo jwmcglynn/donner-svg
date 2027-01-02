@@ -548,6 +548,47 @@ TEST(StylesheetParser, LayerNamesMustBeValidIdentifierSegments) {
   EXPECT_THAT(warnings.warnings(), IsEmpty());
 }
 
+/// These limits drop one rule and not the rest of the stylesheet, which still counts as incomplete.
+TEST(StylesheetParser, LayerAndNamespaceLimitsSetRejectedAndKeepLaterRules) {
+  const auto layer = [](std::size_t depth) {
+    std::string name = "a";
+    for (std::size_t i = 1; i < depth; ++i) {
+      name += ".a";
+    }
+    return name;
+  };
+  const auto namespaces = [](std::size_t count) {
+    std::string css;
+    for (std::size_t i = 0; i < count; ++i) {
+      css += "@namespace n" + std::to_string(i) + " url(urn:n);";
+    }
+    return css;
+  };
+  struct Case {
+    std::string css;
+    bool rejected;
+  };
+  constexpr std::size_t kDepth = Stylesheet::kMaximumLayerDepth;
+  for (const auto& [css, rejected] : {
+           Case{"@layer " + layer(kDepth) + ";", false},
+           Case{"@layer " + layer(kDepth + 1) + ";", true},
+           Case{"@import 'a.css' layer(" + layer(kDepth) + ");", false},
+           Case{"@import 'a.css' layer(" + layer(kDepth + 1) + ");", true},
+           Case{"g { @layer " + layer(kDepth) + " { fill: red } }", false},
+           Case{"g { @layer " + layer(kDepth + 1) + " { fill: red } }", true},
+           Case{namespaces(256), false},
+           Case{namespaces(257), true},
+           Case{"@layer 1; @namespace; @unknown;", false},
+       }) {
+    SCOPED_TRACE(css);
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    const std::string source = css + "last { fill: green }";
+    const Stylesheet sheet = StylesheetParser::Parse(source, warnings);
+    EXPECT_THAT(sheet.securityStats().rejected, Eq(rejected));
+    EXPECT_THAT(SelectorTexts(source, sheet), testing::Contains("last"));
+  }
+}
+
 TEST(StylesheetParser, LayerNameLimitRollsBackAnIncompleteStatement) {
   std::string source = "@layer ";
   for (std::size_t i = 1; i < Stylesheet::kMaximumLayers; ++i) {

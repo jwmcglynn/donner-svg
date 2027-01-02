@@ -9,10 +9,13 @@ async function sha256(stream) {
   return hash.digest("hex");
 }
 
-/** Verify the module at this test server's loopback port against the declared Bazel package. */
-async function verifyServedEditor(baseUrl, directory) {
+/**
+ * Verify the module at this test server's loopback port against the declared Bazel package, which
+ * must contain `filename`. The editor's fallback module is verified too, if there is one.
+ */
+async function verifyServedEditor(baseUrl, directory, filename = "editor.wasm") {
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(baseUrl)) throw new Error("Expected editor test server on loopback");
-  await verifyModule(baseUrl, directory, "editor.wasm");
+  await verifyModule(baseUrl, directory, filename);
   if (fs.existsSync(path.join(directory, "editor-asyncify.wasm"))) {
     await verifyModule(baseUrl, directory, "editor-asyncify.wasm");
   }

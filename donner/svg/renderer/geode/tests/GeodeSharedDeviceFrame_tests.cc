@@ -37,6 +37,7 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/gpu/CommandEncoder.h"
 #include "donner/gpu/Device.h"
+#include "donner/gpu/tests/GpuTestUtils.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
@@ -181,7 +182,6 @@ TEST_F(GeodeSharedDeviceFrameTest, ContextsOverOneRootSubmitFromTwoThreads) {
   std::unique_ptr<geode::GeodeDevice> sibling = siblingContextOf(*root);
   ASSERT_NE(sibling, nullptr);
   constexpr int kSubmissions = 64;
-  constexpr double kWaitSeconds = 5.0;
 
   // Submits on `runtime` and waits for the last submission. Returns what went wrong, or an empty
   // string.
@@ -200,7 +200,7 @@ TEST_F(GeodeSharedDeviceFrameTest, ContextsOverOneRootSubmitFromTwoThreads) {
       return std::to_string(refusedSubmissions) + " submissions refused";
     }
     const auto waitStart = std::chrono::steady_clock::now();
-    if (!runtime.waitForSerial(last, kWaitSeconds)) {
+    if (!runtime.waitForSerial(last, gpu::kHangGuardSeconds)) {
       const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(
           std::chrono::steady_clock::now() - waitStart);
       return "the wait for serial " + std::to_string(last) + " gave up after " +

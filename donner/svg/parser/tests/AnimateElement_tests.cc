@@ -57,6 +57,15 @@ std::string repeatedAnimationValues(std::size_t count) {
   return values;
 }
 
+/// Replace each `TO` in \p animations with attributes that set the width.
+std::string widthAnimations(std::string_view animations) {
+  std::string result(animations);
+  for (size_t pos = result.find("TO="); pos != std::string::npos; pos = result.find("TO=", pos)) {
+    result.replace(pos, 3, "attributeName='width' to=");
+  }
+  return result;
+}
+
 std::optional<std::string> getAnimatedFill(SVGDocument& document, SVGElement element, double time) {
   // Paint stacks are resolved only after the final inheritance and color context is known.
   document.setTime(time);
@@ -1623,6 +1632,186 @@ TEST(SVGAnimateElement, InvalidKeyframeTimingDisablesAnimation) {
   }
 }
 
+// SVG Animations Level 2, 'values' attribute: split at each semicolon, strip white space, remove
+// the final value if it is the empty string, then parse each value with the rules of the attribute.
+// https://w3c.github.io/svgwg/specs/animations/#ValuesAttribute
+TEST(SVGAnimateElement, EmptyItemInValuesDisablesAnimation) {
+  for (const std::string_view values : {"0;;100", "0; ;100", ";0;100", "0;100;;", ";"}) {
+    SCOPED_TRACE(values);
+    auto document = parseSVGWithExperimental(
+        "<svg xmlns='http://www.w3.org/2000/svg'><rect id='r'>"
+        "<animate attributeName='width' from='0' to='100' dur='2s' values='" +
+        std::string(values) + "'/></rect></svg>");
+    EXPECT_THAT(getAnimatedValue(document, "#r", "width", 1.0), testing::Eq(std::nullopt));
+  }
+}
+
+TEST(SVGAnimateElement, EmptyItemInPaintValuesKeepsBasePaint) {
+  auto document = parseSVGWithExperimental(R"(
+    <svg xmlns="http://www.w3.org/2000/svg"><rect id="r" width="10" height="10" fill="lime">
+      <animate attributeName="fill" values="red;;blue" dur="2s"/>
+    </rect></svg>)");
+  const auto rect = document.querySelector("#r");
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
+  EXPECT_THAT(getAnimatedFill(document, *rect, 1.0), testing::Optional(testing::StrEq("#00ff00")));
+}
+
+TEST(SVGAnimateElement, WhitespaceAndFinalSemicolonInValuesAreIgnored) {
+  for (const std::string_view values :
+       {"0;100;", "0;100; ", "0;100;&#10;", " 0 ; 100 ", "&#10;0&#13;;&#9;100", ""}) {
+    SCOPED_TRACE(values);
+    auto document = parseSVGWithExperimental(
+        "<svg xmlns='http://www.w3.org/2000/svg'><rect id='r'>"
+        "<animate attributeName='width' from='0' to='100' dur='2s' values='" +
+        std::string(values) + "'/></rect></svg>");
+    EXPECT_THAT(getAnimatedValue(document, "#r", "width", 1.0),
+                testing::Optional(testing::StrEq("50")));
+  }
+}
+
+TEST(SVGAnimateElement, EmptyItemInValuesIsAnEmptyReference) {
+  auto document = parseSVGWithExperimental(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <rect id="a"/><rect id="b"/>
+      <use id="u" href="#a"><animate attributeName="href" values="#a;;#b" dur="3s"/></use>
+    </svg>)");
+  EXPECT_THAT(getAnimatedValue(document, "#u", "href", 0.5),
+              testing::Optional(testing::StrEq("#a")));
+  EXPECT_THAT(getAnimatedValue(document, "#u", "href", 1.5), testing::Optional(testing::IsEmpty()));
+  EXPECT_THAT(getAnimatedValue(document, "#u", "href", 2.5),
+              testing::Optional(testing::StrEq("#b")));
+}
+
+// SVG Animations Level 2, 'attributeName' attribute: "an XMLNS prefix may be used to indicate the
+// XML namespace for the attribute. The prefix will be interpreted in the scope of the current
+// (i.e., the referencing) animation element".
+// https://w3c.github.io/svgwg/specs/animations/#AttributeNameAttribute
+TEST(SVGAnimateElement, AttributeNamePrefixIsResolved) {
+  struct Case {
+    std::string_view declaration;
+    std::string_view attributeName;
+    std::optional<std::string> expected;
+  };
+  constexpr std::string_view kXLinkAsX = "xmlns:x='http://www.w3.org/1999/xlink'";
+  for (const Case& test : {
+           Case{kXLinkAsX, "x:href", "#b"},
+           Case{"xmlns:xlink='http://www.w3.org/1999/xlink'", "xlink:href", "#b"},
+           Case{"", "xlink:href", "#b"},
+           Case{"xmlns:x='urn:other'", "x:href", std::nullopt},
+           Case{"xmlns:xlink='urn:other'", "xlink:href", std::nullopt},
+           Case{"", "x:href", std::nullopt},
+           Case{kXLinkAsX, "x:title", std::nullopt},
+           Case{kXLinkAsX, "href", std::nullopt},
+       }) {
+    for (const std::string_view operands : {"<animate values='#a;#b' ", "<set to='#b' "}) {
+      SCOPED_TRACE(testing::Message()
+                   << operands << test.declaration << " attributeName=" << test.attributeName);
+      auto document = parseSVGWithExperimental(
+          "<svg xmlns='http://www.w3.org/2000/svg'><rect id='a'/><rect id='b'/><use id='u'>" +
+          std::string(operands) + std::string(test.declaration) + " attributeName='" +
+          std::string(test.attributeName) + "' dur='2s'/></use></svg>");
+      EXPECT_THAT(getAnimatedValue(document, "#u", "xlink:href", 1.5), testing::Eq(test.expected));
+    }
+  }
+}
+
+TEST(SVGAnimateElement, AttributeNamePrefixFollowsNamespaceChanges) {
+  auto document = parseSVGWithExperimental(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" xmlns:x="urn:other">
+      <rect id="a"/><rect id="b"/>
+      <use id="u"><animate attributeName="x:href" values="#a;#b" dur="2s"/></use>
+    </svg>)");
+  EXPECT_THAT(getAnimatedValue(document, "#u", "xlink:href", 1.5), testing::Eq(std::nullopt));
+  document.svgElement().setAttribute({"xmlns", "x"}, "http://www.w3.org/1999/xlink");
+  EXPECT_THAT(getAnimatedValue(document, "#u", "xlink:href", 1.5),
+              testing::Optional(testing::StrEq("#b")));
+  document.svgElement().setAttribute({"xmlns", "x"}, "urn:other");
+  EXPECT_THAT(getAnimatedValue(document, "#u", "xlink:href", 1.5), testing::Eq(std::nullopt));
+}
+
+TEST(SVGAnimateElement, EmptyItemsInTimingListsAreIgnored) {
+  auto document = parseSVGWithExperimental(R"(
+    <svg xmlns="http://www.w3.org/2000/svg"><rect id="r">
+      <animate attributeName="width" from="0" to="100" begin="5s;;1s" end="9s;;3s" dur="4s"/>
+    </rect></svg>)");
+  EXPECT_THAT(getAnimatedValue(document, "#r", "width", 2.0),
+              testing::Optional(testing::StrEq("25")));
+}
+
+// SVG Animations Level 2, 'keySplines' attribute: "This attribute is ignored unless the calcMode is
+// set to spline". https://w3c.github.io/svgwg/specs/animations/#KeySplinesAttribute
+TEST(SVGAnimateElement, MalformedKeySplinesAreIgnoredUnlessCalcModeIsSpline) {
+  struct Case {
+    std::string_view calcMode;
+    std::string_view expected;
+  };
+  for (const Case& test : {Case{"", "75"}, Case{"calcMode='linear'", "75"},
+                           Case{"calcMode='paced'", "75"}, Case{"calcMode='discrete'", "100"}}) {
+    for (const std::string_view keySplines : {"bad", "", "0 0 1", "0 0; 1 1", "2 0 1 1"}) {
+      SCOPED_TRACE(testing::Message() << test.calcMode << " keySplines='" << keySplines << "'");
+      auto document = parseSVGWithExperimental(
+          "<svg xmlns='http://www.w3.org/2000/svg'><rect id='r'>"
+          "<animate attributeName='width' values='0;100' dur='2s' " +
+          std::string(test.calcMode) + " keySplines='" + std::string(keySplines) +
+          "'/></rect></svg>");
+      EXPECT_THAT(getAnimatedValue(document, "#r", "width", 1.5),
+                  testing::Optional(testing::StrEq(std::string(test.expected))));
+    }
+  }
+}
+
+// "The attribute value is a semicolon-separated list of control point descriptions", and "each
+// control point description is a set of four values".
+TEST(SVGAnimateElement, KeySplinesNeedFourNumbersInEachItem) {
+  struct Case {
+    std::string_view values;
+    std::string_view keySplines;
+  };
+  for (const Case& test : {
+           Case{"0;10;100", "0 0; 1 1 0 0 1 1"},
+           Case{"0;10;100", "0 0 1 1 0;0 1 1"},
+           Case{"0;10;100", "0 0 1 1 0 0 1 1"},
+           Case{"0;10;100", "0 0 1 1;;0 0 1 1"},
+           Case{"100", "0 0 1"},
+           Case{"100", "bad"},
+       }) {
+    SCOPED_TRACE(testing::Message() << test.values << " keySplines='" << test.keySplines << "'");
+    auto document = parseSVGWithExperimental(
+        "<svg xmlns='http://www.w3.org/2000/svg'><rect id='r'>"
+        "<animate attributeName='width' dur='2s' calcMode='spline' values='" +
+        std::string(test.values) + "' keySplines='" + std::string(test.keySplines) +
+        "'/></rect></svg>");
+    EXPECT_THAT(getAnimatedValue(document, "#r", "width", 1.0), testing::Eq(std::nullopt));
+  }
+}
+
+TEST(SVGAnimateElement, KeySplinesAcceptCommasAndFinalSemicolon) {
+  auto document = parseSVGWithExperimental(R"(
+    <svg xmlns="http://www.w3.org/2000/svg"><rect id="r">
+      <animate attributeName="width" values="0;10;100" keySplines="0 0 1 1; 0,0,1,1 ;"
+        calcMode="spline" dur="2s"/>
+    </rect></svg>)");
+  const auto value = getAnimatedValue(document, "#r", "width", 1.5);
+  ASSERT_THAT(value, testing::Ne(std::nullopt));
+  EXPECT_NEAR(std::stod(*value), 55, 0.001);
+}
+
+TEST(SVGAnimateElement, ChangeOfCalcModeAppliesMalformedKeySplines) {
+  auto document = parseSVGWithExperimental(R"(
+    <svg xmlns="http://www.w3.org/2000/svg"><rect id="r">
+      <animate id="a" attributeName="width" values="0;100" keySplines="bad" dur="2s"/>
+    </rect></svg>)");
+  auto animation = document.querySelector("#a");
+  ASSERT_THAT(animation, testing::Ne(std::nullopt));
+  EXPECT_THAT(getAnimatedValue(document, "#r", "width", 1.0),
+              testing::Optional(testing::StrEq("50")));
+  animation->setAttribute("calcMode", "spline");
+  EXPECT_THAT(getAnimatedValue(document, "#r", "width", 1.0), testing::Eq(std::nullopt));
+  animation->setAttribute("calcMode", "linear");
+  EXPECT_THAT(getAnimatedValue(document, "#r", "width", 1.0),
+              testing::Optional(testing::StrEq("50")));
+}
+
 TEST(SVGAnimateElement, TransformDiscreteUsesNonuniformKeyTimes) {
   auto document = parseSVGWithExperimental(R"(
     <svg xmlns="http://www.w3.org/2000/svg"><rect id="r">
@@ -1657,6 +1846,141 @@ TEST(SVGAnimateElement, FrozenPartialToOnlyValueKeepsLowerLayerAtFreezeBoundary)
     SCOPED_TRACE(time);
     EXPECT_THAT(getAnimatedValue(document, "#r", "x", time),
                 testing::Optional(testing::StrEq("105")));
+  }
+}
+
+// SMIL Animation, section 3.5: "If one animation is a time dependent of another (e.g., it is
+// specified to begin when another begins), then the time dependent is considered to activate after
+// the syncbase element, and so has higher priority." Animations without this relationship have the
+// priority of their order in the document.
+// https://www.w3.org/TR/2001/REC-smil-animation-20010904/#AnimationSandwichModel
+TEST(SVGAnimateElement, DependentOutranksSyncbaseWithEqualBegin) {
+  for (const std::string_view animations : {
+           "<set id='b' begin='a.begin' TO='20'/><set id='a' begin='1s' TO='10'/>",
+           "<set id='b' begin='a.end-2s' TO='20'/><set id='a' begin='1s' dur='2s' TO='10'/>",
+           "<set id='c' begin='b.begin' TO='20'/><set id='b' begin='a.begin' TO='15'/>"
+           "<set id='a' begin='1s' TO='10'/>",
+           "<set id='c' begin='a.begin' TO='15'/><set id='b' begin='a.begin' TO='20'/>"
+           "<set id='a' begin='1s' TO='10'/>",
+           "<set id='a' begin='c.begin;b.begin' TO='10'/><set id='b' begin='a.begin' TO='20'/>"
+           "<set id='c' begin='1s' TO='15'/>",
+           "<set id='b' begin='a.begin' TO='20'/><set id='a' begin='1s;b.begin' TO='10'/>",
+           // `c` starts `a`, which starts `b`. That `b` could also start `a` does not count.
+           "<set id='b' begin='a.begin' TO='20'/><set id='a' begin='c.begin;b.begin' TO='10'/>"
+           "<set id='c' begin='1s' TO='15'/>",
+           // `d` comes after the cycle of `a` and `b`, although it is first in the document.
+           "<set id='d' begin='b.begin' TO='20'/><set id='a' begin='c.begin;b.begin' TO='10'/>"
+           "<set id='b' begin='a.begin' TO='12'/><set id='c' begin='1s' TO='15'/>",
+           "<set id='d' begin='b.begin;c.begin' TO='20'/>"
+           "<set id='a' begin='c.begin;b.begin' TO='10'/><set id='b' begin='a.begin' TO='12'/>"
+           "<set id='c' begin='1s' TO='15'/>",
+           // The cycle starts half a second after `c`, and `d` still comes after it.
+           "<set id='d' begin='b.begin' TO='20'/><set id='a' begin='c.begin+.5s;b.begin' TO='10'/>"
+           "<set id='b' begin='a.begin' TO='12'/><set id='c' begin='.5s' TO='15'/>",
+       }) {
+    SCOPED_TRACE(animations);
+    auto document =
+        parseSVGWithExperimental("<svg xmlns='http://www.w3.org/2000/svg'><rect id='r'>" +
+                                 widthAnimations(animations) + "</rect></svg>");
+    EXPECT_THAT(getAnimatedValue(document, "#r", "width", 1.5),
+                testing::Optional(testing::StrEq("20")));
+  }
+}
+
+TEST(SVGAnimateElement, EqualBeginWithoutDependencyKeepsDocumentOrder) {
+  for (const std::string_view animations : {
+           "<set id='a' begin='1s' TO='10'/><set id='b' begin='1s' TO='20'/>",
+           "<set id='a' begin='1s' TO='10'/><set id='b' begin='a.begin' TO='20'/>",
+           "<set id='a' begin='1s;b.begin' TO='10'/><set id='b' begin='1s' TO='20'/>",
+           "<set id='a' begin='1s' end='b.begin+9s' TO='10'/><set id='b' begin='1s' TO='20'/>",
+           "<set id='a' begin='b.begin' TO='10'/><set id='c' begin='1.25s' TO='20'/>"
+           "<set id='b' begin='1s' TO='15'/>",
+       }) {
+    SCOPED_TRACE(animations);
+    auto document =
+        parseSVGWithExperimental("<svg xmlns='http://www.w3.org/2000/svg'><rect id='r'>" +
+                                 widthAnimations(animations) + "</rect></svg>");
+    EXPECT_THAT(getAnimatedValue(document, "#r", "width", 1.5),
+                testing::Optional(testing::StrEq("20")));
+  }
+}
+
+TEST(SVGAnimateElement, FrozenPartialToOnlyValueOfDependentUsesSyncbaseLayer) {
+  auto document = parseSVGWithExperimental(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg"><rect id="r" x="0">
+      <animate attributeName="x" to="200" begin="a.begin" dur="2s" repeatCount="0.5"
+        fill="freeze"/>
+      <animate id="a" attributeName="x" from="0" to="100" dur="10s"/>
+    </rect></svg>)svg");
+  for (double time : {5.0, 1.0, 5.0}) {
+    SCOPED_TRACE(time);
+    EXPECT_THAT(getAnimatedValue(document, "#r", "x", time),
+                testing::Optional(testing::StrEq("105")));
+  }
+}
+
+// The order of two animations belongs to the time at which both begin. In each case here, `a` and
+// `b` begin together at 0s and at 5s, and the order at 5s is the reverse of the one at 0s. The
+// value that freezes at 1s keeps the order of 0s.
+TEST(SVGAnimateElement, FrozenPartialToOnlyValueKeepsPrioritiesOfItsBegin) {
+  struct Case {
+    std::string_view name;
+    std::string_view attribute;
+    std::string_view animations;
+    std::string_view frozen;
+    std::string_view restarted;
+  };
+  constexpr Case kCases[] = {
+      {"dependent at 5s only", "x",
+       "<set id='b' attributeName='x' to='10' begin='0s;a.begin' dur='2s'/>"
+       "<set id='a' attributeName='x' to='20' begin='0s;5s' dur='2s'/>"
+       "<animate attributeName='x' to='200' dur='2s' repeatCount='0.5' fill='freeze'/>",
+       "110", "10"},
+      {"dependent at 0s only", "x",
+       "<set id='b' attributeName='x' to='10' begin='a.begin;5s' dur='2s'/>"
+       "<set id='a' attributeName='x' to='20' begin='0s;5s' dur='2s'/>"
+       "<animate attributeName='x' to='200' dur='2s' repeatCount='0.5' fill='freeze'/>",
+       "105", "20"},
+      // At 0s, `s` starts `a`, which starts `b`.
+      {"cycle at 0s only", "x",
+       "<set id='b' attributeName='x' to='10' begin='a.begin;5s' dur='2s'/>"
+       "<set id='a' attributeName='x' to='20' begin='b.begin;s.begin;5s' dur='2s'/>"
+       "<set id='s' attributeName='y' to='1' begin='0s'/>"
+       "<animate attributeName='x' to='200' dur='2s' repeatCount='0.5' fill='freeze'/>",
+       "105", "20"},
+      {"without a length", "opacity",
+       "<set id='b' attributeName='opacity' to='0' begin='0s;a.begin' dur='2s'/>"
+       "<set id='a' attributeName='opacity' to='0.5' begin='0s;5s' dur='2s'/>"
+       "<animate attributeName='opacity' to='1' dur='2s' repeatCount='0.5' fill='freeze'/>",
+       "0.75", "0"},
+  };
+  for (const Case& test : kCases) {
+    SCOPED_TRACE(test.name);
+    auto document = parseSVGWithExperimental(
+        "<svg xmlns='http://www.w3.org/2000/svg'><rect id='r' x='0' opacity='0'>" +
+        std::string(test.animations) + "</rect></svg>");
+    for (const auto& [time, expected] :
+         {std::pair(1.0, test.frozen), std::pair(5.5, test.restarted),
+          std::pair(8.0, test.frozen)}) {
+      SCOPED_TRACE(time);
+      EXPECT_THAT(getAnimatedValue(document, "#r", std::string(test.attribute), time),
+                  testing::Optional(testing::StrEq(expected)));
+    }
+  }
+}
+
+// `a` starts `b`, which starts `c`. A later restart of `b` changes nothing for `a` and `c`.
+TEST(SVGAnimateElement, IndirectDependentKeepsPriorityAfterRestartBetween) {
+  auto document = parseSVGWithExperimental(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg"><rect id="r">
+      <set id="c" attributeName="width" to="10" begin="b.begin" restart="never"/>
+      <set id="b" attributeName="y" to="1" begin="a.begin;3s"/>
+      <set id="a" attributeName="width" to="20" begin="0s"/>
+    </rect></svg>)svg");
+  for (const double time : {1.0, 4.0}) {
+    SCOPED_TRACE(time);
+    EXPECT_THAT(getAnimatedValue(document, "#r", "width", time),
+                testing::Optional(testing::StrEq("10")));
   }
 }
 

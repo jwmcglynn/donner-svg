@@ -723,6 +723,14 @@ private:
   void skipUndrawnMarkerContent(RenderingInstanceView& view, Registry& registry,
                                 const components::RenderingInstanceComponent& instance,
                                 bool filterHidesElement, bool cullDraw);
+  /// Draws a shape with \p paint like \ref drawPathWithPaintOrder. Dashes that are too fine to see
+  /// become a solid stroke with their mean coverage, see \ref ReplaceFineDashes. Leaves \p paint
+  /// set.
+  void drawPathWithFineDashes(RenderingInstanceView& view, Registry& registry,
+                              const components::RenderingInstanceComponent& instance,
+                              const components::ComputedPathComponent& path,
+                              const components::ComputedStyleComponent& style,
+                              const PaintParams& paint);
   /// Draw a shape's fill, stroke, and markers honoring the resolved `paint-order`
   /// property. `paint` is the shape's resolved paint state; `drawFillComponent` /
   /// `drawStrokeComponent` are toggled per pass so a single shape draw emits one

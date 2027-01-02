@@ -1538,19 +1538,22 @@ bool HasAuthorStyleRule(const svg::SVGElement& element) {
   });
 }
 
-bool MatchedAuthorRuleDeclaresStrokeWidth(const svg::SVGElement& element) {
+/// Whether an author stylesheet rule that matches @p element sets @p property, or @p ifUnknown if
+/// the rules are too many to check.
+bool MatchedAuthorRuleSets(const svg::SVGElement& element, std::string_view property,
+                           bool ifUnknown) {
   svg::SVGStyleQueryBudget budget;
   const auto matchedSelectors = svg::CollectMatchedStyleSelectors(element, &budget);
   if (budget.rejected) {
-    return true;
+    return ifUnknown;
   }
   for (const svg::SVGMatchedStyleSelector& selector : matchedSelectors) {
     if (selector.isUserAgentStylesheet) {
       continue;
     }
     for (const svg::SVGMatchedStyleDeclaration& decl : selector.declarations) {
-      if (std::find(decl.affectedProperties.begin(), decl.affectedProperties.end(),
-                    "stroke-width") != decl.affectedProperties.end()) {
+      if (std::find(decl.affectedProperties.begin(), decl.affectedProperties.end(), property) !=
+          decl.affectedProperties.end()) {
         return true;
       }
     }
@@ -1572,7 +1575,8 @@ Lengthd AuthoredOrComputedStrokeWidth(const svg::SVGElement& element,
   if (specified->strokeWidth.specificity.isStyleAttribute()) {
     return *stored;
   }
-  return MatchedAuthorRuleDeclaresStrokeWidth(element) ? computedWidth : *stored;
+  return MatchedAuthorRuleSets(element, "stroke-width", /*ifUnknown=*/true) ? computedWidth
+                                                                            : *stored;
 }
 
 /// A `<g>` whose attributes alone say a child can be lifted out of it: it carries only structural
@@ -2816,8 +2820,24 @@ void EditorApp::setSelection(std::vector<svg::SVGElement> elements) {
 
 namespace {
 
+/// Whether `style` or a stylesheet rule keeps \p element drawn, whatever its `display` attribute
+/// says.
+bool IsDisplayedByCss(const svg::SVGElement& element) {
+  const auto& display = element.getComputedStyle().display;
+  // INVARIANT: Leave out an animation. Its value can end, and then the attribute counts.
+  if (!display.isSpecified() || display.getOr(svg::Display::Inline) == svg::Display::None ||
+      display.specificity == css::Specificity::Animation()) {
+    return false;
+  }
+  // INVARIANT: A rule without specificity, such as one for `*`, looks like the attribute here, but
+  // it wins over the attribute.
+  return display.specificity > css::Specificity() ||
+         (display.specificity == css::Specificity() &&
+          MatchedAuthorRuleSets(element, "display", /*ifUnknown=*/false));
+}
+
 /// The `display` attribute of \p element that Show can restore, or nullopt if there is none or if
-/// it hides the element: `none`, or `contents` on an element that cannot show its content.
+/// its value hides the element.
 std::optional<std::string> DisplayToRestore(const svg::SVGElement& element) {
   const std::optional<RcString> attribute = element.getAttribute("display");
   if (!attribute.has_value()) {
@@ -2826,10 +2846,12 @@ std::optional<std::string> DisplayToRestore(const svg::SVGElement& element) {
 
   svg::PropertyRegistry parsed;
   std::ignore = parsed.parsePresentationAttribute("display", *attribute);
-  std::optional<svg::Display> display = parsed.display.get();
-  if (display == svg::Display::Contents) {
-    display = element.getComputedStyle().display.get();
-  }
+  const svg::Display* value = parsed.display.getStoredValue();
+  // INVARIANT: Ask the computed style only for `contents`, which hides a shape but not a group, and
+  // for values such as `inherit`. For others, it can be `none` because of `style` or a rule.
+  const bool dependsOnElement = value == nullptr || *value == svg::Display::Contents;
+  const svg::Display display =
+      dependsOnElement ? element.getComputedStyle().display.getOr(svg::Display::Inline) : *value;
   return display == svg::Display::None ? std::nullopt : std::optional(std::string(*attribute));
 }
 
@@ -2857,6 +2879,12 @@ void EditorApp::setElementVisible(svg::SVGElement element, bool visible) {
                    [&element](const auto& entry) { return entry.first == element; });
 
   if (!visible) {
+    // INVARIANT: Write nothing if the attribute cannot hide the element. Its eye stays open, so
+    // Show is not offered, and only Undo could take the attribute away.
+    if (IsDisplayedByCss(element)) {
+      return;
+    }
+
     // INVARIANT: Capture the `display` value of the author before it is overwritten, so that Show
     // can restore it, and replace the value of an earlier Hide.
     std::optional<std::string> capturedValue = DisplayToRestore(element);
@@ -2870,19 +2898,17 @@ void EditorApp::setElementVisible(svg::SVGElement element, bool visible) {
     return;
   }
 
-  // INVARIANT: Without a captured value, Show must write `inline`. Keep the entry, because Show can
-  // be undone, and the next Show must restore the same value.
-  if (entryIt != hiddenElementAuthorDisplay_.end()) {
-    const std::optional<std::string> authorDisplay = entryIt->second;
-    if (authorDisplay.has_value()) {
-      recordUndoStepFromHere("Show layer", selection_);
-      applyMutation(EditorCommand::SetAttributeCommand(element, "display", *authorDisplay));
-      return;
-    }
-  }
-
+  // INVARIANT: Keep the entry, because Show can be undone, and the next Show must restore the same
+  // value.
+  std::optional<std::string> restoredValue =
+      entryIt != hiddenElementAuthorDisplay_.end() ? entryIt->second : DisplayToRestore(element);
   recordUndoStepFromHere("Show layer", selection_);
-  applyMutation(EditorCommand::SetAttributeCommand(element, "display", "inline"));
+  if (restoredValue.has_value()) {
+    applyMutation(
+        EditorCommand::SetAttributeCommand(element, "display", std::move(*restoredValue)));
+  } else {
+    applyMutation(EditorCommand::RemoveAttributeCommand(element, "display"));
+  }
 }
 
 void EditorApp::deselectElementAndDescendants(svg::SVGElement element) {

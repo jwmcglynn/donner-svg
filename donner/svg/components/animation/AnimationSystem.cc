@@ -8,6 +8,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <tuple>
 #include <unordered_set>
 #include <vector>
 
@@ -128,6 +129,7 @@ struct AnimationSamplePosition {
   double iteration = 0;
   double sampleTime = 0;
   double beginTime = 0;
+  std::size_t activationRank = 0;
   bool repeatingContentEnded = false;
   AnimationPhase phase = AnimationPhase::Before;
 };
@@ -178,8 +180,18 @@ std::optional<AnimationSamplePosition> SamplePositionAtTime(const AnimationState
       .iteration = iteration,
       .sampleTime = cappedTime,
       .beginTime = selected->begin,
+      .activationRank = selected->activationRank,
       .repeatingContentEnded = sampleTime >= selected->begin + selected->repeatDuration,
       .phase = phase};
+}
+
+/// Whether \p first has a lower priority than \p second, which are both an
+/// \ref AnimationSamplePosition or an \ref AnimationStateComponent. See
+/// https://www.w3.org/TR/2001/REC-smil-animation-20010904/#AnimationSandwichModel
+template <typename Activation>
+bool ActivatesBefore(const Activation& first, const Activation& second) {
+  return std::tie(first.beginTime, first.activationRank) <
+         std::tie(second.beginTime, second.activationRank);
 }
 
 bool IsPartialFrozenToOnly(const AnimationSamplePosition& sample,
@@ -283,12 +295,6 @@ Entity ResolveAuthoredAnimationTarget(Registry& registry, Entity entity,
   }
   return resolveTargetByHrefOrParent(registry, entity, std::string(std::string_view(*href)),
                                      budget);
-}
-
-/// Whether an empty string is a value of \p attribute, rather than the absence of a value.
-bool AcceptsEmptyValue(std::string_view attribute) {
-  return attribute == "href" || attribute == "xlink:href" || attribute == "result" ||
-         attribute == "d" || attribute == "gradientTransform" || attribute == "patternTransform";
 }
 
 bool IsValidAnimateMotionTarget(const Registry& registry, Entity target) {
@@ -449,15 +455,8 @@ std::optional<std::vector<FrozenLowerLayer>> CollectFrozenLowerLayers(
     Registry& registry, std::span<const Entity> documentAnimations, Entity upperAnimation,
     const AnimationSamplePosition& upperSample, Entity target, std::string_view attribute,
     bool contextualOnly, AnimationResourceBudget& budget) {
-  const auto upperOrder =
-      std::find(documentAnimations.begin(), documentAnimations.end(), upperAnimation);
-  if (upperOrder == documentAnimations.end()) {
-    return std::vector<FrozenLowerLayer>{};
-  }
-
   std::vector<FrozenLowerLayer> result;
-  for (auto it = documentAnimations.begin(); it != documentAnimations.end(); ++it) {
-    const Entity entity = *it;
+  for (const Entity entity : documentAnimations) {
     if (entity == upperAnimation || !budget.reserveReferenceWork(attribute.size() + 1)) {
       if (budget.rejected()) {
         return std::nullopt;
@@ -481,15 +480,14 @@ std::optional<std::vector<FrozenLowerLayer>> CollectFrozenLowerLayers(
     }
     const auto sample = SamplePositionAtTime(state, registry.get<AnimationTimingComponent>(entity),
                                              upperSample.sampleTime);
-    if (!sample || sample->beginTime > upperSample.beginTime ||
-        (sample->beginTime == upperSample.beginTime && it >= upperOrder)) {
+    if (!sample || !ActivatesBefore(*sample, upperSample)) {
       continue;
     }
     result.push_back(FrozenLowerLayer{
         .entity = entity, .sample = *sample, .set = set, .value = value, .transform = transform});
   }
-  std::stable_sort(result.begin(), result.end(), [](const auto& first, const auto& second) {
-    return first.sample.beginTime < second.sample.beginTime;
+  std::sort(result.begin(), result.end(), [](const auto& first, const auto& second) {
+    return ActivatesBefore(first.sample, second.sample);
   });
   return result;
 }
@@ -584,7 +582,7 @@ std::optional<UnderlyingValue> RebuildFrozenUnderlyingValue(
     if (!sampled) {
       continue;
     }
-    if (sampled->second.empty() && !AcceptsEmptyValue(sampled->first)) {
+    if (sampled->second.empty() && !AcceptsEmptyAnimationValue(sampled->first)) {
       continue;
     }
     if (!budget.reserveOutput(sampled->second.size())) {
@@ -667,7 +665,7 @@ std::optional<std::pair<std::string, std::string>> SampleOrdinaryOverride(
                                 transformComp, underlying, context, &budget);
   }
   auto motionSample = SampleAnimationMotion(registry, entity, *motionComp, sample.progress,
-                                            sample.iteration, budget);
+                                            sample.iteration, context, budget);
   std::string& motion = motionSample.transform;
   const auto [base, inserted] = motionBases.tryEmplace(target, underlying);
   const std::string& prefix = motionSample.additive ? underlying : base->second;
@@ -686,7 +684,7 @@ bool StoreAnimationOverride(Registry& registry, Entity target,
   if (!sampled) {
     return true;
   }
-  if (sampled->second.empty() && !AcceptsEmptyValue(sampled->first)) {
+  if (sampled->second.empty() && !AcceptsEmptyAnimationValue(sampled->first)) {
     return true;
   }
   if (!budget.reserveOutput(sampled->second.size())) {
@@ -785,8 +783,7 @@ void ClearSampledAnimationValues(Registry& registry, VectorSet<Entity>* invalida
 }
 
 void PublishContextualRecipes(Registry& registry, ContextualRecipes& recipes,
-                              const AnimationResourceBudget& budget,
-                              VectorSet<Entity>& invalidatedText) {
+                              AnimationResourceBudget& budget, VectorSet<Entity>& invalidatedText) {
   if (budget.rejected()) {
     return;
   }
@@ -797,6 +794,7 @@ void PublishContextualRecipes(Registry& registry, ContextualRecipes& recipes,
       hasPathLength |= attribute == "pathLength";
       const auto recipe = ContextualLengthRecipe::Create(std::move(samples));
       if (!recipe) {
+        budget.reject();
         ClearSampledAnimationValues(registry, &invalidatedText);
         return;
       }
@@ -967,30 +965,59 @@ bool CommitAnimationEvents(Registry& registry, std::vector<PendingAnimationEvent
   return !pending.empty();
 }
 
-}  // namespace
+/// Whether the name of \p entity itself is in the SVG namespace.
+bool HasSvgName(Registry& registry, Entity entity, const donner::components::TreeComponent& tree) {
+  const RcString& prefix = tree.tagName().namespacePrefix;
+  const auto uri = registry.ctx().get<xml::components::XMLNamespaceContext>().getNamespaceUri(
+      registry, entity, prefix);
+  return uri ? *uri == xml::components::kSvgNamespaceUri : prefix.empty();
+}
 
-bool IsAnimationInSvgNamespace(Registry& registry, Entity entity) {
-  const auto& namespaces = registry.ctx().get<xml::components::XMLNamespaceContext>();
-  for (std::size_t depth = 0; depth < 4096; ++depth) {
-    const auto* tree = registry.try_get<donner::components::TreeComponent>(entity);
-    if (!tree) {
-      return false;
+/// \ref IsAnimationInSvgNamespace that, unless \p results is null, ends at an element in it and
+/// adds the elements before that one.
+bool FindInSvgNamespace(Registry& registry, Entity entity, SvgNamespaceResults* results) {
+  std::vector<Entity> asked;
+  const auto finish = [&](bool result) {
+    for (const Entity element : asked) {
+      results->emplace(element, result);
     }
-    const auto uri = namespaces.getNamespaceUri(registry, entity, tree->tagName().namespacePrefix);
-    if ((uri && *uri != "http://www.w3.org/2000/svg") ||
-        (!uri && !tree->tagName().namespacePrefix.empty())) {
-      return false;
+    return result;
+  };
+  for (std::size_t depth = 0; depth < 4096; ++depth) {
+    if (results != nullptr) {
+      if (const auto it = results->find(entity); it != results->end()) {
+        return finish(it->second);
+      }
+      asked.push_back(entity);
+    }
+    const auto* tree = registry.try_get<donner::components::TreeComponent>(entity);
+    if (!tree || !HasSvgName(registry, entity, *tree)) {
+      return finish(false);
     }
     if (tree->parent() == entt::null) {
-      return true;
+      return finish(true);
     }
     entity = tree->parent();
   }
   return false;
 }
 
+}  // namespace
+
+bool IsAnimationInSvgNamespace(Registry& registry, Entity entity) {
+  return FindInSvgNamespace(registry, entity, /*results=*/nullptr);
+}
+
+bool CanAnimationRun(Registry& registry, Entity animation, SvgNamespaceResults& results) {
+  // SPEC: SVG Animations Level 2, conditional processing: failed tests never trigger.
+  return HasSvgNamespace(registry, animation) &&
+         AnimationConditionalProcessingPasses(registry, animation) &&
+         FindInSvgNamespace(registry, animation, &results);
+}
+
 bool CollectAnimationEntity(Registry& registry, Entity current, AnimationCollectionMode mode,
-                            std::size_t& declarations, std::vector<Entity>& result) {
+                            std::size_t& declarations, SvgNamespaceResults& namespaces,
+                            std::vector<Entity>& result) {
   if (!registry.any_of<SetAnimationComponent, AnimateValueComponent, AnimateTransformComponent,
                        AnimateMotionComponent>(current)) {
     return true;
@@ -999,9 +1026,7 @@ bool CollectAnimationEntity(Registry& registry, Entity current, AnimationCollect
     result.resize(AnimationResourceBudget::kMaximumAnimations + 1, entt::null);
     return false;
   }
-  // SPEC: SVG Animations Level 2, conditional processing: failed tests never trigger.
-  if (HasSvgNamespace(registry, current) && IsAnimationInSvgNamespace(registry, current) &&
-      AnimationConditionalProcessingPasses(registry, current)) {
+  if (CanAnimationRun(registry, current, namespaces)) {
     result.push_back(current);
   } else if (mode == AnimationCollectionMode::DiscardExcludedState) {
     registry.remove<AnimationStateComponent>(current);
@@ -1044,8 +1069,9 @@ std::vector<Entity> CollectAnimationEntities(Registry& registry, AnimationCollec
   Entity current = root;
   std::size_t visited = 0;
   std::size_t declarations = 0;
+  SvgNamespaceResults namespaces;
   while (current != entt::null && ++visited <= 1024 * 1024) {
-    if (!CollectAnimationEntity(registry, current, mode, declarations, result)) {
+    if (!CollectAnimationEntity(registry, current, mode, declarations, namespaces, result)) {
       break;
     }
     current = NextAnimationTraversalEntity(registry, current, root);
@@ -1213,12 +1239,13 @@ void AnimationSystem::advance(Registry& registry, double documentTime,
   auto animations =
       CollectAnimationEntities(registry, AnimationCollectionMode::DiscardExcludedState);
   if (!ResolveAnimationTimeline(registry, animations, documentTime, resourceBudget)) {
+    resourceBudget.rejectTimeline();
     return;
   }
   const std::vector<Entity> documentAnimations = animations;
-  std::stable_sort(animations.begin(), animations.end(), [&](Entity first, Entity second) {
-    return registry.get<AnimationStateComponent>(first).beginTime <
-           registry.get<AnimationStateComponent>(second).beginTime;
+  std::sort(animations.begin(), animations.end(), [&](Entity first, Entity second) {
+    return ActivatesBefore(registry.get<AnimationStateComponent>(first),
+                           registry.get<AnimationStateComponent>(second));
   });
   std::stable_partition(animations.begin(), animations.end(), [&](Entity entity) {
     return !registry.all_of<AnimateMotionComponent>(entity);

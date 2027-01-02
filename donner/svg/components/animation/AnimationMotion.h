@@ -6,6 +6,7 @@
 #include "donner/base/EcsRegistry.h"
 #include "donner/svg/components/animation/AnimateMotionComponent.h"
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
+#include "donner/svg/components/animation/AnimationValueMath.h"
 
 namespace donner::svg::components {
 
@@ -21,11 +22,13 @@ struct SampledAnimationMotion {
  * @param motion Authored motion attributes.
  * @param progress Normalized simple time.
  * @param iteration Completed repeat count.
+ * @param context Target that relative lengths refer to.
  * @param budget Shared per-frame geometry budget.
  * @return Sampled transform and composition mode; an empty transform denotes invalid motion.
  */
 SampledAnimationMotion SampleAnimationMotion(Registry& registry, Entity entity,
                                              const AnimateMotionComponent& motion, double progress,
-                                             double iteration, AnimationResourceBudget& budget);
+                                             double iteration, const AnimationValueContext& context,
+                                             AnimationResourceBudget& budget);
 
 }  // namespace donner::svg::components

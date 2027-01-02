@@ -1160,6 +1160,21 @@ bool FilterResolvesAgainstObjectBounds(Registry& registry,
   });
 }
 
+/// Whether a filter that \p entity refers to lacks an animation because of a limit.
+bool LacksFilterAnimation(Registry& registry, Entity entity) {
+  const auto* instance = registry.try_get<components::RenderingInstanceComponent>(entity);
+  if (!instance || !instance->resolvedFilter.has_value()) {
+    return false;
+  }
+  return std::ranges::any_of(
+      collectFilterStages(registry, *instance->resolvedFilter).stages, [&](const auto& stage) {
+        const auto* reference = std::get_if<ResolvedReference>(&stage);
+        const auto* computed =
+            reference ? registry.try_get<components::ComputedFilterComponent>(*reference) : nullptr;
+        return computed != nullptr && computed->lacksAnimation;
+      });
+}
+
 /// Populate per-node font metrics for a resolved filter stage.
 void AssignStageFontMetrics(Registry& registry, components::FilterGraph& graph,
                             const Box2d& viewBox, const FontMetrics& fontMetrics) {
@@ -2113,7 +2128,8 @@ void RendererDriver::prepareFilterGraphs(Registry& registry, std::span<const Ent
   for (const Entity entity : filtered) {
     const std::uint64_t refusalsBefore = cssMaskWorkBudget_->refusals;
     const bool prepared = prepareFilterGraph(registry, entity);
-    if (!prepared || cssMaskWorkBudget_->refusals != refusalsBefore) {
+    if (!prepared || cssMaskWorkBudget_->refusals != refusalsBefore ||
+        LacksFilterAnimation(registry, entity)) {
       filters_->withLostContent.insert(entity);
     } else {
       filters_->withLostContent.erase(entity);
