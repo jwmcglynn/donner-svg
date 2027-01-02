@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Prints the remote-execution priority of a build: the older a build is, the sooner it runs.
 
-Builds that share the remote executor and send equal priorities share every scarce worker, so all
-of them finish late together. With a priority that falls with the start time, the oldest build gets
-a free worker first and younger builds fill the rest, so no worker stays idle for the order.
+Among builds that send equal priorities to the remote executor nothing says which one goes first, so
+an old build can wait behind a younger one or share every scarce worker with it. With a priority
+that falls with the start time, the oldest build gets a free worker first and younger builds fill
+the rest, so no worker stays idle for the order.
 
 The scheduler runs a higher number sooner, accepts 0 to 2147483647 and never stops a running
 action (see "Remote-execution queue priority convention" in .bazelrc). The number is a band plus
