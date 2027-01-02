@@ -27,6 +27,7 @@ import {
   kOrderingDrag,
   orderingTrajectoryRegion,
 } from "./drag-ordering";
+import { dragPressNear, expectSelectionAndIdle } from "./editor-idle";
 import { dragStream, pointerClick, waitForAppliedPointer } from "./gesture-streams";
 import { expectSampleThumbnailsToSettle } from "./sample-thumbnail-settle";
 import { scaledMs } from "./test-timing";
@@ -390,6 +391,18 @@ async function interactionStats(page: Page): Promise<unknown> {
   );
 }
 
+/** Wait until the running probe has taken three more samples, and at least `minimumSamples`. */
+async function sampleTheIdleEditor(page: Page, minimumSamples: number): Promise<void> {
+  await expectSelectionAndIdle(page, "the editor must present the end of the drag");
+  const samples = () => page.evaluate(() => window.__donnerCompositedProbe?.samples.length ?? 0);
+  const expected = Math.max(minimumSamples, await samples() + 3);
+  await expect.poll(samples, {
+    message: "the running probe must sample the editor after the drag",
+    timeout: scaledMs(5_000),
+    intervals: [16, 25, 50, 100],
+  }).toBeGreaterThanOrEqual(expected);
+}
+
 function assertProbeUsable(result: CompositedProbeResult, minimumSamples: number): void {
   expect(
     result.samples.length,
@@ -571,8 +584,13 @@ test.describe("composited drag invariants", () => {
 
     await pointerClick(page, target);
     await expect.poll(() => selectedCount(page)).toBeGreaterThan(0);
-    await page.waitForTimeout(scaledMs(800));
-    await page.mouse.move(target.x, target.y);
+    await expectSelectionAndIdle(page, "the select click must be finished before the drag");
+    const press = dragPressNear(target);
+    await page.mouse.move(press.x, press.y);
+    await waitForAppliedPointer(page, press, {
+      timeoutMs: scaledMs(5_000),
+      message: "drag start",
+    });
     await page.mouse.down();
     await expect.poll(async () =>
       page.evaluate(() =>
@@ -580,8 +598,8 @@ test.describe("composited drag invariants", () => {
           .__donnerInteractionStats?.dragging ?? false
       )
     ).toBe(true);
-    await page.mouse.move(target.x + 50, target.y + 30);
-    await waitForAppliedPointer(page, { x: target.x + 50, y: target.y + 30 }, {
+    await page.mouse.move(press.x + 50, press.y + 30);
+    await waitForAppliedPointer(page, { x: press.x + 50, y: press.y + 30 }, {
       timeoutMs: scaledMs(5_000),
       message: "drag endpoint",
     });
@@ -596,7 +614,7 @@ test.describe("composited drag invariants", () => {
       (window as unknown as { __dragDistanceProbe?: Array<{ x: number; y: number }> })
         .__dragDistanceProbe ?? []
     );
-    expect(moves.at(-1)).toEqual({ x: target.x + 50, y: target.y + 30 });
+    expect(moves.at(-1)).toEqual({ x: press.x + 50, y: press.y + 30 });
 
     let finalBlue: ReturnType<typeof readEditorPixelBoundsFromPng> = null;
     await expect.poll(async () => {
@@ -611,7 +629,7 @@ test.describe("composited drag invariants", () => {
     }, { timeout: scaledMs(10_000) }).toBeGreaterThan(initialBlue.minX + 30);
     console.log(
       `drag-distance-evidence ${
-        JSON.stringify({ viewport, target, moves, initialBlue, finalBlue })
+        JSON.stringify({ viewport, press, moves, initialBlue, finalBlue })
       }`,
     );
     expect(finalBlue).not.toBeNull();
@@ -642,10 +660,9 @@ test.describe("composited drag invariants", () => {
       timeout: scaledMs(5_000),
       intervals: [16, 25, 50, 100],
     }).toBeGreaterThan(0);
-    // Let the select click's own frame finish before pressing again. A press
-    // that arrives while the click is still buffered is consumed as part of it
-    // and the drag never starts.
-    await page.waitForTimeout(scaledMs(800));
+    // A press that arrives while the click is still buffered is consumed as part of it and the drag
+    // never starts.
+    await expectSelectionAndIdle(page, "the select click must be finished before the drag");
 
     // Measure the fixture's only blue object inside one fixed region that bounds the complete
     // sinusoidal trajectory. The fixed crop cannot follow the pointer and hide a stale frame.
@@ -673,7 +690,8 @@ test.describe("composited drag invariants", () => {
       colorMask: "basic-blue",
     });
     await startCompositedProbe(page);
-    const stream = await dragStream(page, target, {
+    const press = dragPressNear(target);
+    const stream = await dragStream(page, press, {
       durationMs: scaledMs(1_800),
       dx: kOrderingDrag.dx,
       dy: kOrderingDrag.dy,
@@ -681,7 +699,8 @@ test.describe("composited drag invariants", () => {
       reversals: kOrderingDrag.reversals,
       reversalAmplitudePx: kOrderingDrag.reversalAmplitudePx,
     });
-    await page.waitForTimeout(scaledMs(400));
+    // An old frame can still come after the last move. The probe has to see the picture that stays.
+    await sampleTheIdleEditor(page, kMinimumProbeSamples);
     const result = await stopCompositedProbe(page, test.info(), stream);
 
     assertProbeUsable(result, kMinimumProbeSamples);
@@ -691,7 +710,7 @@ test.describe("composited drag invariants", () => {
       ? judgeReadbacks({
         samples: result.samples,
         drawnDragPositions: result.drawnDragPositions,
-        press: target,
+        press,
         trace: stream.trace,
         readbackScale: {
           x: measurement.sampleWidth / (sampleBox?.cssWidth ?? measurement.width),
@@ -815,17 +834,16 @@ test.describe("composited drag invariants", () => {
       timeout: scaledMs(5_000),
       intervals: [16, 25, 50, 100],
     }).toBeGreaterThan(0);
-    // Let the select click's own frame finish before pressing again. A press
-    // that arrives while the click is still buffered is consumed as part of it
-    // and the drag never starts.
-    await page.waitForTimeout(scaledMs(800));
-    await page.waitForTimeout(scaledMs(300));
-    const stream = await dragStream(page, stem, {
+    // A press that arrives while the click is still buffered is consumed as part of it and the drag
+    // never starts.
+    await expectSelectionAndIdle(page, "the select click must be finished before the drag");
+    const stream = await dragStream(page, dragPressNear(stem), {
       durationMs: scaledMs(1_200),
       dx: -120,
       dy: -60,
       hz: 90,
     });
+    await sampleTheIdleEditor(page, kMinimumProbeSamples);
     const result = await stopCompositedProbe(page, test.info(), stream);
 
     assertProbeUsable(result, kMinimumProbeSamples);
@@ -875,10 +893,9 @@ test.describe("composited drag invariants", () => {
       timeout: scaledMs(5_000),
       intervals: [16, 25, 50, 100],
     }).toBeGreaterThan(0);
-    // Let the select click's own frame finish before pressing again. A press
-    // that arrives while the click is still buffered is consumed as part of it
-    // and the drag never starts.
-    await page.waitForTimeout(scaledMs(800));
+    // A press that arrives while the click is still buffered is consumed as part of it and the drag
+    // never starts.
+    await expectSelectionAndIdle(page, "the select click must be finished before the drag");
 
     // Sample only the letter and the corridor it travels through: over the
     // whole artboard the stationary majority of the document pins the centroid
@@ -897,7 +914,7 @@ test.describe("composited drag invariants", () => {
       minColorSpread: 60,
     });
     await startCompositedProbe(page);
-    const stream = await dragStream(page, stem, {
+    const stream = await dragStream(page, dragPressNear(stem), {
       durationMs: scaledMs(browserName === "firefox" ? 2_800 : 1_800),
       dx: -160,
       dy: -80,
@@ -956,10 +973,9 @@ test.describe("composited drag invariants", () => {
       timeout: scaledMs(5_000),
       intervals: [16, 25, 50, 100],
     }).toBeGreaterThan(0);
-    // Let the select click's own frame finish before pressing again. A press
-    // that arrives while the click is still buffered is consumed as part of it
-    // and the drag never starts.
-    await page.waitForTimeout(scaledMs(800));
+    // A press that arrives while the click is still buffered is consumed as part of it and the drag
+    // never starts.
+    await expectSelectionAndIdle(page, "the select click must be finished before the drag");
 
     await installCompositedProbe(page, {
       sampleRegionCss: letterTravelRegion(stem, -120 - 110, -60 - 55),
@@ -975,7 +991,7 @@ test.describe("composited drag invariants", () => {
       minColorSpread: 60,
     });
     await startCompositedProbe(page);
-    const stream = await dragStream(page, stem, {
+    const stream = await dragStream(page, dragPressNear(stem), {
       durationMs: scaledMs(2_400),
       dx: -120,
       dy: -60,
@@ -1050,10 +1066,6 @@ test.describe("composited drag invariants", () => {
       timeout: scaledMs(5_000),
       intervals: [16, 25, 50, 100],
     }).toBeGreaterThan(0);
-    // Let the select click's own frame finish before pressing again. A press
-    // that arrives while the click is still buffered is consumed as part of it
-    // and the drag never starts.
-    await page.waitForTimeout(scaledMs(800));
 
     // Poll rather than sleep: the outline may arrive with the next presented
     // frame on one engine and immediately on another, and a fixed wait would

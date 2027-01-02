@@ -471,6 +471,7 @@ filegroup(
         "composited-probe.ts",
         "flat-capture-retake.mjs",
         "drag-ordering.ts",
+        "editor-idle.ts",
         "gesture-streams.ts",
         "sample-thumbnail-settle.ts",
         "surface-frame-probe.ts",

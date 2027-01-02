@@ -42,6 +42,7 @@ const {
   kFailureEvidenceBudgetMs,
   kFailureEvidenceStepMs,
   kUnavailableCanvasAccount,
+  readEditorBackgroundCoverage,
   readEditorPixelBoundsFromPng,
   readEditorResizePixelBounds,
   scoredFrameIsStable,
@@ -1125,4 +1126,44 @@ test("cropLocalCssPng crops clip-local CSS regions independently of viewport ori
     () => cropLocalCssPng(png, clipWithViewportOffset, { x: -1, y: 0, width: 10, height: 10 }),
     /outside the captured screenshot/,
   );
+});
+
+// The zoom storm of the browser spec passes when this count is zero, so no pixel that the document
+// draws may count as editor background.
+test("the Splash coverage probe counts editor background, not document pixels", async () => {
+  // The Donner Splash at its natural fit: the region starts above the top edge of the artboard.
+  const region = { x: 438, y: 128, width: 360, height: 300 };
+  const kOverhangRows = 77;
+  const kPaneBackdrop = [44, 47, 56];
+  const kAntialiasedEdge = [29, 31, 43];
+  // Two dark tones of the artboard, the two checkerboard tones and a yellow of the letters.
+  const kDocumentTones = [[13, 15, 29], [16, 19, 30], [40, 40, 40], [60, 60, 60], [250, 200, 60]];
+  // The art has a few pixels that differ from the backdrop by one step.
+  const kNearBackdrop = [44, 47, 57];
+  const image = new PNG({ width: region.width, height: region.height });
+  for (let y = 0; y < region.height; ++y) {
+    for (let x = 0; x < region.width; ++x) {
+      let color = kDocumentTones[Math.floor(x / 72)];
+      if (y < kOverhangRows) color = kPaneBackdrop;
+      else if (y === kOverhangRows) color = kAntialiasedEdge;
+      else if (y === region.height - 1) color = kNearBackdrop;
+      image.data.set([...color, 255], (y * region.width + x) * 4);
+    }
+  }
+  const clips = [];
+  const page = {
+    screenshot: async ({ clip }) => {
+      clips.push(clip);
+      return PNG.sync.write(image);
+    },
+  };
+
+  const stats = await readEditorBackgroundCoverage(page, region);
+  const census = JSON.stringify(stats.census);
+  assert.deepEqual(clips, [region]);
+  assert.equal(stats.samples, region.width * region.height);
+  assert.equal(stats.editorBackgroundPixels, region.width * kOverhangRows, census);
+  // All rows below the edge, without the last one. Each of the five tones counts.
+  const documentRows = region.height - kOverhangRows - 2;
+  assert.equal(stats.documentPixels, region.width * documentRows, census);
 });

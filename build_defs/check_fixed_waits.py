@@ -125,7 +125,6 @@ BACKLOG = {
     "donner/editor/wasm/EditorSchedulerProbe.cc": 1,
     "donner/editor/wasm/tests/browser-presentation-regression.spec.ts": 8,
     "donner/editor/wasm/tests/browser-watchdog.spec.mjs": 7,
-    "donner/editor/wasm/tests/composited-drag-invariants.spec.ts": 8,
     "donner/editor/wasm/tests/composited-probe-evidence.mjs": 1,
     "donner/editor/wasm/tests/drag-input-stream.mjs": 1,
     "donner/editor/wasm/tests/gesture-streams.ts": 3,
