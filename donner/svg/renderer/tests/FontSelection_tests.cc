@@ -1871,6 +1871,9 @@ public:
     return runs.empty() ? std::vector<TextGlyph>() : runs[0].glyphs;
   }
 
+  /// The face that Donner brings along, used when no listed face fits.
+  FontHandle builtInFace() { return fontManager_.fallbackFont(); }
+
   static constexpr double kFontSize = 32.0;
 
 private:
@@ -1950,12 +1953,21 @@ TEST(FontSelection, AMarkOfAnotherFaceTurnsWithItsRotatedBase) {
 }
 
 TEST(FontSelection, AClusterThatThePrimaryFaceDrawsIsNotSplit) {
-  // The listed faces have one character of the cluster each. The built-in face, which is the
-  // primary one here because neither listed face has a space, draws all of it.
+  DONNER_SKIP_UNLESS_FULL_TEXT_BUILT_IN();
+  // No face has U+0338. The first listed face has `=`, and Yellowtail, which is the primary face
+  // because it has the space, has U+2260, which is the same as the whole cluster.
+  SharedClusterFontSet fonts({"NotoSansMalayalam-Regular.ttf", U'='}, {"Yellowtail-Regular.ttf"});
+  EXPECT_THAT(
+      fonts.layOut("=\u0338"),
+      ElementsAre(AllOf(IsDrawnGlyph(), Field("font", &TextGlyph::font, Eq(FontHandle())))));
+}
+
+TEST(FontSelection, AClusterThatOnlyTheBuiltInFaceCoversIsNotSplit) {
+  // The listed faces have one character of the cluster each, and the built-in face has both.
   SharedClusterFontSet fonts({"NotoSerif-Regular.ttf", U'e'}, {"NotoSans-Regular.ttf", 0x0301});
   EXPECT_THAT(fonts.layOut("e\u0301"),
               AllOf(testing::Not(testing::IsEmpty()), Each(IsDrawnGlyph()),
-                    Each(Field("font", &TextGlyph::font, Eq(FontHandle())))));
+                    Each(Field("font", &TextGlyph::font, Eq(fonts.builtInFace())))));
 }
 
 TEST(FontSelection, TheBuiltInFaceComposesAClusterThatNoFaceCovers) {
@@ -1977,6 +1989,10 @@ TEST(FontSelection, AMarkOfAnotherFaceGetsNoDottedCircle) {
   EXPECT_THAT(fonts.layOut("q\u0901"), ElementsAre(IsDrawnGlyph(), IsDrawnGlyph()));
 }
 
+/// A font of 26 KB without letters or marks. The tests below load up to 150 copies of it.
+constexpr const char* kSmallEmojiFont =
+    "case-scoped/text/color-font/svg-font/TwitterColorEmoji.subset.ttf";
+
 /// A font manager with a face that covers no Latin letters as "Primary", \p decoys more such faces,
 /// Yellowtail as "Covering", and Noto Sans Arabic as "Marks" if \p marks is set. Spans list the
 /// families in that order, so a Latin cluster's fallback search tries every decoy before the
@@ -1989,8 +2005,8 @@ public:
     add("NotoEmoji-Regular.ttf", "Primary");
     for (int index = 0; index < decoys; ++index) {
       // Distinct trailing padding keeps identical font bytes from sharing one loaded face.
-      add("NotoEmoji-Regular.ttf", "Decoy" + std::to_string(index),
-          4u * static_cast<size_t>(index + 1), decoyRange);
+      add(kSmallEmojiFont, "Decoy" + std::to_string(index), 4u * static_cast<size_t>(index + 1),
+          decoyRange);
     }
     add("Yellowtail-Regular.ttf", "Covering");
     if (marks) {
@@ -2161,15 +2177,16 @@ TEST(FontSelection, ARunIsRefusedIfALimitEndsTheSearchForACharacter) {
 
 TEST(FontSelection, AMarkPastTheLimitIsRefusedInAClusterThatStartsWithAJoiner) {
   // The glyphs of a cluster with more than one face are all at its first byte, and here that byte
-  // is the joiner.
+  // is the joiner. The nine bytes grant 288 coverage queries for parts, and each mark asks every
+  // face.
   const auto isRefused = [](int decoys, std::string_view text) {
     FallbackBudgetFontSet fonts(decoys, true);
     fonts.layOut(text);
     return fonts.refused();
   };
-  EXPECT_THAT(isRefused(100, "\u200dq\u20dd\u064e"), Eq(true));
+  EXPECT_THAT(isRefused(150, "\u200dq\u20dd\u064e"), Eq(true));
   EXPECT_THAT(isRefused(40, "\u200dq\u20dd\u064e"), Eq(false)) << "every face was asked";
-  EXPECT_THAT(isRefused(100, "\u200d"), Eq(false)) << "a joiner needs no glyph";
+  EXPECT_THAT(isRefused(150, "\u200d"), Eq(false)) << "a joiner needs no glyph";
 }
 
 TEST(FontSelection, FallbackCoverageMemoryStaysBoundedForManyDistinctCodepoints) {

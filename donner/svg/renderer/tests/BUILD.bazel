@@ -1650,6 +1650,7 @@ donner_cc_test(
     srcs = ["FontSelection_tests.cc"],
     data = [
         "//third_party/resvg-test-suite:fonts",
+        "//third_party/resvg-test-suite:fonts/case-scoped/text/color-font/svg-font/TwitterColorEmoji.subset.ttf",
         "//third_party/resvg-test-suite:fonts/case-scoped/text/font-variation-settings/RobotoFlex.subset.ttf",
     ],
     shard_count = 2,
