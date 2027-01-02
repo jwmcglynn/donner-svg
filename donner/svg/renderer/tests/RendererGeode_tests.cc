@@ -47,7 +47,9 @@
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGImageElement.h"
 #include "donner/svg/SVGMarkerElement.h"
+#include "donner/svg/SVGPathElement.h"
 #include "donner/svg/SVGPatternElement.h"
+#include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/filter/FilterGraph.h"
 #include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/parser/SVGParser.h"
@@ -10266,8 +10268,8 @@ TEST_F(RendererGeodeTest, TiledStrokeCacheCountsTowardDocumentGeometryBudget) {
       tightDocument->registry().ctx().find<std::shared_ptr<geode::GeodeDocumentGeometryBudget>>();
   ASSERT_THAT(tightBudget, testing::NotNull());
   EXPECT_THAT((*tightBudget)->cacheBytes(), testing::Le(outlineBytes));
-  EXPECT_THAT((*tightBudget)->rejected(), testing::IsTrue())
-      << "Tile caching must respect the document geometry cache limit";
+  EXPECT_THAT((*tightBudget)->rejected(), testing::IsFalse())
+      << "Refusing outline tiles must not latch document geometry cache rejection";
   editor::tests::CompareBitmapToBitmap(tightRenderer.takeSnapshot(), wholeBitmap,
                                        "tiled_stroke_tight_budget_frame1",
                                        editor::tests::PixelmatchIdentityParams());
@@ -10286,6 +10288,191 @@ TEST_F(RendererGeodeTest, TiledStrokeCacheCountsTowardDocumentGeometryBudget) {
   renderer.draw(*document);
   EXPECT_THAT((*budget)->cacheBytes(), testing::Lt(cachedWithTiles))
       << "Invalidating the path must release the cached tiles from the document budget";
+}
+
+/// Refusing outline tiles that do not fit or would leave less than half of the document cache
+/// limit free must not latch cache rejection or starve later paths: after adding a second stroked
+/// path, two frames later only the tiles are encoded again, `strokeOutlineFlattens` is zero, and
+/// `rejected()` stays false.
+TEST_F(RendererGeodeTest, RefusedOutlineTilesLeaveDocumentCacheOpenForLaterPaths) {
+  const std::string source = GradientTestDocument(
+      "",
+      R"svg(<path id="p" d="M4 24H124" fill="none" stroke="red" stroke-opacity="0.5"
+             stroke-width="30" stroke-dasharray="0.375 0.125"/>)svg");
+  const std::string secondPathSource = GradientTestDocument(
+      "", R"svg(<path id="p2" d="M4 8H40" fill="none" stroke="blue" stroke-width="4"/>)svg");
+  std::optional<SVGDocument> wholeDocument;
+  std::optional<SVGDocument> probeDocument;
+  std::optional<SVGDocument> secondDoc;
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, wholeDocument));
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, probeDocument));
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(secondPathSource, secondDoc));
+
+  RendererGeode whole = createRenderer();
+  whole.draw(*wholeDocument);
+  const std::size_t itemLimit = whole.resourceStats().geometryItems * 2 / 5;
+
+  RendererGeode probeRenderer = createRenderer();
+  probeRenderer.setPathEncoderItemLimitForTesting(itemLimit);
+  probeRenderer.draw(*probeDocument);
+  ASSERT_THAT(probeRenderer.resourceStats().geometryBudgetRejected, testing::IsFalse());
+  const std::size_t firstFrameEncodes = probeRenderer.lastFrameTimings().counters.pathEncodes;
+  ASSERT_THAT(firstFrameEncodes, testing::Gt(1u));
+  const std::size_t tileEncodes = firstFrameEncodes - 1u;
+
+  const auto* probeBudget =
+      probeDocument->registry().ctx().find<std::shared_ptr<geode::GeodeDocumentGeometryBudget>>();
+  ASSERT_THAT(probeBudget, testing::NotNull());
+  const std::optional<SVGElement> probePath = probeDocument->querySelector("#p");
+  ASSERT_THAT(probePath, testing::Optional(testing::_));
+  const auto* probeCache =
+      probePath->unsafeEntityHandle().try_get<geode::GeodePathCacheComponent>();
+  ASSERT_THAT(probeCache, testing::NotNull());
+  std::size_t outlineBytes = 0;
+  for (const auto& variant : probeCache->strokeVariants) {
+    if (variant) {
+      ASSERT_THAT(variant->retainedBytes(), testing::Optional(testing::Gt(0u)));
+      outlineBytes += *variant->retainedBytes();
+    }
+  }
+  ASSERT_THAT(outlineBytes, testing::Gt(0u));
+  const std::uint64_t cachedWithTiles = (*probeBudget)->cacheBytes();
+  ASSERT_THAT(cachedWithTiles, testing::Gt(outlineBytes));
+  const std::uint64_t tileBytes = cachedWithTiles - outlineBytes;
+
+  RendererGeode secondRenderer = createRenderer();
+  secondRenderer.draw(*secondDoc);
+  const auto* secondProbeBudget =
+      secondDoc->registry().ctx().find<std::shared_ptr<geode::GeodeDocumentGeometryBudget>>();
+  ASSERT_THAT(secondProbeBudget, testing::NotNull());
+  const std::uint64_t secondPathBytes = (*secondProbeBudget)->cacheBytes();
+  ASSERT_THAT(secondPathBytes, testing::Gt(0u));
+  ASSERT_THAT(tileBytes, testing::Gt(secondPathBytes))
+      << "Premise: the tiles exceed the cache room needed by the second path";
+
+  const std::array<std::pair<std::string_view, std::uint64_t>, 2> limits = {{
+      {"below_tiles", cachedWithTiles - 1u},
+      {"leaves_no_headroom", cachedWithTiles},
+  }};
+  for (const auto& [label, cacheLimit] : limits) {
+    SCOPED_TRACE(label);
+    std::optional<SVGDocument> document;
+    ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, document));
+
+    RendererGeode renderer = createRenderer();
+    renderer.setPathEncoderItemLimitForTesting(itemLimit);
+    renderer.setGeometryBudgetForTesting(/*maximumDraws=*/4096u, /*maximumItems=*/1u << 20,
+                                         /*maximumFrameBytes=*/64u << 20,
+                                         /*maximumCacheBytes=*/cacheLimit,
+                                         /*maximumResidentBytes=*/64u << 20);
+    renderer.draw(*document);
+    const auto* budget =
+        document->registry().ctx().find<std::shared_ptr<geode::GeodeDocumentGeometryBudget>>();
+    ASSERT_THAT(budget, testing::NotNull());
+    EXPECT_THAT((*budget)->cacheBytes(), testing::Eq(outlineBytes));
+    EXPECT_THAT((*budget)->rejected(), testing::IsFalse());
+
+    SVGPathElement secondPath = SVGPathElement::Create(*document);
+    secondPath.setD("M4 8H40");
+    ASSERT_THAT(secondPath.setAttribute("fill", "none").has_value(), testing::IsTrue());
+    ASSERT_THAT(secondPath.setAttribute("stroke", "blue").has_value(), testing::IsTrue());
+    ASSERT_THAT(secondPath.setAttribute("stroke-width", "4").has_value(), testing::IsTrue());
+    ASSERT_THAT(document->svgElement().appendChild(secondPath).has_value(), testing::IsTrue());
+
+    // First frame with the second path: flattens and caches the second path while re-encoding
+    // the refused tiles.
+    renderer.draw(*document);
+    EXPECT_THAT(renderer.lastFrameTimings().counters.strokeOutlineFlattens, testing::Eq(1u));
+    EXPECT_THAT(renderer.lastFrameTimings().counters.pathEncodes, testing::Eq(tileEncodes + 1u));
+    EXPECT_THAT((*budget)->rejected(), testing::IsFalse());
+
+    // Second frame with the second path: both outlines stay cached, so only the tiles encode
+    // again.
+    renderer.draw(*document);
+    EXPECT_THAT(renderer.lastFrameTimings().counters.strokeOutlineFlattens, testing::Eq(0u));
+    EXPECT_THAT(renderer.lastFrameTimings().counters.pathEncodes, testing::Eq(tileEncodes))
+        << "Only the refused tiles should re-encode; the added path must remain cached";
+    EXPECT_THAT((*budget)->rejected(), testing::IsFalse());
+  }
+}
+
+/// Outline tiles are kept only while at least half of the document family's cache share stays
+/// free, even when the document's own cache limit has room, and refusing them leaves both the
+/// document budget and the family open for other documents' caches.
+TEST_F(RendererGeodeTest, TiledStrokeCacheLeavesHalfOfDocumentFamilyShareFree) {
+  const std::string source = GradientTestDocument(
+      "",
+      R"svg(<path id="p" d="M4 24H124" fill="none" stroke="red" stroke-opacity="0.5"
+             stroke-width="30" stroke-dasharray="0.375 0.125"/>)svg");
+  std::optional<SVGDocument> wholeDocument;
+  std::optional<SVGDocument> probeDocument;
+  std::optional<SVGDocument> document;
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, wholeDocument));
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, probeDocument));
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, document));
+
+  RendererGeode whole = createRenderer();
+  whole.draw(*wholeDocument);
+  const std::size_t itemLimit = whole.resourceStats().geometryItems * 2 / 5;
+
+  RendererGeode probeRenderer = createRenderer();
+  probeRenderer.setPathEncoderItemLimitForTesting(itemLimit);
+  probeRenderer.draw(*probeDocument);
+  ASSERT_THAT(probeRenderer.resourceStats().geometryBudgetRejected, testing::IsFalse());
+  const std::size_t firstFrameEncodes = probeRenderer.lastFrameTimings().counters.pathEncodes;
+  ASSERT_THAT(firstFrameEncodes, testing::Gt(1u));
+  const std::size_t tileEncodes = firstFrameEncodes - 1u;
+
+  const auto* probeBudget =
+      probeDocument->registry().ctx().find<std::shared_ptr<geode::GeodeDocumentGeometryBudget>>();
+  ASSERT_THAT(probeBudget, testing::NotNull());
+  const std::optional<SVGElement> probePath = probeDocument->querySelector("#p");
+  ASSERT_THAT(probePath, testing::Optional(testing::_));
+  const auto* probeCache =
+      probePath->unsafeEntityHandle().try_get<geode::GeodePathCacheComponent>();
+  ASSERT_THAT(probeCache, testing::NotNull());
+  std::size_t outlineBytes = 0;
+  for (const auto& variant : probeCache->strokeVariants) {
+    if (variant) {
+      ASSERT_THAT(variant->retainedBytes(), testing::Optional(testing::Gt(0u)));
+      outlineBytes += *variant->retainedBytes();
+    }
+  }
+  ASSERT_THAT(outlineBytes, testing::Gt(0u));
+  const std::uint64_t cachedWithTiles = (*probeBudget)->cacheBytes();
+  ASSERT_THAT(cachedWithTiles, testing::Gt(outlineBytes));
+  const std::uint64_t tileBytes = cachedWithTiles - outlineBytes;
+  ASSERT_THAT(cachedWithTiles, testing::Gt(4096u));
+
+  // Give the family enough room for the path content, the stroke outline, and the tiles, while
+  // keeping the document's own cache limit at the default 64 MiB. Keeping the tiles would leave
+  // less than half of the family's share free, so they must be refused without latching.
+  components::DocumentResourceFamilyBudget::Limits familyLimits;
+  familyLimits.geometryBytes = static_cast<std::size_t>(cachedWithTiles) + 4096u;
+  auto family = std::make_shared<components::DocumentResourceFamilyBudget>(familyLimits);
+  document->registry().ctx().get<components::DocumentResourceFamilyContext>().budget = family;
+
+  RendererGeode renderer = createRenderer();
+  renderer.setPathEncoderItemLimitForTesting(itemLimit);
+  renderer.draw(*document);
+
+  const auto* budget =
+      document->registry().ctx().find<std::shared_ptr<geode::GeodeDocumentGeometryBudget>>();
+  ASSERT_THAT(budget, testing::NotNull());
+  EXPECT_THAT((*budget)->cacheBytes(), testing::Eq(outlineBytes));
+  EXPECT_THAT((*budget)->rejected(), testing::IsFalse());
+  EXPECT_THAT(family->securityStats().rejected, testing::IsFalse());
+
+  // Second frame: the stroke outline stays cached while the refused tiles re-encode.
+  renderer.draw(*document);
+  EXPECT_THAT(renderer.lastFrameTimings().counters.strokeOutlineFlattens, testing::Eq(0u));
+  EXPECT_THAT(renderer.lastFrameTimings().counters.pathEncodes, testing::Eq(tileEncodes));
+  EXPECT_THAT((*budget)->rejected(), testing::IsFalse());
+
+  // Another document in the same family can still reserve cache bytes from the room kept free.
+  geode::GeodeDocumentGeometryBudget siblingBudget(family);
+  EXPECT_THAT(siblingBudget.replaceCacheBytes(/*previous=*/0u, tileBytes), testing::IsTrue());
+  EXPECT_THAT(siblingBudget.rejected(), testing::IsFalse());
 }
 
 /// A draw the frame's geometry budget refuses keeps the draws before it too: a solid rect, then a
