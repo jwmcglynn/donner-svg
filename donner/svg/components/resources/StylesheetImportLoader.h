@@ -39,6 +39,22 @@ struct StylesheetImportBudget {
   std::size_t remainingRules = css::parser::RuleParser::kMaximumRules;
   /// Parsed component values still permitted across all imported sheets.
   std::size_t remainingComponentValues = css::parser::RuleParser::kMaximumComponentValues;
+  /// Set when a limit leaves out an import, a rule of an imported sheet or a URL in one. The caller
+  /// also sets it when another limit refuses a fetch, and clears it.
+  bool exceeded = false;
+
+  /// Charge \p bytes to \ref remainingBytes. If they do not fit, nothing later fits either, and
+  /// \ref exceeded is set.
+  /// @return Whether the bytes fit.
+  bool chargeBytes(std::size_t bytes) {
+    if (bytes > remainingBytes) {
+      remainingBytes = 0;
+      exceeded = true;
+      return false;
+    }
+    remainingBytes -= bytes;
+    return true;
+  }
 };
 
 /**

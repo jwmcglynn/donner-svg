@@ -781,7 +781,8 @@ ParseResult<svg::SVGDocument> AsyncSVGDocument::parsePreviewCopy() const {
   svg::SVGDocument::Settings settings;
   settings.documentUrl = documentUrl_;
   return svg::parser::SVGParser::ParseSVG(encoded.empty() ? sourceText : encoded, sink,
-                                          PreviewCopyParseOptions(), std::move(settings));
+                                          PreviewCopyParseOptions(previewScriptLimits_),
+                                          std::move(settings));
 }
 
 ParseResult<svg::source::SourceView> AsyncSVGDocument::openBytes(std::string_view svgBytes,

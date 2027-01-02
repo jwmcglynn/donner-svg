@@ -44,6 +44,7 @@
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
+#include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/filter/FilterGraph.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
@@ -80,6 +81,7 @@
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/properties/PaintServer.h"
 #include "donner/svg/renderer/CssMaskImage.h"
+#include "donner/svg/renderer/DashWork.h"
 #include "donner/svg/renderer/ExternalUseStyleRetention.h"
 #include "donner/svg/renderer/ImageSampling.h"
 #include "donner/svg/renderer/ImportedGradients.h"
@@ -686,8 +688,7 @@ std::optional<Box2d> DeviceDrawableBoundsWithStroke(
 ///
 /// Not `TextComponent`: `<a>` carries one unconditionally so that it can act as a text content
 /// element when nested in text, but outside text it is an ordinary group whose box comes from its
-/// children's shapes. Asking the text engine for that element's box would trip its assertion that
-/// a text root exists.
+/// children's shapes. The text engine has an empty box for it.
 const TextEngine* ObjectBoxTextEngine(Registry& registry, EntityHandle handle) {
   const auto* textEngine = registry.ctx().find<TextEngine>();
   return textEngine && textEngine->textRootEntity(handle) != entt::null ? textEngine : nullptr;
@@ -2565,6 +2566,17 @@ Transform2d PatternContentFromPatternTile(const components::ComputedPatternCompo
              : Transform2d();
 }
 
+/// The object bounding box that the fill and stroke of \p instance refer to.
+Box2d PaintObjectBoundingBox(Registry& registry,
+                             const components::RenderingInstanceComponent& instance) {
+  // SPEC: SVG 2, section 11.2: objectBoundingBox units are relative to the entire text element,
+  // even for a paint that only a part of the text shows.
+  const EntityHandle element = instance.textSpanRoot != entt::null
+                                   ? EntityHandle(registry, instance.textSpanRoot)
+                                   : instance.styleHandle(registry);
+  return RenderingObjectBoundingBox(registry, element).value_or(Box2d());
+}
+
 /// Resolve pattern placement without changing renderer state or retaining component borrows.
 /// @param[out] lost Set if the pattern has a place, but its transform is not finite.
 /// @return The placement, or nullopt if the pattern paints nothing.
@@ -2580,10 +2592,8 @@ std::optional<PatternPlacement> ResolvePatternPlacement(
   const Box2d viewBox = components::LayoutSystem().getViewBox(instance.dataHandle(registry));
   // INVARIANT: Paint inherited through `context-fill` or `context-stroke` resolves
   // objectBoundingBox units against the context element, not against the shape that consumes it.
-  const Box2d pathBounds =
-      ref.contextRemap
-          ? ref.contextRemap->contextBounds
-          : RenderingObjectBoundingBox(registry, instance.styleHandle(registry)).value_or(Box2d());
+  const Box2d pathBounds = ref.contextRemap ? ref.contextRemap->contextBounds
+                                            : PaintObjectBoundingBox(registry, instance);
 
   const bool objectBoundingBox = pattern.patternUnits == PatternUnits::ObjectBoundingBox;
 
@@ -3696,11 +3706,14 @@ bool IsRefusedUseOrShape(Registry& registry, const components::RenderingInstance
          IsVisibleRefusedShape(registry, instance, style);
 }
 
-/// Whether \p paint comes from an ancestor, and its place depends on a box that lacks refused
-/// content.
-bool IsPaintPlacedByIncompleteBox(const components::ResolvedPaintServer& paint) {
+/// Whether the place of \p paint depends on a box that lacks refused content. That is the box of an
+/// ancestor if the paint comes from it, or else the own box of the element, which lacks content if
+/// \p ownBoxLacksContent.
+bool IsPaintPlacedByIncompleteBox(const components::ResolvedPaintServer& paint,
+                                  bool ownBoxLacksContent = false) {
   const auto* ref = std::get_if<components::PaintResolvedReference>(&paint);
-  if (ref == nullptr || !ref->contextRemap || !ref->contextRemap->lacksRefusedContent) {
+  if (ref == nullptr ||
+      !(ref->contextRemap ? ref->contextRemap->lacksRefusedContent : ownBoxLacksContent)) {
     return false;
   }
   const EntityHandle server = ref->reference.handle;
@@ -4680,6 +4693,11 @@ bool LacksValuesOrText(Registry& registry, const components::RenderingInstanceCo
          registry.get<components::ComputedTextComponent>(textRoot).lacksContent;
 }
 
+/// Whether \p instance counts as a loss in a mask, wherever its content is.
+bool IsLossInMask(Registry& registry, const components::RenderingInstanceComponent& instance) {
+  return instance.lacksAnimation || LacksValuesOrText(registry, instance);
+}
+
 }  // namespace
 
 ResolvedClip RendererDriver::resolveElementClip(
@@ -4700,7 +4718,7 @@ ResolvedClip RendererDriver::resolveElementClip(
   applyExternalUseClipBounds(clip, registry, instance);
   // INVARIANT: Ask after the box is measured, because that updates the mark of an external `<use>`.
   recordRefusedContent(IsPlacedByIncompleteBox(registry, instance, style) ||
-                       LacksValuesOrText(registry, instance));
+                       IsLossInMask(registry, instance));
   // INVARIANT: Hide an element that lacks refused content or values if its box places the clip,
   // also outside masks. The clip would lie elsewhere and show what it must hide. The loss is
   // counted above, where content that would not be seen can be left out.
@@ -4766,7 +4784,7 @@ bool RendererDriver::shouldCullEarlyLeaf(Registry& registry,
                                          const std::vector<DeferredPop>& markers) const {
   if (!earlyLeafViewportCulling_ || !IsPlainVisibleLeaf(instance) ||
       !HasNeutralLeafCompositing(style) || hasOpenFilterLayer(markers) ||
-      LacksValuesOrText(registry, instance)) {
+      IsLossInMask(registry, instance)) {
     return false;
   }
   const auto bounds = DeviceDrawableBoundsWithStroke(
@@ -5178,8 +5196,7 @@ void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& r
   const EntityHandle data = instance.dataHandle(registry);
   if (const auto* path = components::ShapeSystem::geometryHandle(instance.styleHandle(registry))
                              .try_get<components::ComputedPathComponent>()) {
-    drawPathWithPaintOrder(view, registry, instance, *path, style, paint,
-                           instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
+    drawPathWithFineDashes(view, registry, instance, *path, style, paint);
   } else if (const Entity textRootEntity = InstanceTextRootEntity(registry, instance);
              textRootEntity != entt::null) {
     textFrameCache_->lostText = false;
@@ -6218,7 +6235,8 @@ private:
   // raster must reach as far, or a clip outside the raster drops the loss. A hidden `<use>` can
   // have a visible target.
   bool isRefusedFilterInput(const components::RenderingInstanceComponent& instance) const {
-    return filterObjectBounds_ && (instance.lacksRefusedContent || instance.lacksReference);
+    return filterObjectBounds_ &&
+           (instance.lacksRefusedContent || instance.lacksReference || instance.lacksAnimation);
   }
 
   /// Whether the scan ignores the clip path of \p instance, because a limit refused a part of it.
@@ -7089,15 +7107,16 @@ bool ClosedMaskContourCoversViewport(const Path& path, const Transform2d& surfac
          (fillRule == FillRule::EvenOdd ? winding % 2 != 0 : winding != 0);
 }
 
-bool UsesNoPaintServer(const components::RenderingInstanceComponent& node) {
-  return !node.lacksReference &&
+/// Whether \p node has no paint server, and no limit refused a reference or an animation of it.
+bool HasOnlyKnownColors(const components::RenderingInstanceComponent& node) {
+  return !node.lacksReference && !node.lacksAnimation &&
          !std::holds_alternative<components::PaintResolvedReference>(node.resolvedFill) &&
          !std::holds_alternative<components::PaintResolvedReference>(node.resolvedStroke);
 }
 
 bool MaskProofNodeIsNeutral(const components::RenderingInstanceComponent& node,
                             const components::ComputedStyleComponent* style) {
-  return style && style->properties() && UsesNoPaintServer(node) &&
+  return style && style->properties() && HasOnlyKnownColors(node) &&
          HasNeutralLeafCompositing(*style) && !node.hasClipPath() && !node.clipRect && !node.mask &&
          !node.resolvedFilter && !HasMarkers(node) && node.textSpanRoot == entt::null;
 }
@@ -7455,12 +7474,13 @@ struct RendererDriver::MaskElementPlacement {
   MaskType type = MaskType::Luminance;    ///< Source of the coverage.
   ColorInterpolation colorInterpolation;  ///< Color space of luminance.
   MaskContentUnits contentUnits;          ///< Units of the mask content.
-  bool boundsIncomplete = false;          ///< Whether a used box lacks refused content.
+  /// Whether a used box lacks refused content, or the mask an animation.
+  bool placeIsLost = false;
 
   /// Whether the content can cover anything. A stroked line has an object bounding box without an
   /// area, which only matters to a region or content that is measured in units of that box.
   [[nodiscard]] bool drawsContent() const {
-    return !boundsIncomplete && !(region && region->isEmpty()) &&
+    return !placeIsLost && !(region && region->isEmpty()) &&
            !(contentUnits == MaskContentUnits::ObjectBoundingBox && objectBounds.isEmpty());
   }
 };
@@ -7485,7 +7505,9 @@ std::optional<RendererDriver::MaskElementPlacement> RendererDriver::resolveMaskE
       .colorInterpolation = colorInterpolation,
       .contentUnits = maskComponent->maskContentUnits,
       // INVARIANT: Ask after the box is measured, because that finds what other files lack.
-      .boundsIncomplete = needsObjectBounds && boxLacksContent(registry, instance),
+      // The lost animation can be what gives the mask an area.
+      .placeIsLost = (needsObjectBounds && boxLacksContent(registry, instance)) ||
+                     components::HasLostAnimation(*maskHandle.registry(), maskHandle.entity()),
   };
 }
 
@@ -7521,7 +7543,7 @@ int RendererDriver::renderSingleMaskElement(RenderingInstanceView& view, Registr
   const std::uint64_t savedRefusals =
       std::exchange(maskRefusalsBefore_, cssMaskWorkBudget_->refusals);
   const Transform2d savedSurfaceFromCanvas = pushMaskElement(*placement, surfaceFromEntity);
-  recordRefusedContent(placement->boundsIncomplete);
+  recordRefusedContent(placement->placeIsLost);
   if (mask.subtreeInfo.has_value()) {
     renderMaskContents(view, registry, instance, mask, placement->drawsContent());
   }
@@ -7586,7 +7608,7 @@ bool RendererDriver::drawMaskElementLayer(RenderingInstanceView& replayView, Reg
 
   renderer_.setTransform(context.surfaceFromEntity);
   const Transform2d savedSurfaceFromCanvas = pushMaskElement(*placement, context.surfaceFromEntity);
-  recordRefusedContent(placement->boundsIncomplete);
+  recordRefusedContent(placement->placeIsLost);
   bool replayed = true;
   if (layer.subtreeInfo.has_value() && placement->drawsContent()) {
     replayed = replayMaskSubtree(replayView, registry, *layer.subtreeInfo);
@@ -8349,28 +8371,30 @@ bool SpanGlyphsCanLeaveMark(const PaintParams& paint, const components::Computed
          TextRunStrokeCanLeaveMark(paint, text, index);
 }
 
-/// Whether span \p index of \p text shows a paint that is placed by an incomplete box.
+/// Whether span \p index of \p text shows a paint that is placed by an incomplete box. The box of
+/// the text is incomplete if \p textLacksPath.
 bool SpanShowsPaintOfIncompleteBox(const PaintParams& paint,
-                                   const components::ComputedTextComponent& text,
-                                   std::size_t index) {
+                                   const components::ComputedTextComponent& text, std::size_t index,
+                                   bool textLacksPath) {
   bool result = false;
   ForEachPaintShownBySpan(paint, text, index,
                           [&](const components::ResolvedPaintServer& server, bool /*forStroke*/,
                               const std::optional<std::uint64_t>& /*slot*/) {
-                            result = result || IsPaintPlacedByIncompleteBox(server);
+                            result = result || IsPaintPlacedByIncompleteBox(server, textLacksPath);
                           });
   return result;
 }
 
 /// Whether a draw of \p text with \p params lacks something of its span \p index, or shows it in
-/// the wrong place, because of a limit.
+/// the wrong place, because of a limit. \p textLacksPath tells whether a span of the text lacks the
+/// path that it is on.
 bool LosesSpan(const PaintParams& paint, const components::ComputedTextComponent& text,
-               const TextParams& params, std::size_t index) {
+               const TextParams& params, std::size_t index, bool textLacksPath) {
   const components::ComputedTextComponent::TextSpan& span = text.spans[index];
   if (span.opacity <= 0.0 || !DrawsSpan(span, params)) {
     return false;
   }
-  return span.lostDecorations || SpanShowsPaintOfIncompleteBox(paint, text, index) ||
+  return span.lostDecorations || SpanShowsPaintOfIncompleteBox(paint, text, index, textLacksPath) ||
          (span.textPathRefused && SpanGlyphsCanLeaveMark(paint, text, index));
 }
 #endif
@@ -8438,9 +8462,11 @@ void RendererDriver::recordLostTextContent(const PaintParams& paint,
                                            const TextParams& params,
                                            const std::optional<ShownTextPatterns>& rendered) {
 #ifdef DONNER_TEXT_ENABLED
+  const bool textLacksPath = std::ranges::any_of(
+      text.spans, &components::ComputedTextComponent::TextSpan::textPathRefused);
   bool lost = false;
   for (std::size_t i = 0; i < text.spans.size(); ++i) {
-    lost = lost || LosesSpan(paint, text, params, i);
+    lost = lost || LosesSpan(paint, text, params, i, textLacksPath);
   }
   ForEachPatternShownByText(
       paint, text, params,
@@ -8515,6 +8541,44 @@ void RendererDriver::skipCulledLeaf(RenderingInstanceView& view, Registry& regis
       skipPatternContent(view, registry, instance, *pattern);
     }
   }
+}
+
+void RendererDriver::drawPathWithFineDashes(RenderingInstanceView& view, Registry& registry,
+                                            const components::RenderingInstanceComponent& instance,
+                                            const components::ComputedPathComponent& path,
+                                            const components::ComputedStyleComponent& style,
+                                            const PaintParams& paint) {
+  const Transform2d deviceFromLocal =
+      instance.worldFromEntityTransform * surfaceFromCanvasTransform_;
+  const bool inHostSpace = UseHostSpaceStroke(instance, style, paint);
+  const Transform2d surfaceFromStroke = inHostSpace ? surfaceFromCanvasTransform_ : deviceFromLocal;
+  const StrokeParams& stroke = paint.strokeParams;
+  const DrawnDashes dashes = ReplaceFineDashes(
+      stroke.dashArray, stroke.strokeWidth, stroke.lineCap, {stroke.lineJoin, stroke.miterLimit},
+      surfaceFromStroke * Transform2d::Scale(rasterFromSurfaceScale_));
+  // INVARIANT: The path is measured in the space of the dashes, which already contain the author
+  // path length.
+  const auto isShorterThanPattern = [&] {
+    const double length = inHostSpace
+                              ? path.hostSpaceSpline(instance.worldFromEntityTransform).pathLength()
+                              : path.localPathLength();
+    return length < DashPatternLength(stroke.dashArray);
+  };
+  // SPEC: SVG 2 section 13.5.7 (Computing the shape of an element's stroke): only dashes have caps,
+  // so a path that lies in a gap is not drawn. A solid stroke always has caps, so a path that is
+  // shorter than one pattern, or has no length, keeps its dashes.
+  if (dashes.lengths.size() == stroke.dashArray.size() || isShorterThanPattern()) {
+    drawPathWithPaintOrder(view, registry, instance, path, style, paint, deviceFromLocal);
+    return;
+  }
+  PaintParams solidPaint = paint;
+  solidPaint.strokeParams.dashArray.clear();
+  solidPaint.strokeParams.lineJoin = dashes.corners.join;
+  solidPaint.strokeParams.miterLimit = dashes.corners.miterLimit;
+  solidPaint.strokeOpacity *= dashes.coverage;
+  renderer_.setPaint(solidPaint);
+  drawPathWithPaintOrder(view, registry, instance, path, style, solidPaint, deviceFromLocal);
+  renderer_.setPaint(paint);
 }
 
 void RendererDriver::drawPathWithPaintOrder(RenderingInstanceView& view, Registry& registry,
@@ -8798,6 +8862,10 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
   if (!markerComponent) {
     return;
   }
+  // INVARIANT: Count this before the size is known, because the animation can be what gives the
+  // marker a size.
+  recordRefusedContent(
+      components::HasLostAnimation(*markerHandle.registry(), markerHandle.entity()));
 
   components::LayoutSystem layoutSystem;
   const Box2d markerPercentViewport = layoutSystem.getViewBoxAround(markerHandle);

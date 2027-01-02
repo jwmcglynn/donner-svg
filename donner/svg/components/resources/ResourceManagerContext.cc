@@ -1959,8 +1959,8 @@ bool ResourceManagerContext::loadStylesheetImports(ParseWarningSink& warningSink
   // document admits does not depend on earlier edits. The shared cache of external fetches answers
   // repeated URLs.
   StylesheetImportBudget budget;
-  const StylesheetImportFetch fetch = [this](std::string_view url, size_t maximumBytes) {
-    return fetchStylesheetImport(url, maximumBytes);
+  const StylesheetImportFetch fetch = [this, &budget](std::string_view url, size_t maximumBytes) {
+    return fetchStylesheetImport(url, maximumBytes, budget.exceeded);
   };
   bool reloaded = false;
   for (const Entity entity : view) {
@@ -1981,7 +1981,8 @@ bool ResourceManagerContext::loadStylesheetImports(ParseWarningSink& warningSink
                               warnings, &origins, DocumentUrl(registry_));
     MapImportWarnings(warnings, registry_, entity, stylesheet);
     warningSink.merge(std::move(warnings));
-    stylesheet.setImportedStylesheets(std::move(imported), cacheGeneration_, std::move(origins));
+    stylesheet.setImportedStylesheets(std::move(imported), cacheGeneration_, std::move(origins),
+                                      std::exchange(budget.exceeded, false));
   }
   if (reloaded) {
     layeredFontOrderRevision_.reset();
@@ -1990,7 +1991,7 @@ bool ResourceManagerContext::loadStylesheetImports(ParseWarningSink& warningSink
 }
 
 std::variant<UrlLoader::Result, RcString> ResourceManagerContext::fetchStylesheetImport(
-    std::string_view url, size_t maximumBytes) {
+    std::string_view url, size_t maximumBytes, bool& limitExceeded) {
   const bool external = NeedsExternalLoader(url);
   if (external) {
     if (const char* refusal = ExternalImportRefusal(processingMode_, loader_ != nullptr)) {
@@ -2004,8 +2005,8 @@ std::variant<UrlLoader::Result, RcString> ResourceManagerContext::fetchStyleshee
   NullResourceLoader nullLoader;
   WriteAccessGuardedResourceLoader guardedLoader(
       registry_, loader_ ? *loader_ : static_cast<ResourceLoaderInterface&>(nullLoader));
-  // The shared cache applies only the fixed per-resource cap, so its outcome for a URL never
-  // depends on this pass's remaining import allowance; that allowance is enforced afterwards.
+  // INVARIANT: The shared cache applies only the fixed per-resource cap, so its outcome for a URL
+  // never depends on this pass's remaining import allowance; that allowance is enforced afterwards.
   // A stylesheet already admitted to the cache was charged by the fetch that admitted it, so its
   // reuse is not refused when the remaining aggregate budget is now smaller (or latched closed).
   size_t cacheHitAllowance = std::numeric_limits<size_t>::max();
@@ -2014,7 +2015,7 @@ std::variant<UrlLoader::Result, RcString> ResourceManagerContext::fetchStyleshee
       UrlLoader::kDefaultMaximumResourceSize,
       HasCachedBytes(externalFetchCache_, url) ? cacheHitAllowance : remainingResourceBytes_,
       &prechargedExternalBytes_);
-  // Data URLs decode without any loader; only external URLs reach the application's loader.
+  // INVARIANT: Only external URLs reach the application's loader.
   ResourceLoaderInterface& loader = external ? static_cast<ResourceLoaderInterface&>(cachedLoader)
                                              : static_cast<ResourceLoaderInterface&>(nullLoader);
   const size_t attemptsBefore = fetchSecurityStats_.attempts;
@@ -2022,21 +2023,23 @@ std::variant<UrlLoader::Result, RcString> ResourceManagerContext::fetchStyleshee
   auto result = urlLoader.fromUri(url);
   if (const auto* error = std::get_if<UrlLoaderError>(&result)) {
     LatchAggregateOnOversizedFetch(*error, external, remainingResourceBytes_);
+    limitExceeded |= *error == UrlLoaderError::ResourceTooLarge;
     return RcString("CSS @import was not loaded: " + std::string(ToString(*error)));
   }
 
-  // A new fetch is now resident in the shared cache, so charge the document's aggregate budget
-  // before any pass-specific check, even if this pass then refuses the bytes. Cache hits were
-  // charged by the fetch that admitted them, and data URLs are part of the document text.
+  // INVARIANT: A new fetch is now resident in the shared cache, so charge the document's aggregate
+  // budget before any pass-specific check, even if this pass then refuses the bytes. Cache hits
+  // were charged by the fetch that admitted them, and data URLs are part of the document text.
   auto& loaded = std::get<UrlLoader::Result>(result);
   const bool newFetch = fetchSecurityStats_.attempts != attemptsBefore;
   if (external && !newFetch) {
     ErasePrechargedCredit(&prechargedExternalBytes_, url);
   }
-  // The pass allowance is also enforced by the import loader; checking it here keeps an oversized
-  // result from being handed back at all.
+  // INVARIANT: Check the pass allowance here too, or an oversized result is handed back to the
+  // import loader, which then refuses it.
   if (!CanAcceptStylesheetImportResult(loaded, newFetch, maximumBytes, remainingResourceBytes_,
                                        fetchSecurityStats_)) {
+    limitExceeded = true;
     return RcString("CSS @import was not loaded: " +
                     std::string(ToString(UrlLoaderError::ResourceTooLarge)));
   }

@@ -1640,6 +1640,20 @@ TEST(RendererAnimationPresentation, XlinkReferenceAnimationRespectsHrefPrecedenc
   }
 }
 
+TEST(RendererAnimationPresentation, XlinkReferenceAnimationAcceptsAnyPrefix) {
+  auto document = ParsePresentation(R"svg(
+    <defs><rect id="a" width="4" height="16"/><rect id="b" x="8" width="4" height="16"/></defs>
+    <use xmlns:x="http://www.w3.org/1999/xlink" x:href="#a">
+      <set attributeName="x:href" to="#b" dur="1s"/>
+    </use>)svg");
+  document.setTime(0.5);
+  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(document).generated,
+              testing::StartsWith("........@@@@...."));
+  document.setTime(2);
+  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(document).generated,
+              testing::StartsWith("@@@@............"));
+}
+
 TEST(RendererAnimationPresentation, MaskBoundsAnimateAndRestore) {
   auto document = ParsePresentation(R"svg(
     <defs><mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="4" height="16">

@@ -1,0 +1,36 @@
+Give Donner two things in WebAssembly only: the address of the function that runs scripts, and a check
+of the engine's stack limit.
+
+`donner/script/QuickJsCallStack.cc` counts the active functions of the engine by their addresses.
+`JS_CallInternal` counts for more than the others, and is static. It also counts calls from the engine
+into Donner, which must not start if too little stack is left. Apply this patch after
+quickjs-keep-limit-error-in-parser.patch.
+
+diff --git a/quickjs.c b/quickjs.c
+index 8b9cc7a..c474c2b 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -21524,6 +21524,23 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+     return ret_val;
+ }
+ 
++#if defined(__wasm__)
++/* The function that runs scripts. It needs more of the browser's stack than
++   the others, so Donner's count of active calls has to recognize it. */
++const void *const donner_quickjs_call_internal = (const void *)JS_CallInternal;
++
++/* Throw, unless 'size' bytes of the stack are left. Donner calls this before a
++   function of its own, which can need much more of the browser's stack. */
++int donner_quickjs_check_stack(JSContext *ctx, size_t size)
++{
++    if (js_check_stack_overflow(ctx->rt, size)) {
++        JS_ThrowStackOverflow(ctx);
++        return -1;
++    }
++    return 0;
++}
++#endif
++
+ JSValue JS_Call(JSContext *ctx, JSValueConst func_obj, JSValueConst this_obj,
+                 int argc, JSValueConst *argv)
+ {

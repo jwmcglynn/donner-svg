@@ -39,6 +39,7 @@ struct LoadResult {
   std::vector<css::Stylesheet> sheets;
   std::vector<std::string> fetched;    //!< Every URL that was fetched.
   std::uint64_t baseUrlBytesRead = 0;  //!< See \ref BaseUrlBytesReadForTesting.
+  bool limitExceeded = false;          //!< See \ref StylesheetImportBudget::exceeded.
 };
 
 /// Load a style sheet that imports \p url, which contains \p css.
@@ -58,6 +59,7 @@ LoadResult LoadImportedSheet(const std::string& url, std::string_view css) {
   result.sheets = LoadStylesheetImports(root, css::MediaEnvironment{}, fetch, budget, warnings,
                                         /*origins=*/nullptr, kDocumentUrl);
   result.baseUrlBytesRead = BaseUrlBytesReadForTesting() - before;
+  result.limitExceeded = budget.exceeded;
   return result;
 }
 
@@ -144,6 +146,21 @@ TEST(StylesheetImportLoader, ResolvingValuesHasATotalLimit) {
   EXPECT_EQ(urls.front(), "https://example.test/b/icons/drawing.svg#g");
   EXPECT_THAT(result.baseUrlBytesRead,
               Le(StylesheetImportBudget::kMaximumBytes + 20 * kReferences * kDocumentUrl.size()));
+  EXPECT_TRUE(result.limitExceeded);
+}
+
+// A cycle is an error of the sheets, also where the next import would be over a limit.
+TEST(StylesheetImportLoader, CycleAtALimitDoesNotExceedIt) {
+  const std::string url = "https://example.test/theme.css";
+  const auto load = [&](std::string_view lastImport) {
+    std::string css;
+    for (std::size_t i = 1; i < StylesheetImportBudget::kMaximumImports; ++i) {
+      css += "@import \"data:text/css,a\";";
+    }
+    return LoadImportedSheet(url, css + "@import \"" + std::string(lastImport) + "\";");
+  };
+  EXPECT_FALSE(load("theme.css").limitExceeded);
+  EXPECT_TRUE(load("other.css").limitExceeded);
 }
 
 // A file that paint uses is loaded, so its URL must have the base of the sheet.

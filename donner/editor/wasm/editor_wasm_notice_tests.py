@@ -57,6 +57,9 @@ class EditorWasmNoticeTest(unittest.TestCase):
         self.assertIn("emscripten-glfw", self.entries)
         self.assertIn("imgui", self.entries)
 
+    def test_notice_lists_the_script_engine(self):
+        self.assertIn("quickjs-ng", self.entries)
+
 
 if __name__ == "__main__":
     # unittest would treat the file arguments as test names.

@@ -279,7 +279,6 @@ and `donner-cli --gif` exports an animation as an animated GIF (see \ref DonnerS
 Donner can run the JavaScript in an SVG file: `<script>` elements, event attributes such as
 `onclick`, listeners, and timers. The default library does so, with the QuickJS-NG engine. The
 option `scripting` in `MODULE.bazel` turns it off; see [Choosing Features](#GettingStartedFeatures).
-WebAssembly builds do not run scripts.
 
 The CMake build leaves scripts out unless you set `-DDONNER_SCRIPTING=ON`. Then ship the license of
 the engine, `third_party/licenses/quickjs-ng.LICENSE.txt`, with your program.
@@ -288,6 +287,17 @@ the engine, `third_party/licenses/quickjs-ng.LICENSE.txt`, with your program.
 document, but it has no access to files, the network, the clock or other documents. It has limits for
 time, memory and what it adds to the document, `SVGParser::Options::scriptLimits`. A script that
 reaches one is ended, and the document stays usable.
+
+Every thread that runs scripts needs at least 512 KiB of stack. Emscripten gives a WebAssembly module
+only 64 KiB, so link it with `-sSTACK_SIZE=524288` or more. Its threads get the same size, unless
+`-sDEFAULT_PTHREAD_STACK_SIZE` or the attributes of a thread say otherwise. If a thread there has less
+than 256 KiB left when scripts would start, the document's scripts do not run, and one warning names
+the setting. The same check comes before each later call, also `SVGDocument::nextTime()`, so one call
+from a thread with a small stack ends the scripts of the document for all threads. Do not raise
+`scriptLimits.stackBytes` there: browsers have a second stack for calls, whose size the program cannot
+find out. A simple function can call itself only about 75 times there. To count these calls,
+`donner/script/QuickJsCallStack.cc` defines `__cyg_profile_func_enter` and `__cyg_profile_func_exit`
+for the whole program, so a WebAssembly program with scripts cannot define them itself.
 
 After parsing, scripts run when the application sends something to the document:
 
@@ -306,9 +316,9 @@ There are two ways to keep scripts from running:
   again, because its scripts could already have changed it.
 
 Scripts never run in SVG files that an `<image>` element shows, or in documents with the processing
-mode `SecureAnimated` or `SecureStatic`. The Donner editor runs them only in Preview, in a copy of the
-document, and the web editor does not run them. `donner-cli --no-scripts` turns them off for the
-command-line tool. See \ref ThreatModelScripts for the risk.
+mode `SecureAnimated` or `SecureStatic`. The desktop and web editors run them only in Preview, in a
+copy of the document. `donner-cli --no-scripts` turns them off for the command-line tool. See
+\ref ThreatModelScripts for the risk.
 
 ## Showing Host Content in a foreignObject {#GettingStartedForeignObject}
 

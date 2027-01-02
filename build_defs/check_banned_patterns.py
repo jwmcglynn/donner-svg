@@ -188,7 +188,8 @@ _RULES: List[_Rule] = [
     ),
     _Rule(
         pattern=re.compile(
-            r"\bSVGParser::Parse(?:SVG|XMLDocument)\s*\((?![^;]*\b(?:Editor|PreviewCopy)ParseOptions\(\))"
+            r"\bSVGParser::Parse(?:SVG|XMLDocument)\s*\("
+            r"(?![^;]*\b(?:EditorParseOptions\(\)|PreviewCopyParseOptions\())"
         ),
         description="SVG parsed in the editor without EditorParseOptions()",
         remediation=(
@@ -393,9 +394,11 @@ def _strip_comments_and_strings(text: str) -> str:
 
 _NOLINT_RE = re.compile(r"//\s*NOLINT\(banned_patterns(?::[^)]*)?\)")
 _CPP_EXTS = {".cc", ".cpp", ".h", ".hpp", ".mm"}
-_C_COMMENT_EXTS = _CPP_EXTS | {".js", ".ts", ".tsx", ".wgsl"}
+_C_COMMENT_EXTS = _CPP_EXTS | {".cjs", ".js", ".mjs", ".ts", ".tsx", ".wgsl"}
 _HASH_COMMENT_EXTS = {".bzl", ".py", ".sh"}
-_SOURCE_EXTS = _CPP_EXTS | {".bzl", ".css", ".html", ".js", ".py", ".sh", ".ts", ".tsx", ".wgsl"}
+_SOURCE_EXTS = _CPP_EXTS | {
+    ".bzl", ".cjs", ".css", ".html", ".js", ".mjs", ".py", ".sh", ".ts", ".tsx", ".wgsl"
+}
 _EXCLUDED_DIRECTORY_NAMES = {".git", "node_modules", "third_party"}
 _EXCLUDED_DIRECTORY_PREFIXES = ("bazel-",)
 
@@ -1166,7 +1169,7 @@ _UNLINKED_TODO_ALLOWLIST: Dict[str, int] = {
     "donner/editor/TextEditor.cc": 3,
     "donner/editor/TextEditor.h": 1,
     "donner/svg/SVGTextContentElement.cc": 1,
-    "donner/svg/components/layout/LayoutSystem.cc": 4,
+    "donner/svg/components/layout/LayoutSystem.cc": 3,
     "donner/svg/components/shadow/ComputedShadowTreeComponent.h": 1,
     "donner/svg/components/shadow/ShadowTreeSystem.cc": 1,
     "donner/svg/components/text/TextSystem.cc": 1,

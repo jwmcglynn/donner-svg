@@ -230,11 +230,8 @@ std::optional<std::uint64_t> SVGStyleElement::setRules(std::string_view rules) {
     return std::nullopt;
   }
 
-  components::StylesheetComponent changed = stylesheet.withoutContents();
-  changed.text = stylesheet.text;
-  changed.disabled = stylesheet.disabled;
-  changed.replaceRules(rules);
-  // INVARIANT: The parser drops the last rules of a sheet that is over a limit. A change must not
+  components::StylesheetComponent changed = stylesheet.withRules(rules);
+  // INVARIANT: The parser drops rules of a sheet that is over a limit. A change must not
   // have that effect on rules that applied before.
   if (changed.stylesheet.securityStats().rejected &&
       !stylesheet.stylesheet.securityStats().rejected) {
