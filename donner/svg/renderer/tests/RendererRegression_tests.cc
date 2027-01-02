@@ -22152,9 +22152,16 @@ TEST_F(RendererRegressionTests, MaskWithATextPastTheLimitOfFontQueriesDoesNotSho
   const auto text = [](std::string_view content, std::string_view attributes = "") {
     return TextElementInAMask("font-family=\"First\" " + std::string(attributes), content);
   };
-  const std::string clipped = "<clipPath id=\"c\">" + text("BC") +
-                              R"svg(</clipPath><rect y="50" width="64" height="14"
-                                clip-path="url(#c)"/>)svg";
+  const auto clippedTo = [](const std::string& clipText) {
+    return "<clipPath id=\"c\">" + clipText +
+           R"svg(</clipPath><rect y="50" width="64" height="14" clip-path="url(#c)"/>)svg";
+  };
+  const std::string clipped = clippedTo(text("BC"));
+  // The rule divides the text after its first line, "BBB ". Each part adds to the limit by its
+  // length, so the first one has all its glyphs, and only the last letters have none.
+  const std::string clippedSecondLine =
+      "<style>text::first-line { letter-spacing: 1px }</style>" +
+      clippedTo(text("BBB CDEFGHIJKLM", "style=\"inline-size: 1px\""));
   struct Case {
     std::string_view label;
     int faces;
@@ -22168,8 +22175,10 @@ TEST_F(RendererRegressionTests, MaskWithATextPastTheLimitOfFontQueriesDoesNotSho
            Case{"two letters", 40, text("BC"), kHidden},
            Case{"second letter in a part", 40, text("B<tspan>C</tspan>"), kHidden},
            Case{"two letters in a clip path", 40, clipped, kHidden},
+           Case{"second line in a clip path", 40, clippedSecondLine, kHidden},
            Case{"two letters with fewer faces", 2, text("BC"), kShown},
            Case{"two letters in a clip path with fewer faces", 2, clipped, kShown},
+           Case{"second line in a clip path with fewer faces", 2, clippedSecondLine, kShown},
            Case{"one letter", 40, text("B"), kShown},
            Case{"a character that no face has", 40, text("&#x4E00;"), kShown},
            Case{"two hidden letters", 40, text("BC", "visibility=\"hidden\""), kShown},
@@ -22185,6 +22194,38 @@ TEST_F(RendererRegressionTests, MaskWithATextPastTheLimitOfFontQueriesDoesNotSho
         DocumentWithMask(R"svg(<rect width="64" height="64" fill="white"/>)svg" + c.content);
     AddFacesBeforeYellowtail(document, c.faces);
     ExpectMiddlePixelInEachFrame(*renderer, document, c.expected);
+  }
+}
+
+/// A text in a clip path that is not laid out at all, here because its font variations need more
+/// work than the limit.
+TEST_F(RendererRegressionTests, MaskWithAClippedTextThatIsNotLaidOutDoesNotShowWhatItHides) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const std::string content =
+      "<style>" +
+      EmbeddedFaceRule("VarFont",
+                       "case-scoped/text/font-variation-settings/RobotoFlex.subset.ttf") +
+      "</style><rect width=\"64\" height=\"64\" fill=\"white\"/><clipPath id=\"c\">" +
+      TextElementInAMask("style=\"font-family: VarFont; font-variation-settings: 'wght' 700\"",
+                         "M") +
+      R"svg(</clipPath><rect y="50" width="64" height="14" clip-path="url(#c)"/>)svg";
+  const std::unique_ptr<RendererInterface> renderer =
+      CreateRendererInstance(ActiveRendererBackend());
+  for (const bool refused : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "refused=" << refused);
+    SVGDocument document = DocumentWithMask(content);
+    if (!IsFullTextBuiltIn()) {
+      TrustDocumentFontFacesForTesting(document);
+    }
+    TextEngine::ensureDocumentFontsPrepared(document.registry());
+    auto* textEngine = document.registry().ctx().find<TextEngine>();
+    ASSERT_THAT(textEngine, testing::NotNull());
+    if (refused) {
+      textEngine->setVariationWorkLimitForTesting(0);
+    }
+    ExpectMiddlePixelInEachFrame(
+        *renderer, document,
+        refused ? std::array<uint8_t, 4>{0, 0, 0, 0} : std::array<uint8_t, 4>{0, 128, 0, 255});
   }
 }
 
