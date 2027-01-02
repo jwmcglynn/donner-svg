@@ -232,36 +232,41 @@ void VisitRenderableUsesImpl(const svg::SVGElement& node, Visitor&& visitor) {
   }
 }
 
-void MergeRenderableWorldBounds(const svg::SVGElement& root, std::optional<Box2d>& merged) {
+void MergeRenderableWorldBounds(const svg::SVGElement& root, BoundsCoverage coverage,
+                                std::optional<Box2d>& merged) {
   const auto mergeBox = [&](const std::optional<Box2d>& box) {
     if (box) {
       merged = merged ? Box2d::Union(*merged, *box) : *box;
     }
   };
   for (const auto& geometry : CollectRenderableGeometry(root)) {
-    mergeBox(GeometryWorldFrameBounds(geometry));
+    mergeBox(GeometryWorldFrameBounds(geometry, coverage));
   }
   for (const auto& text : CollectRenderableTextRoots(root)) {
-    mergeBox(TextWorldFrameBounds(text));
+    mergeBox(TextWorldFrameBounds(text, coverage));
   }
   for (const auto& image : CollectRenderableImages(root)) {
     mergeBox(ImageWorldFrameBounds(image));
   }
-  for (const Box2d& bounds : CollectRenderableUseBounds(root)) {
+  for (const Box2d& bounds : CollectRenderableUseBounds(root, coverage)) {
     mergeBox(bounds);
   }
 }
 
+std::optional<Box2d> UseWorldFrameBounds(const svg::SVGUseElement& use, BoundsCoverage coverage) {
+  return coverage == BoundsCoverage::Paint ? use.worldBounds() : use.worldFillBounds();
+}
+
 bool AppendRenderableLeafBounds(const svg::SVGElement& element, bool collect,
-                                std::vector<Box2d>& out) {
+                                BoundsCoverage coverage, std::vector<Box2d>& out) {
   std::optional<Box2d> bounds;
   if (element.isa<svg::SVGGeometryElement>()) {
     if (collect) {
-      bounds = GeometryWorldFrameBounds(element.cast<svg::SVGGeometryElement>());
+      bounds = GeometryWorldFrameBounds(element.cast<svg::SVGGeometryElement>(), coverage);
     }
   } else if (element.isa<svg::SVGTextElement>()) {
     if (collect) {
-      bounds = TextWorldFrameBounds(element.cast<svg::SVGTextElement>());
+      bounds = TextWorldFrameBounds(element.cast<svg::SVGTextElement>(), coverage);
     }
   } else if (element.isa<svg::SVGImageElement>()) {
     if (collect) {
@@ -269,7 +274,7 @@ bool AppendRenderableLeafBounds(const svg::SVGElement& element, bool collect,
     }
   } else if (const auto use = element.tryCast<svg::SVGUseElement>()) {
     if (collect) {
-      bounds = use->worldBounds();
+      bounds = UseWorldFrameBounds(*use, coverage);
     }
   } else {
     return false;
@@ -286,7 +291,7 @@ void CollectStationaryBounds(const svg::SVGElement& node, std::span<const svg::S
       std::ranges::find(moving, node) != moving.end()) {
     return;
   }
-  if (AppendRenderableLeafBounds(node, /*collect=*/true, out)) {
+  if (AppendRenderableLeafBounds(node, /*collect=*/true, BoundsCoverage::Shape, out)) {
     return;
   }
   for (auto child = SafeFirstChild(node); child; child = SafeNextSibling(*child)) {
@@ -319,7 +324,7 @@ void CollectLaterRenderableBoundsImpl(const svg::SVGElement& root, const svg::SV
     afterSelected = true;
     return;
   }
-  if (AppendRenderableLeafBounds(root, afterSelected, out)) {
+  if (AppendRenderableLeafBounds(root, afterSelected, BoundsCoverage::Paint, out)) {
     return;
   }
 
@@ -356,11 +361,12 @@ std::vector<svg::SVGImageElement> CollectRenderableImages(const svg::SVGElement&
   return out;
 }
 
-std::vector<Box2d> CollectRenderableUseBounds(const svg::SVGElement& root) {
+std::vector<Box2d> CollectRenderableUseBounds(const svg::SVGElement& root,
+                                              BoundsCoverage coverage) {
   std::vector<Box2d> out;
   root.withWriteAccess([&](svg::DocumentWriteAccess&, EntityHandle) {
     VisitRenderableUsesImpl(root, [&](const svg::SVGElement& element) {
-      if (const auto bounds = element.cast<svg::SVGUseElement>().worldBounds()) {
+      if (const auto bounds = UseWorldFrameBounds(element.cast<svg::SVGUseElement>(), coverage)) {
         out.push_back(*bounds);
       }
     });
@@ -381,8 +387,12 @@ std::optional<Box2d> ImageWorldFrameBounds(const svg::SVGImageElement& image) {
   return image.worldBounds();
 }
 
-std::optional<Box2d> GeometryWorldFrameBounds(const svg::SVGGeometryElement& geometry) {
+std::optional<Box2d> GeometryWorldFrameBounds(const svg::SVGGeometryElement& geometry,
+                                              BoundsCoverage coverage) {
   std::optional<Box2d> result = geometry.worldBounds();
+  if (coverage == BoundsCoverage::Shape) {
+    return result;
+  }
   const svg::PropertyRegistry style = geometry.getComputedStyle();
   if (style.stroke.get().value().is<svg::PaintServer::None>()) {
     return result;
@@ -445,7 +455,7 @@ std::optional<Box2d> AuthoredTextBoxLocal(const svg::SVGTextElement& text) {
 std::optional<Box2d> TextOccurrenceFrameLocal(
     const svg::SVGTextElement& text,
     const svg::DonnerController::TextOccurrenceGeometry& occurrence,
-    const Transform2d& documentFromText) {
+    const Transform2d& documentFromText, BoundsCoverage coverage) {
   std::optional<Box2d> frame = AuthoredTextBoxLocal(text);
   if (!frame && !occurrence.frame.isEmpty()) {
     frame = occurrence.frame;
@@ -453,7 +463,8 @@ std::optional<Box2d> TextOccurrenceFrameLocal(
   if (!frame) {
     return std::nullopt;
   }
-  if (!occurrence.strokePainted || occurrence.inkBounds.isEmpty()) {
+  if (coverage == BoundsCoverage::Shape || !occurrence.strokePainted ||
+      occurrence.inkBounds.isEmpty()) {
     return frame;
   }
   // INVARIANT: The use places the occurrence, so its host is the canvas wherever the source is.
@@ -469,14 +480,26 @@ std::optional<Box2d> TextOccurrenceFrameLocal(
   return frame;
 }
 
-std::optional<Box2d> TextWorldFrameBounds(const svg::SVGTextElement& text) {
-  std::optional<Box2d> frameLocal = AuthoredTextBoxLocal(text);
+namespace {
+
+std::optional<Box2d> TextFrameLocal(const svg::SVGTextElement& text) {
+  if (const std::optional<Box2d> authored = AuthoredTextBoxLocal(text)) {
+    return authored;
+  }
+  const Box2d objectLocal = text.objectBoundingBox();
+  return objectLocal.isEmpty() ? std::nullopt : std::make_optional(objectLocal);
+}
+
+}  // namespace
+
+std::optional<Box2d> TextWorldFrameBounds(const svg::SVGTextElement& text,
+                                          BoundsCoverage coverage) {
+  std::optional<Box2d> frameLocal = TextFrameLocal(text);
   if (!frameLocal.has_value()) {
-    const Box2d objectLocal = text.objectBoundingBox();
-    if (objectLocal.isEmpty()) {
-      return std::nullopt;
-    }
-    frameLocal = objectLocal;
+    return std::nullopt;
+  }
+  if (coverage == BoundsCoverage::Shape) {
+    return TextWorldAabbOfLocalRect(text, *frameLocal);
   }
 
   const svg::PropertyRegistry style = text.getComputedStyle();
@@ -504,13 +527,14 @@ std::optional<Box2d> TextWorldFrameBounds(const svg::SVGTextElement& text) {
   return TextWorldAabbOfLocalRect(text, *frameLocal);
 }
 
-std::vector<Box2d> SnapshotSelectionWorldBounds(std::span<const svg::SVGElement> selection) {
+std::vector<Box2d> SnapshotSelectionWorldBounds(std::span<const svg::SVGElement> selection,
+                                                BoundsCoverage coverage) {
   std::vector<Box2d> bounds;
   bounds.reserve(selection.size());
   for (const auto& element : selection) {
     std::optional<Box2d> merged;
-    element.withWriteAccess([&element, &merged](svg::DocumentWriteAccess&, EntityHandle) {
-      MergeRenderableWorldBounds(element, merged);
+    element.withWriteAccess([&](svg::DocumentWriteAccess&, EntityHandle) {
+      MergeRenderableWorldBounds(element, coverage, merged);
     });
     if (merged.has_value()) {
       bounds.push_back(*merged);
@@ -522,297 +546,76 @@ std::vector<Box2d> SnapshotSelectionWorldBounds(std::span<const svg::SVGElement>
 
 namespace {
 
-struct HostStroke {
-  Path centerlineLocal;
-  Transform2d documentFromGeometry;
-  Transform2d hostFromDocument;
-  bool mustStayLocal;
-  StrokeStyle style;
-};
-struct TextStroke {
-  Box2d frameLocal;
-  Box2d inkLocal;
-  Transform2d documentFromText;
-  Transform2d hostFromDocument;
-  double width;
-  svg::StrokeLinecap cap;
-  svg::StrokeLinejoin join;
-  double miterLimit;
-  bool nonScaling;
-};
-struct GeometryFrame {
-  Path fillLocal;
-  Path strokeLocal;
-  Transform2d documentFromGeometry;
-};
-struct ImageFrame {
-  Box2d frameLocal;
-  Transform2d documentFromImage;
-};
-struct Leaf {
-  Box2d bounds;
-  std::optional<HostStroke> hostStroke;
-  std::optional<TextStroke> textStroke;
-  std::optional<GeometryFrame> geometryFrame;
-  std::optional<ImageFrame> imageFrame;
-};
-
-struct ResolvedGeometryStroke {
-  bool painted;
-  double width;
-  svg::VectorEffect vectorEffect;
-  svg::StrokeLinecap cap;
-  svg::StrokeLinejoin join;
-  double miterLimit;
-};
-
-ResolvedGeometryStroke ResolveGeometryStroke(
-    const svg::SVGGeometryElement& geometry, const svg::PropertyRegistry& style,
-    const svg::DonnerController::OccurrenceComputedStyle* occurrence) {
-  if (occurrence != nullptr) {
-    return {occurrence->strokePainted, occurrence->strokeWidth,    occurrence->vectorEffect,
-            occurrence->strokeLinecap, occurrence->strokeLinejoin, occurrence->strokeMiterlimit};
+/// Bounds of one leaf without its stroke after @p documentFromSourceDocument.
+std::optional<Box2d> TransformedShapeBounds(const svg::SVGGeometryElement& geometry,
+                                            const Transform2d& documentFromSourceDocument) {
+  const std::optional<Path> spline = geometry.computedSpline();
+  if (!geometry.worldBounds().has_value() || !spline.has_value() || spline->empty()) {
+    return std::nullopt;
   }
-  const bool strokePainted = !style.stroke.get().value().is<svg::PaintServer::None>();
-  return {strokePainted,
-          strokePainted ? geometry.computedStrokeWidth() : 0.0,
-          style.vectorEffect.get().value(),
-          style.strokeLinecap.get().value(),
-          style.strokeLinejoin.get().value(),
-          style.strokeMiterlimit.get().value()};
+  return spline->transformedBounds(geometry.elementFromWorld() * documentFromSourceDocument);
 }
 
-std::optional<Box2d> GeometryCaptureBounds(
-    const svg::SVGGeometryElement& geometry, const std::optional<Path>& spline,
-    const svg::DonnerController::OccurrenceComputedStyle* occurrence) {
-  if (auto bounds = GeometryWorldFrameBounds(geometry)) {
+std::optional<Box2d> TransformedShapeBounds(const svg::SVGTextElement& text,
+                                            const Transform2d& documentFromSourceDocument) {
+  const std::optional<Box2d> frameLocal = TextFrameLocal(text);
+  if (!frameLocal.has_value()) {
+    return std::nullopt;
+  }
+  return (text.elementFromWorld() * documentFromSourceDocument).transformBox(*frameLocal);
+}
+
+std::optional<Box2d> TransformedShapeBounds(const svg::SVGImageElement& image,
+                                            const Transform2d& documentFromSourceDocument) {
+  if (!ImageWorldFrameBounds(image).has_value()) {
+    return std::nullopt;
+  }
+  const std::optional<Box2d> frameLocal = ImageLocalFrameBounds(image);
+  if (!frameLocal.has_value()) {
+    return std::nullopt;
+  }
+  return (image.elementFromWorld() * documentFromSourceDocument).transformBox(*frameLocal);
+}
+
+void MergeBounds(const std::optional<Box2d>& bounds, std::optional<Box2d>& merged) {
+  if (bounds.has_value()) {
+    merged = merged.has_value() ? Box2d::Union(*merged, *bounds) : *bounds;
+  }
+}
+
+/// Bounds of one instantiated geometry. \p use places it on the canvas.
+Box2d OccurrenceLeafBounds(const svg::SVGGeometryElement& geometry,
+                           const svg::SVGGraphicsElement& use,
+                           const svg::DonnerController::OccurrenceGeometry& occurrence,
+                           BoundsCoverage coverage) {
+  Box2d bounds = occurrence.pathLocal.transformedBounds(occurrence.worldFromGeometry);
+  const svg::DonnerController::OccurrenceComputedStyle& style = occurrence.style;
+  if (coverage == BoundsCoverage::Shape || !style.strokePainted) {
     return bounds;
   }
-  if (occurrence != nullptr && spline.has_value() && !spline->empty()) {
-    return spline->transformedBounds(geometry.elementFromWorld());
-  }
-  return std::nullopt;
-}
-
-struct CapturedGeometryPath {
-  std::optional<Path> spline;
-  Transform2d documentFromGeometry;
-  std::optional<Box2d> bounds;
-};
-
-CapturedGeometryPath ResolveCapturedGeometryPath(
-    const svg::SVGGeometryElement& geometry,
-    const svg::DonnerController::OccurrenceComputedStyle* occurrenceStyle,
-    const svg::DonnerController::OccurrenceGeometry* occurrenceGeometry) {
-  if (occurrenceGeometry != nullptr) {
-    return CapturedGeometryPath{
-        occurrenceGeometry->pathLocal, occurrenceGeometry->worldFromGeometry,
-        occurrenceGeometry->pathLocal.transformedBounds(occurrenceGeometry->worldFromGeometry)};
-  }
-  const std::optional<Path> spline = geometry.computedSpline();
-  return CapturedGeometryPath{spline, geometry.elementFromWorld(),
-                              GeometryCaptureBounds(geometry, spline, occurrenceStyle)};
-}
-
-/// \p placedElement puts the geometry on the canvas: it is the geometry itself, or the `<use>` of
-/// an occurrence.
-std::optional<Leaf> CaptureGeometryResizeLeaf(
-    const svg::SVGGeometryElement& geometry, const svg::SVGElement& placedElement,
-    bool includeOrdinaryBounds,
-    const svg::DonnerController::OccurrenceComputedStyle* occurrenceStyle = nullptr,
-    const svg::DonnerController::OccurrenceGeometry* occurrenceGeometry = nullptr) {
-  const CapturedGeometryPath captured =
-      ResolveCapturedGeometryPath(geometry, occurrenceStyle, occurrenceGeometry);
-  if (!captured.bounds.has_value()) {
-    return std::nullopt;
-  }
-  Leaf leaf{*captured.bounds, std::nullopt, std::nullopt, std::nullopt};
-  const svg::PropertyRegistry& style = geometry.getComputedStyle();
-  const ResolvedGeometryStroke stroke = ResolveGeometryStroke(geometry, style, occurrenceStyle);
-  if (stroke.painted && stroke.vectorEffect == svg::VectorEffect::NonScalingStroke) {
-    if (captured.spline.has_value() && !captured.spline->empty()) {
-      StrokeStyle strokeStyle;
-      strokeStyle.width = stroke.width;
-      strokeStyle.cap = ToLineCap(stroke.cap);
-      strokeStyle.join = ToLineJoin(stroke.join);
-      strokeStyle.miterLimit = stroke.miterLimit;
-      const bool mustStayLocal = StrokeIsPatternPainted(style, geometry);
-      leaf.hostStroke = HostStroke{*captured.spline, captured.documentFromGeometry,
-                                   HostFromDocument(placedElement), mustStayLocal, strokeStyle};
-    }
-  }
-  if (includeOrdinaryBounds && !leaf.hostStroke.has_value()) {
-    if (captured.spline.has_value()) {
-      Path outline;
-      if (stroke.painted) {
-        StrokeStyle strokeStyle;
-        strokeStyle.width = stroke.width;
-        strokeStyle.cap = ToLineCap(stroke.cap);
-        strokeStyle.join = ToLineJoin(stroke.join);
-        strokeStyle.miterLimit = stroke.miterLimit;
-        outline = captured.spline->strokeToFill(strokeStyle, Path::kLocalFlattenTolerance);
-      }
-      leaf.geometryFrame =
-          GeometryFrame{*captured.spline, std::move(outline), captured.documentFromGeometry};
-    }
-  }
-  return leaf;
-}
-
-std::optional<Leaf> CaptureTextResizeLeaf(const svg::SVGTextElement& text,
-                                          bool includeOrdinaryBounds) {
-  const auto bounds = TextWorldFrameBounds(text);
-  if (!bounds.has_value()) {
-    return std::nullopt;
-  }
-  Leaf leaf{*bounds, std::nullopt, std::nullopt, std::nullopt};
-  const auto style = text.getComputedStyle();
-  const bool hasStroke = !style.stroke.get().value().is<svg::PaintServer::None>();
-  const bool nonScaling = HasNonScalingStroke(style);
-  if (includeOrdinaryBounds || (hasStroke && nonScaling)) {
-    leaf.textStroke = TextStroke{AuthoredTextBoxLocal(text).value_or(text.objectBoundingBox()),
-                                 text.inkBoundingBox(),
-                                 text.elementFromWorld(),
-                                 nonScaling ? HostFromDocument(text) : Transform2d(),
-                                 hasStroke ? text.computedStrokeWidth() : 0.0,
-                                 style.strokeLinecap.get().value(),
-                                 style.strokeLinejoin.get().value(),
-                                 style.strokeMiterlimit.get().value(),
-                                 nonScaling};
-  }
-  return leaf;
-}
-
-Box2d GeometryResizeBounds(const HostStroke& stroke, const Transform2d& documentFromStartDocument) {
-  const Transform2d documentFromGeometry = stroke.documentFromGeometry * documentFromStartDocument;
-  Box2d bounds = stroke.centerlineLocal.transformedBounds(documentFromGeometry);
-  const std::optional<Box2d> strokeBounds =
-      StrokeBoundsInDocument(stroke.centerlineLocal, stroke.style,
-                             stroke.mustStayLocal ? svg::NonScalingStrokeMode::ScaledLocal
-                                                  : svg::NonScalingStrokeMode::HostSpace,
-                             documentFromGeometry, stroke.hostFromDocument);
-  if (strokeBounds.has_value()) {
+  const Transform2d hostFromDocument = style.vectorEffect == svg::VectorEffect::NonScalingStroke
+                                           ? HostFromDocument(use)
+                                           : Transform2d();
+  const svg::NonScalingStrokeMode mode = svg::ResolveNonScalingStrokeMode(
+      style.vectorEffect, occurrence.worldFromGeometry * hostFromDocument,
+      /*geometryMustStayLocal=*/StrokeIsPatternPainted(geometry.getComputedStyle(), geometry));
+  StrokeStyle strokeStyle;
+  strokeStyle.width = style.strokeWidth;
+  strokeStyle.cap = ToLineCap(style.strokeLinecap);
+  strokeStyle.join = ToLineJoin(style.strokeLinejoin);
+  strokeStyle.miterLimit = style.strokeMiterlimit;
+  if (const std::optional<Box2d> strokeBounds =
+          StrokeBoundsInDocument(occurrence.pathLocal, strokeStyle, mode,
+                                 occurrence.worldFromGeometry, hostFromDocument)) {
     bounds.addBox(*strokeBounds);
   }
   return bounds;
 }
 
-Box2d TextResizeBounds(const TextStroke& stroke, const Transform2d& documentFromStartDocument) {
-  const Transform2d documentFromText = stroke.documentFromText * documentFromStartDocument;
-  Box2d frame = stroke.frameLocal;
-  const double width =
-      svg::EffectiveStrokeWidth(stroke.width,
-                                stroke.nonScaling ? svg::NonScalingStrokeMode::ScaledLocal
-                                                  : svg::NonScalingStrokeMode::Scaling,
-                                documentFromText * stroke.hostFromDocument);
-  const double padding =
-      svg::StrokeCullHalfExtent(width, stroke.cap, stroke.join, stroke.miterLimit);
-  if (!stroke.inkLocal.isEmpty() && width > 0.0 && std::isfinite(padding)) {
-    frame.addBox(stroke.inkLocal.inflatedBy(padding));
-  }
-  return documentFromText.transformBox(frame);
-}
-
-Box2d ResizeLeafBounds(const Leaf& leaf, const Transform2d& documentFromStartDocument) {
-  if (leaf.hostStroke.has_value()) {
-    return GeometryResizeBounds(*leaf.hostStroke, documentFromStartDocument);
-  }
-  if (leaf.textStroke.has_value()) {
-    return TextResizeBounds(*leaf.textStroke, documentFromStartDocument);
-  }
-  if (leaf.geometryFrame.has_value()) {
-    const GeometryFrame& frame = *leaf.geometryFrame;
-    const Transform2d documentFromGeometry = frame.documentFromGeometry * documentFromStartDocument;
-    Box2d bounds = frame.fillLocal.transformedBounds(documentFromGeometry);
-    if (!frame.strokeLocal.empty()) {
-      bounds.addBox(frame.strokeLocal.transformedBounds(documentFromGeometry));
-    }
-    return bounds;
-  }
-  if (leaf.imageFrame.has_value()) {
-    const ImageFrame& frame = *leaf.imageFrame;
-    return (frame.documentFromImage * documentFromStartDocument).transformBox(frame.frameLocal);
-  }
-  return documentFromStartDocument.transformBox(leaf.bounds);
-}
-
-std::optional<Leaf> CaptureImageResizeLeaf(const svg::SVGImageElement& image,
-                                           bool includeOrdinaryBounds) {
-  const auto bounds = ImageWorldFrameBounds(image);
-  if (!bounds.has_value()) {
-    return std::nullopt;
-  }
-  Leaf leaf{*bounds, std::nullopt, std::nullopt, std::nullopt, std::nullopt};
-  if (includeOrdinaryBounds) {
-    if (const auto local = ImageLocalFrameBounds(image); local.has_value()) {
-      leaf.imageFrame = ImageFrame{*local, image.elementFromWorld()};
-    }
-  }
-  return leaf;
-}
-
-}  // namespace
-
-std::function<std::optional<Box2d>(const Transform2d&)> CaptureSelectionBoundsAfterAxisScale(
-    const svg::SVGElement& root, bool includeOrdinaryBounds) {
-  std::vector<Leaf> leaves;
-  root.withWriteAccess([&](svg::DocumentWriteAccess&, EntityHandle) {
-    for (const auto& geometry : CollectRenderableGeometry(root)) {
-      if (auto leaf = CaptureGeometryResizeLeaf(geometry, geometry, includeOrdinaryBounds);
-          leaf.has_value()) {
-        leaves.push_back(std::move(*leaf));
-      }
-    }
-    for (const auto& text : CollectRenderableTextRoots(root)) {
-      if (auto leaf = CaptureTextResizeLeaf(text, includeOrdinaryBounds); leaf.has_value()) {
-        leaves.push_back(std::move(*leaf));
-      }
-    }
-    for (const auto& image : CollectRenderableImages(root)) {
-      if (auto leaf = CaptureImageResizeLeaf(image, includeOrdinaryBounds); leaf.has_value()) {
-        leaves.push_back(std::move(*leaf));
-      }
-    }
-    for (const Box2d& useBounds : CollectRenderableUseBounds(root)) {
-      leaves.push_back(Leaf{useBounds, std::nullopt, std::nullopt, std::nullopt, std::nullopt});
-    }
-  });
-  if (!includeOrdinaryBounds && std::ranges::none_of(leaves, [](const Leaf& leaf) {
-        return leaf.hostStroke.has_value() || leaf.textStroke.has_value();
-      })) {
-    return {};
-  }
-  return [leaves = std::move(leaves)](const Transform2d& documentFromStartDocument) {
-    std::optional<Box2d> merged;
-    for (const Leaf& leaf : leaves) {
-      const Box2d bounds = ResizeLeafBounds(leaf, documentFromStartDocument);
-      if (merged.has_value()) {
-        merged->addBox(bounds);
-      } else {
-        merged = bounds;
-      }
-    }
-    return merged;
-  };
-}
-
-std::vector<Box2d> SnapshotSelectionWorldBoundsTransformed(
-    std::span<const svg::SVGElement> selection, const Transform2d& documentFromSourceDocument) {
-  std::vector<Box2d> result;
-  result.reserve(selection.size());
-  for (const svg::SVGElement& element : selection) {
-    const auto evaluate =
-        CaptureSelectionBoundsAfterAxisScale(element, /*includeOrdinaryBounds=*/true);
-    if (const auto bounds = evaluate(documentFromSourceDocument)) {
-      result.push_back(*bounds);
-    }
-  }
-  return result;
-}
-
 std::optional<Box2d> OccurrenceGeometryBounds(svg::DonnerController& controller,
                                               const svg::SVGGraphicsElement& use,
-                                              const svg::SVGElement& selected) {
+                                              const svg::SVGElement& selected,
+                                              BoundsCoverage coverage) {
   std::vector<svg::SVGGeometryElement> geometries;
   CollectRenderableLeaves(selected, geometries, /*allowSymbolRoot=*/true);
   std::vector<svg::SVGElement> elements(geometries.begin(), geometries.end());
@@ -820,55 +623,75 @@ std::optional<Box2d> OccurrenceGeometryBounds(svg::DonnerController& controller,
   std::optional<Box2d> merged;
   for (std::size_t i = 0; i < geometries.size(); ++i) {
     for (const auto& occurrence : occurrenceGeometries[i]) {
-      const auto leaf = CaptureGeometryResizeLeaf(
-          geometries[i], use, /*includeOrdinaryBounds=*/true, &occurrence.style, &occurrence);
-      if (!leaf) {
-        continue;
-      }
-      const Box2d bounds = ResizeLeafBounds(*leaf, Transform2d());
-      merged = merged ? std::make_optional(Box2d::Union(*merged, bounds)) : bounds;
+      MergeBounds(OccurrenceLeafBounds(geometries[i], use, occurrence, coverage), merged);
     }
   }
   return merged;
 }
 
-std::vector<Box2d> SnapshotSelectionWorldBoundsForUse(
-    std::span<const svg::SVGElement> selection, svg::SVGGraphicsElement use,
-    const Transform2d& documentFromSourceDocument) {
+}  // namespace
+
+std::vector<Box2d> SnapshotSelectionWorldBoundsTransformed(
+    std::span<const svg::SVGElement> selection, const Transform2d& documentFromSourceDocument) {
+  std::vector<Box2d> result;
+  result.reserve(selection.size());
+  for (const svg::SVGElement& element : selection) {
+    std::optional<Box2d> merged;
+    element.withWriteAccess([&](svg::DocumentWriteAccess&, EntityHandle) {
+      for (const auto& geometry : CollectRenderableGeometry(element)) {
+        MergeBounds(TransformedShapeBounds(geometry, documentFromSourceDocument), merged);
+      }
+      for (const auto& text : CollectRenderableTextRoots(element)) {
+        MergeBounds(TransformedShapeBounds(text, documentFromSourceDocument), merged);
+      }
+      for (const auto& image : CollectRenderableImages(element)) {
+        MergeBounds(TransformedShapeBounds(image, documentFromSourceDocument), merged);
+      }
+      for (const Box2d& bounds : CollectRenderableUseBounds(element)) {
+        MergeBounds(documentFromSourceDocument.transformBox(bounds), merged);
+      }
+    });
+    if (merged.has_value()) {
+      result.push_back(*merged);
+    }
+  }
+  return result;
+}
+
+std::vector<Box2d> SnapshotSelectionWorldBoundsForUse(std::span<const svg::SVGElement> selection,
+                                                      svg::SVGGraphicsElement use,
+                                                      const Transform2d& documentFromSourceDocument,
+                                                      BoundsCoverage coverage) {
   svg::DonnerController controller(use.ownerDocument());
   std::vector<Box2d> result;
   result.reserve(selection.size());
   for (const svg::SVGElement& selected : selection) {
     std::optional<Box2d> merged;
-    const auto merge = [&](const std::optional<Box2d>& bounds) {
-      if (bounds) {
-        merged = merged ? std::make_optional(Box2d::Union(*merged, *bounds)) : bounds;
-      }
-    };
-    merge(OccurrenceGeometryBounds(controller, use, selected));
+    MergeBounds(OccurrenceGeometryBounds(controller, use, selected, coverage), merged);
     std::vector<svg::SVGTextElement> textRoots;
     CollectRenderableLeaves(selected, textRoots, /*allowSymbolRoot=*/true);
     for (const svg::SVGTextElement& text : textRoots) {
       if (const auto occurrence = controller.textOccurrenceGeometry(use, text); occurrence) {
         const Transform2d documentFromText = text.elementFromWorld() * documentFromSourceDocument;
-        if (const auto frame = TextOccurrenceFrameLocal(text, *occurrence, documentFromText)) {
-          merge(documentFromText.transformBox(*frame));
+        if (const auto frame =
+                TextOccurrenceFrameLocal(text, *occurrence, documentFromText, coverage)) {
+          MergeBounds(documentFromText.transformBox(*frame), merged);
         }
       }
     }
     std::vector<svg::SVGImageElement> images;
     CollectRenderableLeaves(selected, images, /*allowSymbolRoot=*/true);
     for (const svg::SVGImageElement& image : images) {
-      merge(CaptureSelectionBoundsAfterAxisScale(
-          image, /*includeOrdinaryBounds=*/true)(documentFromSourceDocument));
+      MergeBounds(TransformedShapeBounds(image, documentFromSourceDocument), merged);
     }
     std::vector<svg::SVGElement> nestedUses;
     selected.withReadAccess([&](svg::DocumentReadAccess&, EntityHandle) {
       VisitRenderableUsesImpl(
           selected, [&](const svg::SVGElement& element) { nestedUses.push_back(element); });
     });
-    for (const auto& bounds : controller.occurrenceWorldBounds(use, nestedUses)) {
-      merge(bounds);
+    for (const auto& bounds : controller.occurrenceWorldBounds(
+             use, nestedUses, /*includeStroke=*/coverage == BoundsCoverage::Paint)) {
+      MergeBounds(bounds, merged);
     }
     if (merged) {
       result.push_back(*merged);
@@ -950,7 +773,7 @@ std::vector<std::optional<Box2d>> SnapshotStationaryScopeBoundsForUse(
   });
   svg::SVGElement scopeHandle = scope;
   return svg::DonnerController(scopeHandle.ownerDocument())
-      .sharedOccurrenceWorldBounds(use, elements);
+      .sharedOccurrenceWorldBounds(use, elements, /*includeStroke=*/false);
 }
 
 void PromoteSelectionBoundsIfReady(SelectionBoundsCache& cache, std::uint64_t displayedDocVersion) {
@@ -959,8 +782,10 @@ void PromoteSelectionBoundsIfReady(SelectionBoundsCache& cache, std::uint64_t di
   }
 
   cache.displayedBoundsDoc = cache.pendingBoundsDoc;
+  cache.displayedPaintBoundsDoc = cache.pendingPaintBoundsDoc;
   cache.displayedOccludingBoundsDoc = cache.pendingOccludingBoundsDoc;
   cache.pendingBoundsDoc.clear();
+  cache.pendingPaintBoundsDoc.clear();
   cache.pendingOccludingBoundsDoc.clear();
   cache.pendingVersion = 0;
 }
@@ -971,12 +796,14 @@ void RefreshSelectionBoundsCache(SelectionBoundsCache& cache,
                                  std::uint64_t displayedDocVersion) {
   cache.lastSelection.assign(selection.begin(), selection.end());
   cache.lastRefreshVersion = currentDocVersion;
-  cache.pendingBoundsDoc = SnapshotSelectionWorldBounds(selection);
+  cache.pendingBoundsDoc = SnapshotSelectionWorldBounds(selection, BoundsCoverage::Shape);
+  cache.pendingPaintBoundsDoc = SnapshotSelectionWorldBounds(selection, BoundsCoverage::Paint);
   cache.pendingOccludingBoundsDoc = SnapshotSelectionOccludingWorldBounds(selection);
   cache.pendingVersion = currentDocVersion;
 
   if (selection.empty()) {
     cache.displayedBoundsDoc.clear();
+    cache.displayedPaintBoundsDoc.clear();
     cache.displayedOccludingBoundsDoc.clear();
   }
 
