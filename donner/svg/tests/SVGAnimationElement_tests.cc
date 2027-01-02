@@ -2023,4 +2023,66 @@ TEST(SVGAnimationElementTests, CssOnlyToOnlyDiscreteAnimationsHoldCascadedBase) 
   EXPECT_THAT(secondHalf.markerStart.get(), Optional(Reference("#m2")));
 }
 
+TEST(SVGAnimationElementTests, CssOnlyLineHeightNumberAndLengthStepDiscretely) {
+  const std::string_view svg = R"svg(
+    <text id="numToPx">a
+      <animate attributeName="line-height" from="1.5" to="20px" dur="2s"/>
+    </text>
+    <text id="pxToNum">a
+      <animate attributeName="line-height" from="20px" to="1.5" dur="2s"/>
+    </text>
+    <text id="numToEm">a
+      <animate attributeName="line-height" from="1.5" to="2em" dur="2s"/>
+    </text>
+    <text id="numToPct">a
+      <animate attributeName="line-height" from="1.5" to="150%" dur="2s"/>
+    </text>
+    <text id="zeroNumToPx">a
+      <animate attributeName="line-height" from="0" to="20px" dur="2s"/>
+    </text>
+    <text id="toOnlyFromNum" style="line-height: 1.5">a
+      <animate attributeName="line-height" to="20px" dur="2s"/>
+    </text>
+    <text id="pacedMismatch">a
+      <animate attributeName="line-height" values="1.5; 20px; 40px" calcMode="paced" dur="3s"/>
+    </text>)svg";
+
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#numToPx", 0.5).lineHeight.get(),
+              Optional(LineHeight::Number(1.5)));
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#numToPx", 1.5).lineHeight.get(),
+              Optional(LineHeight::Length(Lengthd(20.0, Lengthd::Unit::Px))));
+
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#pxToNum", 0.5).lineHeight.get(),
+              Optional(LineHeight::Length(Lengthd(20.0, Lengthd::Unit::Px))));
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#pxToNum", 1.5).lineHeight.get(),
+              Optional(LineHeight::Number(1.5)));
+
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#numToEm", 0.5).lineHeight.get(),
+              Optional(LineHeight::Number(1.5)));
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#numToEm", 1.5).lineHeight.get(),
+              Optional(LineHeight::Length(Lengthd(2.0, Lengthd::Unit::Em))));
+
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#numToPct", 0.5).lineHeight.get(),
+              Optional(LineHeight::Number(1.5)));
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#numToPct", 1.5).lineHeight.get(),
+              Optional(LineHeight::Length(Lengthd(150.0, Lengthd::Unit::Percent))));
+
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#zeroNumToPx", 0.5).lineHeight.get(),
+              Optional(LineHeight::Number(0.0)));
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#zeroNumToPx", 1.5).lineHeight.get(),
+              Optional(LineHeight::Length(Lengthd(20.0, Lengthd::Unit::Px))));
+
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#toOnlyFromNum", 0.5).lineHeight.get(),
+              Optional(LineHeight::Number(1.5)));
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#toOnlyFromNum", 1.5).lineHeight.get(),
+              Optional(LineHeight::Length(Lengthd(20.0, Lengthd::Unit::Px))));
+
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#pacedMismatch", 0.5).lineHeight.get(),
+              Optional(LineHeight::Number(1.5)));
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#pacedMismatch", 1.5).lineHeight.get(),
+              Optional(LineHeight::Length(Lengthd(20.0, Lengthd::Unit::Px))));
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#pacedMismatch", 2.5).lineHeight.get(),
+              Optional(LineHeight::Length(Lengthd(40.0, Lengthd::Unit::Px))));
+}
+
 }  // namespace donner::svg
