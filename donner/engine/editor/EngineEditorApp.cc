@@ -291,7 +291,10 @@ EditorStatus EngineEditorApp::runHeadlessDemoScript(const std::filesystem::path&
     return status;
   }
 
-  const std::string prePlayJson = *SaveEditorSceneJson(model_.scene());
+  auto prePlayJson = SaveEditorSceneJson(model_.scene());
+  if (!prePlayJson.has_value()) {
+    return Unexpected(std::move(prePlayJson).error());
+  }
   if (EditorStatus status = playController_.start(model_, /*seed=*/1); !status.has_value()) {
     return status;
   }
@@ -309,8 +312,11 @@ EditorStatus EngineEditorApp::runHeadlessDemoScript(const std::filesystem::path&
   if (EditorStatus status = playController_.stop(model_); !status.has_value()) {
     return status;
   }
-  const std::string postPlayJson = *SaveEditorSceneJson(model_.scene());
-  if (postPlayJson != prePlayJson) {
+  auto postPlayJson = SaveEditorSceneJson(model_.scene());
+  if (!postPlayJson.has_value()) {
+    return Unexpected(std::move(postPlayJson).error());
+  }
+  if (*postPlayJson != *prePlayJson) {
     return Unexpected(EditorError{EditorErrorCode::InvalidState,
                                   "Play/stop did not restore authored scene byte-for-byte"});
   }

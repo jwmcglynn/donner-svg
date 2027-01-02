@@ -45,7 +45,7 @@ EditorStatus SvgPreviewCache::updateFromSvgBytes(std::string_view assetPath,
       svg::parser::SVGParser::ParseSVG(svgBytes, warnings, options);
   if (parsed.hasError()) {
     return Unexpected(EditorError{EditorErrorCode::ParseError,
-                                  "Failed to parse SVG: " + std::string(parsed.error().reason)});
+                                  "Failed to parse SVG: " + parsed.error().reason.str()});
   }
   return updateFromDocument(assetPath, parsed.result(), targetSizePx);
 }
