@@ -28307,64 +28307,71 @@ TEST_F(RendererRegressionTests, MasksWithTheSameElementCountALossInItsPatternOrM
   }
 }
 
-/// The content of a mask inherits from the elements around the mask. One of them can lose its
-/// attributes, or an animation of it can. Only the values that the content needs count.
-TEST_F(RendererRegressionTests, MaskThatInheritsALostAttributeHidesItsElement) {
+std::vector<InheritedLossCase> LostAttributeCases() {
   const std::string line = R"svg(d="M52 0V64" stroke-width="24")svg";
   const std::string bare = "<path " + line + "/>";
   const std::string black = "<path stroke=\"black\" " + line + "/>";
   const std::string defs = "<defs><path id=\"b\" " + line + "/></defs>";
   const std::string wideAsFont = R"svg(stroke="black" d="M52 0V64" stroke-width="1em")svg";
-  for (const InheritedLossCase& c : {
-           InheritedLossCase{"attribute", R"(stroke="black" LONG)", "", bare, true},
-           InheritedLossCase{"nested", R"(stroke="black" LONG)", "", "<g>" + bare + "</g>", true},
-           InheritedLossCase{"inherit", R"(stroke="black" LONG)", "",
-                             "<path stroke=\"inherit\" " + line + "/>", true},
-           InheritedLossCase{"use", R"(stroke="black" LONG)", "", defs + "<use href=\"#b\"/>",
-                             true},
-           InheritedLossCase{
-               "stop", R"(color="black" LONG)", "",
-               R"svg(<linearGradient id="r"><stop stop-color="currentColor"/></linearGradient>
+  return {
+      InheritedLossCase{"attribute", R"(stroke="black" LONG)", "", bare, true},
+      InheritedLossCase{"nested", R"(stroke="black" LONG)", "", "<g>" + bare + "</g>", true},
+      InheritedLossCase{"inherit", R"(stroke="black" LONG)", "",
+                        "<path stroke=\"inherit\" " + line + "/>", true},
+      InheritedLossCase{"use", R"(stroke="black" LONG)", "", defs + "<use href=\"#b\"/>", true},
+      InheritedLossCase{
+          "stop", R"(color="black" LONG)", "",
+          R"svg(<linearGradient id="r"><stop stop-color="currentColor"/></linearGradient>
                      <path d="M40 0H64V64H40Z" color="black" fill="url(#r)"/>)svg",
-               true},
-           InheritedLossCase{"text", R"(letter-spacing="9" LONG)", "",
-                             black + R"svg(<text x="-900" y="9">a</text>)svg", true},
-           InheritedLossCase{"style", R"(style="stroke: black" LONG)", "", bare, true},
-           InheritedLossCase{"class", R"(class="a b" LONG)", "<style>.b { stroke: black }</style>",
-                             bare, true},
-           InheritedLossCase{"id", R"(id="b" LONG)", "<style>#b { stroke: black }</style>", bare,
-                             true},
-           InheritedLossCase{"animation", "",
-                             R"svg(<set LONG attributeName="stroke" to="black"/>)svg", bare, true},
-           // An own font size in `em` depends on the lost one.
-           InheritedLossCase{"own_font_size", R"(font-size="4" LONG)", "",
-                             "<path " + wideAsFont + " font-size=\"6em\"/>", true},
-           InheritedLossCase{"font_size_between", R"(font-size="4" LONG)", "",
-                             "<g font-size=\"600%\"><path " + wideAsFont + "/></g>", true},
-           // The content does not use what is lost.
-           InheritedLossCase{"own_value", R"(stroke="red" LONG)", "", black, false},
-           InheritedLossCase{"use_with_own_value", R"(stroke="red" LONG)", "",
-                             defs + "<use href=\"#b\" stroke=\"black\"/>", false},
-           InheritedLossCase{"not_inherited", R"svg(opacity="0.5" transform="scale(2)" LONG)svg",
-                             "", black, false},
-           InheritedLossCase{"text_property", R"(font-family="x" LONG)", "", black, false},
-           InheritedLossCase{"no_rule", R"(id="a" class="a b" LONG)",
-                             "<style>.c, #b { stroke: red }</style>", black, false},
-           InheritedLossCase{"other_animation", "",
-                             R"svg(<set LONG attributeName="opacity" to="1"/>)svg", black, false},
-       }) {
-    const std::string source = SourceWithMaskInGroup(c.attributes, c.animation, c.maskContent);
-    for (const bool refused : {false, true}) {
-      SCOPED_TRACE(testing::Message() << c.label << ", refused=" << refused);
-      SVGDocument document =
-          refused ? ParseSvgWithoutLongAttributes(source) : ParseSvg(WithLongAttributes(source));
-      for (const RendererBitmap& frame : DrawThreeFrames(document)) {
-        editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(refused && c.isLost ? 0 : 40),
-                                             c.label, editor::tests::PixelmatchIdentityParams());
-      }
+          true},
+      InheritedLossCase{"text", R"(letter-spacing="9" LONG)", "",
+                        black + R"svg(<text x="-900" y="9">a</text>)svg", true},
+      InheritedLossCase{"style", R"(style="stroke: black" LONG)", "", bare, true},
+      InheritedLossCase{"class", R"(class="a b" LONG)", "<style>.b { stroke: black }</style>", bare,
+                        true},
+      InheritedLossCase{"id", R"(id="b" LONG)", "<style>#b { stroke: black }</style>", bare, true},
+      InheritedLossCase{"animation", "", R"svg(<set LONG attributeName="stroke" to="black"/>)svg",
+                        bare, true},
+      // An own font size in `em` depends on the lost one.
+      InheritedLossCase{"own_font_size", R"(font-size="4" LONG)", "",
+                        "<path " + wideAsFont + " font-size=\"6em\"/>", true},
+      InheritedLossCase{"font_size_between", R"(font-size="4" LONG)", "",
+                        "<g font-size=\"600%\"><path " + wideAsFont + "/></g>", true},
+      // The content does not use what is lost.
+      InheritedLossCase{"own_value", R"(stroke="red" LONG)", "", black, false},
+      InheritedLossCase{"use_with_own_value", R"(stroke="red" LONG)", "",
+                        defs + "<use href=\"#b\" stroke=\"black\"/>", false},
+      InheritedLossCase{"not_inherited", R"svg(opacity="0.5" transform="scale(2)" LONG)svg", "",
+                        black, false},
+      InheritedLossCase{"text_property", R"(font-family="x" LONG)", "", black, false},
+      InheritedLossCase{"no_rule", R"(id="a" class="a b" LONG)",
+                        "<style>.c, #b { stroke: red }</style>", black, false},
+      InheritedLossCase{"other_animation", "",
+                        R"svg(<set LONG attributeName="opacity" to="1"/>)svg", black, false},
+  };
+}
+
+class MaskWithLostAttributeTest : public testing::TestWithParam<InheritedLossCase> {};
+
+/// The content of a mask inherits from the elements around the mask. One of them can lose its
+/// attributes, or an animation of it can. Only the values that the content needs count.
+TEST_P(MaskWithLostAttributeTest, MaskThatInheritsALostAttributeHidesItsElement) {
+  const InheritedLossCase& c = GetParam();
+  const std::string source = SourceWithMaskInGroup(c.attributes, c.animation, c.maskContent);
+  for (const bool refused : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "refused=" << refused);
+    SVGDocument document =
+        refused ? ParseSvgWithoutLongAttributes(source) : ParseSvg(WithLongAttributes(source));
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(refused && c.isLost ? 0 : 40),
+                                           c.label, editor::tests::PixelmatchIdentityParams());
     }
   }
 }
+
+INSTANTIATE_TEST_SUITE_P(Contents, MaskWithLostAttributeTest,
+                         testing::ValuesIn(LostAttributeCases()),
+                         [](const auto& info) { return std::string(info.param.label); });
 
 /// A mask with content that inherits from \p groups elements without room for their attributes.
 /// Each has \p names classes, and no rule of the \p sheets style sheets names one of them.
