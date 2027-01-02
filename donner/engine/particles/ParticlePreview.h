@@ -50,7 +50,7 @@ struct ParticlePreviewStrip {
  */
 [[nodiscard]] Expected<ParticlePreviewStrip, ParticleError> RenderParticlePreviewStrip(
     const ParticleEffectDescription& effect, const ParticlePreviewOptions& options = {},
-    const svg::SVGDocument* sourceDocument = nullptr);
+    svg::SVGDocument* sourceDocument = nullptr);
 
 /**
  * Simulate \p effect and write the rendered horizontal strip to \p outputPngPath.
@@ -63,7 +63,7 @@ struct ParticlePreviewStrip {
  */
 [[nodiscard]] Expected<void, ParticleError> WriteParticlePreviewStripPng(
     const ParticleEffectDescription& effect, const std::string& outputPngPath,
-    const ParticlePreviewOptions& options = {}, const svg::SVGDocument* sourceDocument = nullptr);
+    const ParticlePreviewOptions& options = {}, svg::SVGDocument* sourceDocument = nullptr);
 
 /// Built-in sample burst effect for quick CLI previews.
 [[nodiscard]] ParticleEffectDescription MakeDefaultPreviewEffect();

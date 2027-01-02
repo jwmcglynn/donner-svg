@@ -22,13 +22,10 @@ donner_cc_library(
     visibility = ["//visibility:public"],
     deps = [
         "//donner/base",
-        "//donner/css:core",
+        "//donner/css",
         "//donner/svg",
         "//donner/svg/parser",
         "//donner/svg/renderer",
-        "//donner/svg/renderer:renderer_image_io",
-        "//donner/svg/renderer:renderer_interface",
-        "//donner/svg/resources:image_resource",
     ],
 )
 

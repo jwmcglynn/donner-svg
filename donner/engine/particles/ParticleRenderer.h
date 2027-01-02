@@ -121,7 +121,7 @@ struct DirectRenderOptions {
 class DirectParticleRenderer {
 public:
   /// Attach an optional source SVG document used to resolve `SvgElementRef` `#id` paths.
-  void setSourceDocument(const svg::SVGDocument* document);
+  void setSourceDocument(svg::SVGDocument* document);
 
   /// Bind a decoded sprite or texture-sheet image to a specific runtime emitter index.
   void setSpriteImage(std::size_t runtimeEmitterIndex, svg::ImageResource image);
@@ -160,7 +160,7 @@ private:
                        std::span<const std::size_t> particleIndices,
                        const Transform2d& canvasFromWorld, const svg::RenderViewport& viewport);
 
-  const svg::SVGDocument* sourceDocument_ = nullptr;
+  svg::SVGDocument* sourceDocument_ = nullptr;
   std::unordered_map<std::size_t, Path> cachedPaths_;
   std::unordered_map<std::size_t, svg::ImageResource> emitterSprites_;
   std::optional<svg::ImageResource> defaultSprite_;

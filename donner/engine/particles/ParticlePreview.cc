@@ -99,7 +99,7 @@ ParticleEffectDescription MakeDefaultPreviewEffect() {
 
 Expected<ParticlePreviewStrip, ParticleError> RenderParticlePreviewStrip(
     const ParticleEffectDescription& effect, const ParticlePreviewOptions& options,
-    const svg::SVGDocument* sourceDocument) {
+    svg::SVGDocument* sourceDocument) {
   if (auto r = ValidatePreviewOptions(options); !r) {
     return Unexpected(r.error());
   }
@@ -182,7 +182,7 @@ Expected<ParticlePreviewStrip, ParticleError> RenderParticlePreviewStrip(
 Expected<void, ParticleError> WriteParticlePreviewStripPng(const ParticleEffectDescription& effect,
                                                            const std::string& outputPngPath,
                                                            const ParticlePreviewOptions& options,
-                                                           const svg::SVGDocument* sourceDocument) {
+                                                           svg::SVGDocument* sourceDocument) {
   Expected<ParticlePreviewStrip, ParticleError> strip =
       RenderParticlePreviewStrip(effect, options, sourceDocument);
   if (!strip) {

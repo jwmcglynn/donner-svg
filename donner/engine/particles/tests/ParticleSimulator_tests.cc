@@ -11,6 +11,7 @@ namespace {
 
 using ::testing::DoubleNear;
 using ::testing::Eq;
+using ::testing::FloatNear;
 using ::testing::Ge;
 using ::testing::Gt;
 using ::testing::Le;
@@ -217,7 +218,7 @@ TEST(ParticleSimulatorTest, OverLifetimeModulesGravityLimitVelocityAndTextureShe
   // Rotation at t=0.5 with omega=pi: ~pi/2.
   EXPECT_THAT(p.rotation, DoubleNear(std::numbers::pi * 0.5, 0.1));
   // Alpha at t=0.5: ~0.5.
-  EXPECT_THAT(p.color.a, DoubleNear(0.5, 0.05));
+  EXPECT_THAT(p.color.a, FloatNear(0.5f, 0.05f));
   // Texture sheet at t=0.5 of 4 tiles -> tile 2.
   EXPECT_THAT(p.textureFrame, Eq(2u));
 }

@@ -264,7 +264,7 @@ std::size_t DomParticleRenderer::pooledUseElementCount() const {
   return total;
 }
 
-void DirectParticleRenderer::setSourceDocument(const svg::SVGDocument* document) {
+void DirectParticleRenderer::setSourceDocument(svg::SVGDocument* document) {
   if (sourceDocument_ != document) {
     sourceDocument_ = document;
     cachedPaths_.clear();
@@ -357,8 +357,8 @@ void DirectParticleRenderer::drawTrailBatch(svg::RendererInterface& renderer,
 
     svg::StrokeParams stroke;
     stroke.strokeWidth = strokeWidth;
-    stroke.lineCap = LineCap::Round;
-    stroke.lineJoin = LineJoin::Round;
+    stroke.lineCap = svg::StrokeLinecap::Round;
+    stroke.lineJoin = svg::StrokeLinejoin::Round;
 
     renderer.setTransform(canvasFromWorld);
     renderer.setPaint(paint);

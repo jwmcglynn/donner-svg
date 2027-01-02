@@ -660,7 +660,7 @@ Expected<AnimationCurve, ParticleError> ParseAnimationCurveJson(const JsonValue&
       key.linear = !hasTangent;
       if (const JsonValue* lin = elem.find("linear")) {
         auto b = ExpectBool(*lin, "linear");
-        if (!b) {
+        if (!b.has_value()) {
           return Unexpected(b.error());
         }
         key.linear = *b;
@@ -1026,7 +1026,7 @@ Expected<void, ParticleError> ParseShapeJson(const JsonValue& v, ShapeModule& sh
   }
   if (const JsonValue* en = v.find("enabled")) {
     auto b = ExpectBool(*en, "shape.enabled");
-    if (!b) {
+    if (!b.has_value()) {
       return Unexpected(b.error());
     }
     shape.enabled = *b;
@@ -1089,7 +1089,7 @@ Expected<void, ParticleError> ParseShapeJson(const JsonValue& v, ShapeModule& sh
   }
   if (const JsonValue* align = v.find("alignToDirection")) {
     auto b = ExpectBool(*align, "shape.alignToDirection");
-    if (!b) {
+    if (!b.has_value()) {
       return Unexpected(b.error());
     }
     shape.alignToDirection = *b;
@@ -1107,7 +1107,7 @@ Expected<void, ParticleError> ParseVelocityAndLimitModules(const JsonValue& obj,
     out.velocityOverLifetime.enabled = true;
     if (const JsonValue* en = vel->find("enabled")) {
       auto b = ExpectBool(*en, "velocityOverLifetime.enabled");
-      if (!b) {
+      if (!b.has_value()) {
         return Unexpected(b.error());
       }
       out.velocityOverLifetime.enabled = *b;
@@ -1147,7 +1147,7 @@ Expected<void, ParticleError> ParseVelocityAndLimitModules(const JsonValue& obj,
     out.limitVelocityOverLifetime.enabled = true;
     if (const JsonValue* en = lim->find("enabled")) {
       auto b = ExpectBool(*en, "limitVelocityOverLifetime.enabled");
-      if (!b) {
+      if (!b.has_value()) {
         return Unexpected(b.error());
       }
       out.limitVelocityOverLifetime.enabled = *b;
@@ -1177,7 +1177,7 @@ Expected<void, ParticleError> ParseLifetimeStyleModules(const JsonValue& obj,
       out.sizeOverLifetime.enabled = true;
       if (const JsonValue* en = sz->find("enabled")) {
         auto b = ExpectBool(*en, "sizeOverLifetime.enabled");
-        if (!b) {
+        if (!b.has_value()) {
           return Unexpected(b.error());
         }
         out.sizeOverLifetime.enabled = *b;
@@ -1202,7 +1202,7 @@ Expected<void, ParticleError> ParseLifetimeStyleModules(const JsonValue& obj,
       out.rotationOverLifetime.enabled = true;
       if (const JsonValue* en = rot->find("enabled")) {
         auto b = ExpectBool(*en, "rotationOverLifetime.enabled");
-        if (!b) {
+        if (!b.has_value()) {
           return Unexpected(b.error());
         }
         out.rotationOverLifetime.enabled = *b;
@@ -1227,7 +1227,7 @@ Expected<void, ParticleError> ParseLifetimeStyleModules(const JsonValue& obj,
       out.colorOverLifetime.enabled = true;
       if (const JsonValue* en = col->find("enabled")) {
         auto b = ExpectBool(*en, "colorOverLifetime.enabled");
-        if (!b) {
+        if (!b.has_value()) {
           return Unexpected(b.error());
         }
         out.colorOverLifetime.enabled = *b;
@@ -1258,7 +1258,7 @@ Expected<void, ParticleError> ParseNoiseAndSheetModules(const JsonValue& obj,
     out.noise.enabled = true;
     if (const JsonValue* en = noise->find("enabled")) {
       auto b = ExpectBool(*en, "noise.enabled");
-      if (!b) {
+      if (!b.has_value()) {
         return Unexpected(b.error());
       }
       out.noise.enabled = *b;
@@ -1322,7 +1322,7 @@ Expected<void, ParticleError> ParseNoiseAndSheetModules(const JsonValue& obj,
     out.textureSheet.enabled = true;
     if (const JsonValue* en = sheet->find("enabled")) {
       auto b = ExpectBool(*en, "textureSheet.enabled");
-      if (!b) {
+      if (!b.has_value()) {
         return Unexpected(b.error());
       }
       out.textureSheet.enabled = *b;
@@ -1375,7 +1375,7 @@ Expected<void, ParticleError> ParseTrailsAndSubEmitters(const JsonValue& obj,
     out.trails.enabled = true;
     if (const JsonValue* en = trails->find("enabled")) {
       auto b = ExpectBool(*en, "trails.enabled");
-      if (!b) {
+      if (!b.has_value()) {
         return Unexpected(b.error());
       }
       out.trails.enabled = *b;
@@ -1424,14 +1424,14 @@ Expected<void, ParticleError> ParseTrailsAndSubEmitters(const JsonValue& obj,
     }
     if (const JsonValue* inherit = trails->find("inheritParticleColor")) {
       auto b = ExpectBool(*inherit, "trails.inheritParticleColor");
-      if (!b) {
+      if (!b.has_value()) {
         return Unexpected(b.error());
       }
       out.trails.inheritParticleColor = *b;
     }
     if (const JsonValue* die = trails->find("dieWithParticles")) {
       auto b = ExpectBool(*die, "trails.dieWithParticles");
-      if (!b) {
+      if (!b.has_value()) {
         return Unexpected(b.error());
       }
       out.trails.dieWithParticles = *b;
@@ -1498,14 +1498,14 @@ Expected<void, ParticleError> ParseTrailsAndSubEmitters(const JsonValue& obj,
       }
       if (const JsonValue* ic = item.find("inheritColor")) {
         auto b = ExpectBool(*ic, "subEmitter.inheritColor");
-        if (!b) {
+        if (!b.has_value()) {
           return Unexpected(b.error());
         }
         entry.inheritColor = *b;
       }
       if (const JsonValue* isz = item.find("inheritSize")) {
         auto b = ExpectBool(*isz, "subEmitter.inheritSize");
-        if (!b) {
+        if (!b.has_value()) {
           return Unexpected(b.error());
         }
         entry.inheritSize = *b;
@@ -1650,21 +1650,21 @@ Expected<EmitterDescription, ParticleError> ParseEmitterObject(const JsonValue& 
   }
   if (const JsonValue* loop = obj.find("loop")) {
     auto b = ExpectBool(*loop, "loop");
-    if (!b) {
+    if (!b.has_value()) {
       return Unexpected(b.error());
     }
     out.loop = *b;
   }
   if (const JsonValue* prewarm = obj.find("prewarm")) {
     auto b = ExpectBool(*prewarm, "prewarm");
-    if (!b) {
+    if (!b.has_value()) {
       return Unexpected(b.error());
     }
     out.prewarm = *b;
   }
   if (const JsonValue* poa = obj.find("playOnAwake")) {
     auto b = ExpectBool(*poa, "playOnAwake");
-    if (!b) {
+    if (!b.has_value()) {
       return Unexpected(b.error());
     }
     out.playOnAwake = *b;
@@ -1810,7 +1810,7 @@ Expected<EmitterDescription, ParticleError> ParseEmitterObject(const JsonValue& 
   if (const JsonValue* emission = obj.find("emission"); emission && emission->isObject()) {
     if (const JsonValue* en = emission->find("enabled")) {
       auto b = ExpectBool(*en, "emission.enabled");
-      if (!b) {
+      if (!b.has_value()) {
         return Unexpected(b.error());
       }
       out.emission.enabled = *b;

@@ -442,7 +442,7 @@ Expected<void, ParticleError> ParseModuleAttrs(const svg::SVGElement& element,
   }
   if (auto v = GetNamespacedAttr(element, prefix, "trails")) {
     auto en = ParseBool(*v, "trails");
-    if (!en) {
+    if (!en.has_value()) {
       return Unexpected(en.error());
     }
     out.trails.enabled = *en;
@@ -467,7 +467,7 @@ Expected<void, ParticleError> CollectEmittersRecursive(const svg::SVGElement& el
     bool isSubEmitter = false;
     if (auto subFlag = GetNamespacedAttr(element, prefix, "sub-emitter")) {
       auto b = ParseBool(*subFlag, "sub-emitter");
-      if (!b) {
+      if (!b.has_value()) {
         return Unexpected(b.error());
       }
       isSubEmitter = *b;
@@ -509,14 +509,14 @@ Expected<EmitterDescription, ParticleError> ParseEmitterFromSvgElement(
   }
   if (auto v = GetNamespacedAttr(element, namespacePrefix, "loop")) {
     auto b = ParseBool(*v, "loop");
-    if (!b) {
+    if (!b.has_value()) {
       return Unexpected(b.error());
     }
     out.loop = *b;
   }
   if (auto v = GetNamespacedAttr(element, namespacePrefix, "prewarm")) {
     auto b = ParseBool(*v, "prewarm");
-    if (!b) {
+    if (!b.has_value()) {
       return Unexpected(b.error());
     }
     out.prewarm = *b;
