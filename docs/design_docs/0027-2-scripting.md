@@ -218,10 +218,8 @@ options.runScripts = false;            // <script> elements stay in the document
   created only there, and only if the file has a `<script>` or an event attribute. An event attribute
   that a C++ program sets on any other document stays an attribute and never runs.
 - **Which never do.** The secure modes that Donner uses for images, as
-  [SVG Integration](https://www.w3.org/TR/svg-integration/) requires. An application can supply its
-  own `svgParseCallback` for images, which might parse with the default options. While Donner calls it,
-  neither function runs scripts on that thread. An application that parses images on another
-  thread has to set `runScripts` to false, which the documentation of the callback says.
+  [SVG Integration](https://www.w3.org/TR/svg-integration/) requires. Donner parses each SVG file that
+  a document refers to in `ProcessingMode::SecureStatic`.
 - **Time.** Timers and `requestAnimationFrame` run only in `setTime`, on the document's clock. Donner
   starts no thread and no timer of its own. One call of `setTime` runs each function at most once,
   however far the time moved, and functions that are added meanwhile wait for the next call. Timers
@@ -346,6 +344,12 @@ shows the same value as `baseVal`. It is read-only, except for the rectangle of 
 percentage in `startOffset` refers to the viewport there, as for all lengths, and not to the path as
 in the layout.
 
+`x`, `y`, `dx`, `dy` and `rotate` of `<text>` and `<tspan>` are lists. An item stays the same object as
+long as the list has an item at its index, also if the attribute changes. An item past the new end is
+detached, as in SVG 2: it keeps its last value, and a change of it does not change the document. A
+script that uses a list, or changes an attribute of the element, brings the list up to date. So several
+changes by the application before that count as one.
+
 The sheet of a `<style>` element has one object for each rule, with the text of the rule. When a script
 changes a rule, `SVGStyleElement::setRules` parses the whole sheet again. As in CSSOM, the text of the
 element stays the same, so the change is not saved with the document. When the text changes, the
@@ -369,6 +373,7 @@ Scripts see some differences from a browser:
 - `createElementNS` creates only elements in the SVG namespace, and there is no `createElement`
   ([#4174](https://github.com/jwmcglynn/donner-svg/issues/4174)). An attribute in a namespace needs
   a name with a prefix.
+- Text elements have no `selectSubString`, because Donner has no text selection.
 - `style` keeps shorthand properties such as `font` as one declaration, and shows the names of the
   CSS properties that Donner supports. Most values have the same text as in browsers; the others
   stay as the script wrote them. Properties that Donner does not know are kept.
@@ -403,6 +408,8 @@ Scripts see some differences from a browser:
   without parentheses.
 - `document.activeElement` stays the same when its element is hidden or loses its `tabindex` or `href`.
 - `classList` and `relList` have no `forEach` and no iterator.
+- Lists such as `text.x.baseVal` have no iterator and no functions that add, replace or remove items.
+  A script can change the value of an item, or the attribute.
 - `Object.preventExtensions()` accepts `classList` and `relList`, and `Object.keys()` lists their indexes
   after other properties.
 - `URL` has no `searchParams` and no object URLs. A URL whose host name is not ASCII is not valid,
@@ -612,7 +619,7 @@ end the application, which is an accepted risk; `script_engine_fuzzer` looks for
 | Two threads that send events to scripts, or remove elements with script listeners, do not race or block each other                        | `script_concurrency_tests` with ThreadSanitizer                                                                                |
 | The same script gives the same document twice                                                                                             | `document_scripts_tests`                                                                                                       |
 | A script cannot find any function outside the allowed list                                                                                | `script_globals_tests` walks all properties that are reachable from the global object and compares them with a checked-in list |
-| `runScripts = false`, images, and images from an application's own callback never start an engine, with `ParseSVG` and `ParseXMLDocument` | `document_scripts_tests`                                                                                                       |
+| `runScripts = false` and images never start an engine, with `ParseSVG` and `ParseXMLDocument`                                             | `document_scripts_tests`                                                                                                       |
 | A document without a script or event attribute never creates an engine                                                                    | `document_scripts_tests`                                                                                                       |
 | After an exception, the next script or listener runs                                                                                      | `document_scripts_tests`                                                                                                       |
 | Event attributes run before other listeners, also in copies, and `evt` and `event` both work                                              | `document_scripts_tests`                                                                                                       |

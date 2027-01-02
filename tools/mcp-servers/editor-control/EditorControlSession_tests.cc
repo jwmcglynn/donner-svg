@@ -1104,12 +1104,12 @@ TEST(EditorControlSessionTest, ClickLayerVisibilityButtonCannotRevealVisibilityH
       << "an element hidden by `visibility` starts with a closed eye";
   ASSERT_TRUE(click.body["after"].is_object()) << click.body.dump(2);
   EXPECT_FALSE(click.body["after"].value("visible", true))
-      << "Show writes `display`; it cannot clear a `visibility` hide, so the eye stays closed";
+      << "Show changes `display`; it cannot clear a `visibility` hide, so the eye stays closed";
 
   ToolCallResult source = session.handleToolCall("get_svg_source", json::object());
   ASSERT_TRUE(source.body.value("ok", false)) << source.body.dump(2);
-  EXPECT_NE(source.body.value("text", "").find(R"(display="inline")"), std::string::npos)
-      << "the click still wrote the `display` attribute it owns";
+  EXPECT_EQ(source.body.value("text", "").find("display="), std::string::npos)
+      << "a click that cannot show the element adds no attribute";
 }
 
 TEST(EditorControlSessionTest, HidingSplashBackgroundDropsGhostPixelsFromSettledFrame) {
@@ -2050,7 +2050,7 @@ TEST(EditorControlSessionTest, TransformSelectorResizesThroughHandleAndExposesAf
   constexpr std::string_view kScene = R"svg(
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80" width="100" height="80">
   <rect width="100" height="80" fill="white"/>
-  <rect id="target" x="20" y="20" width="40" height="20" fill="blue"/>
+  <path id="target" d="M 20 20 H 60 V 40 H 20 Z" fill="blue"/>
 </svg>
 )svg";
 
@@ -2979,6 +2979,11 @@ TEST(EditorControlSessionTest, AppliesExecutionFrameBudgetToEveryMcpReplayMode) 
                            {"include_frame_results", false}});
     EXPECT_TRUE(result.isError) << result.body.dump(2);
     EXPECT_THAT(result.body.value("error", ""), ::testing::HasSubstr("execution frame budget"));
+    EXPECT_THAT(
+        result.body.value("error", ""),
+        ::testing::HasSubstr(
+            std::to_string(repro::ReplayExecutionResourceBudget::kMaximumPixelFrames) + " pixels"))
+        << "the error must name the limit";
   }
 }
 
@@ -3076,10 +3081,11 @@ void LoadGestureWritebackScene(EditorControlSession* session) {
 
 // INVARIANT: The gesture publishes its writeback once, before the first source read.
 void ExpectFirstReadReflectsGesture(EditorControlSession* session, const json& sourceBefore,
-                                    std::string_view elementId) {
+                                    std::string_view elementId,
+                                    const std::string& expectedInTag = "transform=\"") {
   const json afterGesture = ReadSourceText(session);
   EXPECT_THAT(ElementStartTag(afterGesture.value("text", ""), elementId),
-              ::testing::HasSubstr("transform=\""))
+              ::testing::HasSubstr(expectedInTag))
       << afterGesture.dump(2);
   EXPECT_EQ(afterGesture["source"].value("source_revision", 0u),
             sourceBefore.value("source_revision", 0u) + 1u)
@@ -3124,7 +3130,7 @@ TEST(EditorControlSessionTest, GetSvgSourceReflectsCompletedTransformHandleDrag)
                                                         {"delta_y", 10.0},
                                                         {"frames", 2}});
   ASSERT_FALSE(scale.isError) << scale.body.dump(2);
-  ExpectFirstReadReflectsGesture(&session, sourceBefore, "free");
+  ExpectFirstReadReflectsGesture(&session, sourceBefore, "free", R"(width="120" height="90")");
 }
 
 TEST(EditorControlSessionTest, SessionStateReportsSourceAfterCompletedDrag) {

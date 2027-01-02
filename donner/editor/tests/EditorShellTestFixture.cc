@@ -382,6 +382,28 @@ void RunIdleFramesToQuiescence(gui::EditorWindow& window, EditorShell& shell, in
   RunShellFrame(window, shell);
 }
 
+/**
+ * Pauses the animation preview at a time and runs frames until its picture can be captured: drawn
+ * for that time and for the current zoom. A zoom first shows the old picture, scaled.
+ *
+ * @param window Hidden window driving the frames.
+ * @param shell Shell whose preview is on.
+ * @param seconds Document time to show.
+ */
+void SeekPausedPreviewAndWait(gui::EditorWindow& window, EditorShell& shell, double seconds) {
+  EditorShellTestAccess::SeekPausedPreview(shell, seconds);
+  ASSERT_TRUE(tests::WaitUntil([&] {
+    RunShellFrame(window, shell);
+    return EditorShellTestAccess::PreviewInputReady(shell) &&
+           EditorShellTestAccess::App(shell).document().document().currentTime() == seconds &&
+           EditorShellTestAccess::PresentedAtViewportZoom(shell);
+  })) << "the preview never presented "
+      << seconds
+      << " s at the current zoom; frame ready: " << EditorShellTestAccess::PreviewInputReady(shell)
+      << ", raster pixels per document unit: " << EditorShellTestAccess::PresentedRasterScale(shell)
+      << " shown, " << EditorShellTestAccess::ViewportRasterScale(shell) << " needed";
+}
+
 void RunFramesUntilDisplayedSelectionBounds(gui::EditorWindow& window, EditorShell& shell) {
   for (const tests::HangGuard guard; guard.active();) {
     RunShellFrame(window, shell);

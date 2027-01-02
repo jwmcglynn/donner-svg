@@ -647,13 +647,9 @@ bool RunGlRnrReplay(const GlRnrReplayOptions& options, GlRnrReplayResult* result
       .initialWidth = initialWidth,
       .initialHeight = initialHeight,
       .visible = options.visible,
-      // Capture replays hide their window by default. Linux uses GLFW's null
-      // platform with Mesa's EGL/llvmpipe path for framebuffer readback; macOS
-      // keeps the native GPU-backed Cocoa context. An interactive (visible)
-      // replay keeps the native windowed platform.
       .offscreen = !options.visible,
-      // Reproduce the recorded HiDPI scale during hidden replay so framebuffer
-      // crops line up with captures taken on the recording host.
+      // INVARIANT: Use the recorded scale, so that framebuffer crops line up with captures from the
+      // recording host.
       .offscreenContentScale = recordedScale,
       .enableFramebufferReadback = true,
   });
@@ -697,10 +693,9 @@ bool RunGlRnrReplay(const GlRnrReplayOptions& options, GlRnrReplayResult* result
   if (options.workerScheduling == GlRnrReplayWorkerScheduling::HoldFramesBehind) {
     replayRenderer.setReplayResultHoldFramesForTesting(options.holdFramesBehind);
   }
-  // Deterministic worker scheduling needs deterministic time too. The render coordinator's
-  // canvas-commit throttle and raster-settle window read a clock, and on the steady clock an
-  // unpaced replay crosses them on whichever frame the host happens to reach in time, so the
-  // same recording can post a render one frame later on a faster host. Read recorded frame time.
+  // INVARIANT: Deterministic worker scheduling reads the recorded time. On the steady clock, the
+  // canvas-commit throttle and the raster-settle window end on a frame that depends on the speed of
+  // the host.
   const bool recordedTimeScheduling = ShouldDrainWorkerBeforeFrame(options.workerScheduling) ||
                                       options.textChromeMeasurementHoldStartFrame >= 0;
   const std::chrono::steady_clock::time_point replayClockEpoch = std::chrono::steady_clock::now();
@@ -711,10 +706,8 @@ bool RunGlRnrReplay(const GlRnrReplayOptions& options, GlRnrReplayResult* result
   }
 
   int leftMouseDownOrdinal = 0;
-  // Double-click tracking for document-space input (see the frame loop).
   std::optional<double> lastLeftMousePressSeconds;
   Vector2d lastLeftMousePressDoc = Vector2d::Zero();
-  // Space held, from the recorded key events: it moves what a tool drag is drawing.
   bool spaceHeld = false;
   std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
   ReplayExecutionResourceBudget executionBudget;
@@ -740,7 +733,8 @@ bool RunGlRnrReplay(const GlRnrReplayOptions& options, GlRnrReplayResult* result
     }
     if (!executionBudget.reserveFrame(framePixels)) {
       return SetError(error, "replay execution frame budget exceeded before frame " +
-                                 std::to_string(frame.index));
+                                 std::to_string(frame.index) + ": it is over " +
+                                 executionBudget.describeFrameLimit(framePixels));
     }
 
     if (options.pace) {

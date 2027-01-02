@@ -170,17 +170,18 @@ TEST(RendererAnimationPresentation, MixedFontUnitsUseTheSameSampledFont) {
   }
 }
 
-// `font` is not a presentation attribute, so a `set` targeting it leaves the font size alone.
-TEST(RendererAnimationPresentation, SetOfTheFontAttributeIsIgnored) {
+// `attributeName` names a CSS property first, and `font` is one. So the `set` applies, although
+// `font` is not a presentation attribute.
+TEST(RendererAnimationPresentation, SetOfTheFontPropertySetsTheFontSize) {
   auto document = ParsePresentation(
       "<rect width='2' height='16' font-size='12'>"
       "<set attributeName='font' to='24px serif' dur='2s'/>"
       "<animate attributeName='x' from='0' to='1em' dur='2s'/></rect>");
   document.setTime(1.0);
-  auto expected = ParsePresentation("<rect x='6' width='2' height='16'/>");
+  auto expected = ParsePresentation("<rect x='12' width='2' height='16'/>");
   editor::tests::CompareBitmapToBitmap(
       RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(expected),
-      "font-attribute-set-ignored", editor::tests::PixelmatchIdentityParams());
+      "font-property-set", editor::tests::PixelmatchIdentityParams());
 }
 
 TEST(RendererAnimationPresentation, MarkerAngleUnitsInterpolateContinuously) {
@@ -1410,20 +1411,19 @@ TEST(RendererAnimationPresentation, AnimatedUsePreservesSecureModesAndLoaderDeni
     const auto& requests = loader->requests;
     settings.resourceLoader = std::move(loader);
     int parseCalls = 0;
-    settings.svgParseCallback = [&parseCalls](
-                                    const std::vector<uint8_t>&,
-                                    ParseWarningSink&) -> std::optional<SVGDocumentHandle> {
+    const SvgFileParser parseFile = [&parseCalls](
+                                        const std::vector<uint8_t>&,
+                                        ParseWarningSink&) -> std::optional<SVGDocumentHandle> {
       ++parseCalls;
       return std::nullopt;
     };
     ParseWarningSink warnings;
-    auto parsed =
-        parser::SVGParser::ParseSVG(R"svg(
+    auto parsed = ParseSvgWithFileParser(R"svg(
       <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
         <defs><rect id="r" width="16" height="16" fill="red"/></defs>
         <use href="#r"><set attributeName="href" to="denied.svg#r" begin="1s" dur="1s"/></use>
       </svg>)svg",
-                                    warnings, parser::SVGParser::Options(), std::move(settings));
+                                         warnings, std::move(settings), parseFile);
     ASSERT_THAT(parsed, NoParseError());
     auto& document = parsed.result();
     bool requestExpected = false;
@@ -1639,6 +1639,20 @@ TEST(RendererAnimationPresentation, XlinkReferenceAnimationRespectsHrefPrecedenc
     EXPECT_THAT(RendererTestUtils::renderToAsciiImage(document).generated,
                 testing::StartsWith(preferred ? "@@@@............" : "........@@@@...."));
   }
+}
+
+TEST(RendererAnimationPresentation, XlinkReferenceAnimationAcceptsAnyPrefix) {
+  auto document = ParsePresentation(R"svg(
+    <defs><rect id="a" width="4" height="16"/><rect id="b" x="8" width="4" height="16"/></defs>
+    <use xmlns:x="http://www.w3.org/1999/xlink" x:href="#a">
+      <set attributeName="x:href" to="#b" dur="1s"/>
+    </use>)svg");
+  document.setTime(0.5);
+  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(document).generated,
+              testing::StartsWith("........@@@@...."));
+  document.setTime(2);
+  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(document).generated,
+              testing::StartsWith("@@@@............"));
 }
 
 TEST(RendererAnimationPresentation, MaskBoundsAnimateAndRestore) {
@@ -1946,6 +1960,137 @@ TEST(RendererAnimationPresentation, RemovingAnimatedFilterImageHrefPreservesAspe
       document.querySelector("#i")->entityHandle().try_get<components::FEImageComponent>();
   ASSERT_THAT(image, testing::Ne(nullptr));
   EXPECT_EQ(image->preserveAspectRatio, PreserveAspectRatio::None());
+}
+
+TEST(RendererAnimationPresentation, AnimatedMixBlendModeUpdatesRenderedBlend) {
+  auto document = ParsePresentation(R"svg(
+    <rect width="16" height="16" fill="#00ffff"/>
+    <rect width="16" height="16" fill="#ff00ff">
+      <set attributeName="mix-blend-mode" to="multiply" begin="1s" dur="2s"/>
+    </rect>)svg");
+  auto normalExpected = ParsePresentation(R"svg(
+    <rect width="16" height="16" fill="#00ffff"/>
+    <rect width="16" height="16" fill="#ff00ff" style="mix-blend-mode: normal"/>)svg");
+  auto multiplyExpected = ParsePresentation(R"svg(
+    <rect width="16" height="16" fill="#00ffff"/>
+    <rect width="16" height="16" fill="#ff00ff" style="mix-blend-mode: multiply"/>)svg");
+
+  document.setTime(0.5);
+  const auto beforeImage = RenderDocumentWithActiveBackend(document);
+  EXPECT_THAT(test::PixelAt(beforeImage, 8, 8), test::Rgba(255, 0, 255, 255));
+  editor::tests::CompareBitmapToBitmap(beforeImage, RenderDocumentWithActiveBackend(normalExpected),
+                                       "animated-mix-blend-mode-before",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  document.setTime(1.5);
+  const auto activeImage = RenderDocumentWithActiveBackend(document);
+  EXPECT_THAT(test::PixelAt(activeImage, 8, 8), test::Rgba(0, 0, 255, 255));
+  editor::tests::CompareBitmapToBitmap(
+      activeImage, RenderDocumentWithActiveBackend(multiplyExpected),
+      "animated-mix-blend-mode-active", editor::tests::PixelmatchIdentityParams());
+
+  document.setTime(3.5);
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(normalExpected),
+      "animated-mix-blend-mode-reverted", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(RendererAnimationPresentation, AnimatedIsolationUpdatesRenderedBackdropIsolation) {
+  auto document = ParsePresentation(R"svg(
+    <rect width="16" height="16" fill="#ff0000"/>
+    <g>
+      <set attributeName="isolation" to="isolate" begin="1s" dur="2s"/>
+      <rect width="16" height="16" fill="#ffffff" style="mix-blend-mode: difference"/>
+    </g>)svg");
+  auto autoExpected = ParsePresentation(R"svg(
+    <rect width="16" height="16" fill="#ff0000"/>
+    <g style="isolation: auto">
+      <rect width="16" height="16" fill="#ffffff" style="mix-blend-mode: difference"/>
+    </g>)svg");
+  auto isolatedExpected = ParsePresentation(R"svg(
+    <rect width="16" height="16" fill="#ff0000"/>
+    <g style="isolation: isolate">
+      <rect width="16" height="16" fill="#ffffff" style="mix-blend-mode: difference"/>
+    </g>)svg");
+
+  document.setTime(0.5);
+  const auto beforeImage = RenderDocumentWithActiveBackend(document);
+  EXPECT_THAT(test::PixelAt(beforeImage, 8, 8), test::Rgba(0, 255, 255, 255));
+  editor::tests::CompareBitmapToBitmap(beforeImage, RenderDocumentWithActiveBackend(autoExpected),
+                                       "animated-isolation-auto",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  document.setTime(1.5);
+  const auto isolatedImage = RenderDocumentWithActiveBackend(document);
+  EXPECT_THAT(test::PixelAt(isolatedImage, 8, 8), test::Rgba(255, 255, 255, 255));
+  editor::tests::CompareBitmapToBitmap(
+      isolatedImage, RenderDocumentWithActiveBackend(isolatedExpected),
+      "animated-isolation-isolate", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(RendererAnimationPresentation, AnimatedTextDecorationLonghandsMatchAuthoredStyle) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  auto document = ParsePresentation(R"svg(
+    <text x="1" y="12" font-size="10" fill="black">A
+      <set attributeName="text-decoration-line" to="underline" begin="0s"/>
+      <animate attributeName="text-decoration-color" from="red" to="blue" dur="2s"/>
+      <set attributeName="text-decoration-thickness" to="2px" begin="0s"/>
+    </text>)svg");
+  auto expected = ParsePresentation(R"svg(
+    <text x="1" y="12" font-size="10" fill="black"
+          style="text-decoration-line: underline; text-decoration-color: #800080; text-decoration-thickness: 2px">A</text>)svg");
+  document.setTime(1.0);
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(expected),
+      "animated-text-decoration-longhands", editor::tests::PixelmatchIdentityParams());
+}
+
+// Each `<use>` of the text inherits another `color`, and `currentColor` is that color.
+TEST(RendererAnimationPresentation, AnimatedTextColorsStartFromTheColorOfEachUse) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  struct TestCase {
+    std::string_view name;
+    std::string_view style;
+    std::string_view animation;
+    double time;
+    std::string_view redUse;
+    std::string_view limeUse;
+  };
+  const TestCase testCases[] = {
+      {"decoration-to", "text-decoration: underline 3px",
+       R"(attributeName="text-decoration-color" to="blue")", 1.0, "text-decoration-color: #800080",
+       "text-decoration-color: #008080"},
+      {"decoration-from-to", "text-decoration: underline 3px",
+       R"(attributeName="text-decoration-color" from="currentColor" to="blue")", 1.0,
+       "text-decoration-color: #800080", "text-decoration-color: #008080"},
+      {"emphasis-to", "text-emphasis-style: filled circle",
+       R"(attributeName="text-emphasis-color" to="blue")", 1.0, "text-emphasis-color: #800080",
+       "text-emphasis-color: #008080"},
+      {"emphasis-shorthand-base", "text-emphasis: filled circle currentColor",
+       R"(attributeName="text-emphasis" to="open circle blue")", 0.5, "text-emphasis-color: red",
+       "text-emphasis-color: lime"},
+  };
+  for (const TestCase& testCase : testCases) {
+    SCOPED_TRACE(testCase.name);
+    const auto text = [&](std::string_view style, std::string_view content) {
+      return std::string(R"(<text x="1" y="11" font-size="8" fill="black" style=")") +
+             std::string(testCase.style) + "; " + std::string(style) + R"(">A)" +
+             std::string(content) + "</text>";
+    };
+    auto document = ParsePresentation(
+        "<defs><g id=\"t\">" +
+        text("", "<animate " + std::string(testCase.animation) + " dur=\"2s\"/>") +
+        R"(</g></defs><use href="#t" color="red"/>)"
+        R"(<use href="#t" x="8" color="lime"/>)");
+    auto expected = ParsePresentation(R"(<g color="red">)" + text(testCase.redUse, "") +
+                                      R"svg(</g><g color="lime" transform="translate(8 0)">)svg" +
+                                      text(testCase.limeUse, "") + "</g>");
+    document.setTime(testCase.time);
+    editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(document),
+                                         RenderDocumentWithActiveBackend(expected),
+                                         "animated-text-colors-" + std::string(testCase.name),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
 }
 
 }  // namespace

@@ -15,10 +15,14 @@ def editor_browser_test(
         sources,
         package = "//donner/editor/wasm:_wasm_web_package_for_serve",
         module = "editor.wasm",
-        remote_only = False):
+        remote_only = False,
+        shards = None):
     """Runs the selected Playwright specs on a Darwin worker with a desktop session.
 
     The setup fails unless the server sends the `module` of the declared `package`.
+
+    With `shards`, remote workers each run a part of the cases. The hosted variant stays whole: all
+    its parts would run on the same machine.
     """
     engine = "chromium" if project == "composited-chromium" else project.split("-")[0]
     archive = _ARCHIVES[engine]
@@ -30,6 +34,7 @@ def editor_browser_test(
             name = ("hosted_" if hosted else "") + name,
             size = "large",
             timeout = "long",
+            shard_count = None if hosted else shards,
             args = ["test"] + ["$(rootpath :%s)" % spec for spec in specs] + [
                 "--config=$(rootpath :playwright.editor-ci.config.js)",
             ],

@@ -1177,6 +1177,7 @@ def donner_cc_test(
         tags = [],
         variants = None,
         opens_gpu_device = False,
+        product_gpu_wait_limits = None,
         remote_parallel_ci = False,
         variant_neutral = None,
         pch = None,
@@ -1199,9 +1200,15 @@ def donner_cc_test(
         without per-test `--config=` flags.
       opens_gpu_device: True when this test instantiates a real GPU
         device/adapter, so its geode-backed variants must never run alongside
-        another GPU-opening test.
+        another GPU-opening test, it links `test_gpu_wait_limit` (except
+        under `//donner/gpu/...`, which does not use `GeodeDevice`), and
+        plain-list `deps` replace `@com_google_gtest//:gtest_main` with
+        `//donner/base:gtest_timeout_main`.
         Forwarded to donner_multi_transitioned_test; see there for why it is
         opt-in rather than implied by the geode backend.
+      product_gpu_wait_limits: Optional non-empty reason string for tests that
+        exercise product GPU wait limits directly and must not link
+        `test_gpu_wait_limit`.
       remote_parallel_ci: Forwarded to donner_multi_transitioned_test for
         opted-in Geode variants.
       variant_neutral: Compile the test's own sources once per platform rather
@@ -1218,10 +1225,18 @@ def donner_cc_test(
       **kwargs: Additional arguments, matching the implementation of cc_test.
     """
     ci_darwin_targets()
+    if product_gpu_wait_limits != None:
+        if type(product_gpu_wait_limits) != "string" or not product_gpu_wait_limits.strip():
+            fail("product_gpu_wait_limits on {} must be a non-empty reason string".format(name))
     if "size" not in kwargs and "timeout" not in kwargs:
         kwargs["size"] = "small"
 
     test_srcs = srcs
+    if opens_gpu_device and type(deps) == "list":
+        deps = [
+            Label("//donner/base:gtest_timeout_main") if dep == "@com_google_gtest//:gtest_main" else dep
+            for dep in deps
+        ]
     test_deps = deps + libc_compat_deps() + test_crash_handler_deps()
     pch_copts, pch_inputs = pch_cc_test_args(
         package = native.package_name(),
@@ -1256,6 +1271,12 @@ def donner_cc_test(
                 Label("//build_defs:share_variant_neutral_compiles_macos"): [neutral_test_lib],
                 "//conditions:default": [],
             }) + test_deps
+
+    package = native.package_name()
+    # Tests in //donner/gpu/... drive the lower GPU runtime directly rather than GeodeDevice.
+    in_gpu_package = package == "donner/gpu" or package.startswith("donner/gpu/")
+    if opens_gpu_device and not product_gpu_wait_limits and not in_gpu_package:
+        test_deps = test_deps + [Label("//donner/svg/renderer/geode:test_gpu_wait_limit")]
 
     cc_test(
         name = name,

@@ -28,8 +28,9 @@ on:
 # Only opened, synchronize and reopened events share the per-PR group.
 #
 # Pushes to main share one group, so one run at a time tests the newest commit. A push replaces the
-# run that still waits; a run that has started always finishes. Every other run (another branch,
-# schedule, dispatch, rerun, or a call from an edit) has its own group and is never cancelled.
+# run that still waits. A run first waits two minutes for more merges, and main_settle.yml cancels it
+# if one comes; after that it always finishes. Every other run (another branch, schedule, dispatch,
+# rerun, or a call from an edit) has its own group and is never cancelled.
 # tools/ci_concurrency_policy_tests.py owns this exact setting.
 concurrency:
   group: ${{ github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize' || github.event.action == 'reopened') && format('ci-{0}-pr-{1}', github.workflow, github.event.pull_request.number) || github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && format('ci-{0}-main', github.workflow) || format('ci-{0}-{1}', github.workflow, github.run_id) }}
@@ -132,6 +133,13 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+
+      # Several merges in a row are tested once: tools/ci/main_settle.py explains the wait.
+      - name: Wait for more merges
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/ci/main_settle.py wait
 
       - id: pr-meta
         name: Extract SHA for hash caching
@@ -887,6 +895,16 @@ jobs:
           path: ${{ runner.temp }}/browser-stall-system-log
           if-no-files-found: ignore
           retention-days: 14
+
+      # DiagnosticReports belongs to the whole host, so only ephemeral hosted macOS jobs
+      # collect WebKit crash reports on failure.
+      - name: Upload WebKit crash reports
+        if: ${{ !cancelled() && (steps.test.outcome == 'failure' || steps.browser_test.outcome == 'failure') }}
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: ./.github/actions/upload-webkit-crash-reports
+        with:
+          name: webkit-crash-reports-${{ github.job }}
 
       - name: Detect browser GPU acquisition failure
         id: browser_gpu_failure

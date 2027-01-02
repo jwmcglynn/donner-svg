@@ -1,0 +1,42 @@
+name: Upload WebKit crash reports
+description: Collect bounded WebKit crash reports from a hosted macOS runner.
+
+inputs:
+  name:
+    description: Artifact name.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Collect WebKit crash reports
+      shell: bash
+      run: |
+        set -euo pipefail
+        out="${RUNNER_TEMP}/webkit-crash-reports"
+        mkdir -p "$out"
+        count=0
+        for dir in "${HOME}/Library/Logs/DiagnosticReports" "${WEBKIT_SYSTEM_CRASH_DIR:-/Library/Logs/DiagnosticReports}"; do
+          [[ -d "$dir" ]] || continue
+          while IFS= read -r -d '' report; do
+            count=$((count + 1))
+            cp -- "$report" "${out}/${count}-$(basename -- "$report")"
+            if (( count == 8 )); then
+              break 2
+            fi
+          done < <(find "$dir" -maxdepth 1 -type f -size -4194304c \
+            \( -name 'com.apple.WebKit.*.ips' -o -name 'com.apple.WebKit.*.crash' \
+               -o -name 'WebKit*.ips' -o -name 'WebKit*.crash' \
+               -o -name 'Playwright*.ips' -o -name 'Playwright*.crash' \
+               -o -name 'MiniBrowser*.ips' -o -name 'MiniBrowser*.crash' \) \
+            -print0 2>/dev/null | LC_ALL=C sort -z)
+        done
+        echo "Collected ${count} WebKit crash report(s)."
+
+    - name: Upload WebKit crash reports
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ runner.temp }}/webkit-crash-reports
+        if-no-files-found: ignore
+        retention-days: 14

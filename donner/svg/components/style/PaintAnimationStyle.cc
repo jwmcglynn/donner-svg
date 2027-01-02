@@ -66,11 +66,13 @@ auto BaseValue(const P& property, const P& parent) {
   return UsesParent(property) ? parent.get() : property.get();
 }
 
+/// A color without a value is the one of text decorations or emphasis marks, which have no stored
+/// initial value.
 template <typename T>
 std::optional<std::string> SerializeBase(const std::optional<T>& value, bool inherited,
                                          AnimationResourceBudget& budget) {
   if (!value) {
-    return std::string{};
+    return std::is_same_v<T, css::Color> ? "currentColor" : "";
   }
   if constexpr (std::is_same_v<T, PaintServer>) {
     // INVARIANT: An inherited URL belongs to the document it comes from. As text, it would refer to
@@ -145,16 +147,19 @@ bool NeedsUnderlying(const ContextualLengthSample& sample) {
   return value && (value->additive || (value->values.empty() && !value->from));
 }
 
-bool ValidPaintValue(PropertyRegistry& validator, std::string_view name, std::string_view value) {
-  const auto parsed = validator.parsePresentationAttribute(name, value, EntityHandle(),
-                                                           css::Specificity::Animation());
-  return parsed.hasResult() && parsed.result();
+/// Sets \p name, which can also be a property without an SVG attribute.
+/// @return Whether \p value is valid.
+bool ParsePaintValue(PropertyRegistry& properties, std::string_view name, std::string_view value) {
+  const auto parsed = properties.parsePresentationAttribute(name, value, EntityHandle(),
+                                                            css::Specificity::Animation());
+  return parsed.hasResult() &&
+         (parsed.result() || properties.parseAnimatedCssProperty(name, value));
 }
 
 bool ValidDeclaration(const ContextualLengthSample& sample, std::string_view name,
                       const std::string& underlying, PropertyRegistry& validator) {
   const auto valid = [&](std::string_view value) {
-    return ValidPaintValue(validator, name, value);
+    return ParsePaintValue(validator, name, value);
   };
   return std::visit(
       [&](const auto& declaration) {
@@ -230,7 +235,7 @@ std::optional<std::string> SamplePaintStack(const ContextualLengthRecipe& recipe
         if (!value) {
           return std::nullopt;
         }
-        if (ValidPaintValue(validator, name, value->second)) {
+        if (ParsePaintValue(validator, name, value->second)) {
           return PaintState(value->second);
         }
         return std::nullopt;
@@ -268,8 +273,7 @@ void ApplyPaintProperty(AnimationResourceBudget* animationBudget,
       *found->second, property.name, keywords, context, budget,
       [&] { return SerializeBase(BaseValue(property, parent), UsesParent(property), budget); });
   if (sampled) {
-    std::ignore = properties.parsePresentationAttribute(property.name, *sampled, EntityHandle(),
-                                                        css::Specificity::Animation());
+    ParsePaintValue(properties, property.name, *sampled);
     properties.resolveSystemColors(context.colorScheme);
   }
 }
@@ -301,6 +305,10 @@ struct DefaultPaintProperties {
       }};
   Property<PaintServer, PropertyCascade::PaintInherit> stroke{
       "stroke", []() -> std::optional<PaintServer> { return PaintServer::None(); }};
+  Property<css::Color> textDecorationColor{
+      "text-decoration-color", []() -> std::optional<css::Color> { return std::nullopt; }};
+  Property<css::Color, PropertyCascade::Inherit> textEmphasisColor{
+      "text-emphasis-color", []() -> std::optional<css::Color> { return std::nullopt; }};
   Property<css::Color> stopColor{"stop-color", []() -> std::optional<css::Color> {
                                    return css::Color(css::RGBA(0, 0, 0, 255));
                                  }};
@@ -357,6 +365,14 @@ void ApplyPaintAnimationStyles(const Registry& registry, AnimationResourceBudget
                      context, properties);
   ApplyPaintProperty(animationBudget, *values, properties.stroke,
                      SelectParentProperty(paintProps, &PropertyRegistry::stroke, defaults.stroke),
+                     context, properties);
+  ApplyPaintProperty(animationBudget, *values, properties.textDecorationColor,
+                     SelectParentProperty(parentProps, &PropertyRegistry::textDecorationColor,
+                                          defaults.textDecorationColor),
+                     context, properties);
+  ApplyPaintProperty(animationBudget, *values, properties.textEmphasisColor,
+                     SelectParentProperty(parentProps, &PropertyRegistry::textEmphasisColor,
+                                          defaults.textEmphasisColor),
                      context, properties);
   ApplyPaintProperty(
       animationBudget, *values, properties.stopColor,

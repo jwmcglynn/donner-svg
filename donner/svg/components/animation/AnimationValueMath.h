@@ -58,6 +58,9 @@ struct AnimationValueContext {
   /// properties whose parsers reject nonzero unitless lengths (such as `mask-size` and
   /// `mask-position`).
   bool emitPxForMixedLengths = false;
+  /// Treat unitless `<number>` operands as incompatible with `<length>`/`<percentage>` operands so
+  /// properties like `line-height` step discretely instead of treating numbers as pixels.
+  bool distinguishUnitlessNumberAndLength = false;
   /// Preserve top-level comma layer separators and require matching per-layer structure for CSS
   /// comma-separated layer lists (such as `mask-size` and `mask-position`).
   bool preserveCommaLayers = false;
@@ -74,7 +77,9 @@ struct AnimationValueContext {
   bool keepFontUnits = false;
   /// Set when a font-metric unit is resolved while `FontMetricsProvider` is absent.
   bool* usedFallbackFontMetrics = nullptr;
-  Lengthd::Extent extent = Lengthd::Extent::Mixed;   ///< Percentage reference axis.
+  Lengthd::Extent extent = Lengthd::Extent::Mixed;  ///< Percentage reference axis.
+  /// Length of 100% in user units, if percentages do not refer to the viewport.
+  std::optional<double> percentageBasis;
   css::RGBA currentColor = css::RGBA::RGB(0, 0, 0);  ///< Resolved currentColor.
   /// Used color scheme of the target, which selects the values of system colors.
   css::ColorScheme colorScheme = css::ColorScheme::Light;
@@ -94,6 +99,13 @@ std::optional<std::vector<Lengthd>> ParseAnimationLengths(std::string_view input
 /// @return Parsed values, or nullopt for an empty, malformed, or rejected list.
 std::optional<std::vector<Lengthd>> ParseAnimationOperandLengths(
     std::string_view input, const AnimationValueContext& context);
+
+/// Parse the coordinate pair of an `<animateMotion>` value, such as `10mm,20mm`. A percentage
+/// refers to the width of the viewport for the first coordinate and to its height for the second.
+/// @param input Two lengths, with optional units. @param context Target that the lengths refer to.
+/// @return Point in user units, or nullopt for anything but two finite lengths.
+std::optional<Vector2d> ParseAnimationCoordinatePair(std::string_view input,
+                                                     const AnimationValueContext& context);
 
 /// Validate a source operand against the target's numeric grammar before interpolation.
 /// @param input Authored or underlying operand. @param context Target numeric restrictions.

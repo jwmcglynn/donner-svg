@@ -21,6 +21,7 @@
 #include "donner/svg/parser/CssAttributeValue.h"
 #include "donner/svg/parser/LengthPercentageParser.h"
 #include "donner/svg/parser/ListParser.h"
+#include "donner/svg/properties/PropertyParsing.h"
 
 namespace donner::svg::components {
 
@@ -33,7 +34,8 @@ bool IsContextualScalarAttribute(std::string_view attribute) {
 
 bool IsContextualPaintAttribute(std::string_view attribute) {
   return attribute == "color" || attribute == "fill" || attribute == "stroke" ||
-         attribute == "stop-color" || attribute == "flood-color" || attribute == "lighting-color";
+         attribute == "stop-color" || attribute == "flood-color" || attribute == "lighting-color" ||
+         attribute == "text-decoration-color" || attribute == "text-emphasis-color";
 }
 
 std::optional<std::string> SerializeAnimationUrl(std::string_view href) {
@@ -164,6 +166,33 @@ std::optional<std::vector<Lengthd>> ParseAnimationOperandLengths(
 
 namespace {
 
+/// Record in \p context that \p length needs the metrics of a font, if there are only fallbacks.
+void RecordFontMetricUse(const Lengthd& length, const AnimationValueContext& context) {
+  if (length.usesFontMetricUnit() && context.usedFallbackFontMetrics != nullptr) {
+    *context.usedFallbackFontMetrics = true;
+  }
+}
+
+}  // namespace
+
+std::optional<Vector2d> ParseAnimationCoordinatePair(std::string_view input,
+                                                     const AnimationValueContext& context) {
+  const auto lengths =
+      ParseLengthList(input, /*maximumCount=*/2, /*keepLeading=*/false, /*clampNumbers=*/false);
+  if (!lengths || lengths->size() != 2) {
+    return std::nullopt;
+  }
+  const Lengthd& x = lengths->front();
+  const Lengthd& y = lengths->back();
+  RecordFontMetricUse(x, context);
+  RecordFontMetricUse(y, context);
+  const Vector2d point(x.toPixels(context.viewBox, context.fontMetrics, Lengthd::Extent::X),
+                       y.toPixels(context.viewBox, context.fontMetrics, Lengthd::Extent::Y));
+  return std::isfinite(point.x) && std::isfinite(point.y) ? std::optional(point) : std::nullopt;
+}
+
+namespace {
+
 std::optional<double> ParseAnimationAngle(std::string_view input) {
   if (input.size() > AnimationResourceBudget::kMaximumPathValueBytes) {
     return std::nullopt;
@@ -274,11 +303,12 @@ std::optional<std::string> CombineColors(css::RGBA first, css::RGBA second, doub
 
 double ResolveAnimationLength(const Lengthd& length, const AnimationValueContext& context,
                               bool offset) {
-  if (length.usesFontMetricUnit() && context.usedFallbackFontMetrics != nullptr) {
-    *context.usedFallbackFontMetrics = true;
-  }
+  RecordFontMetricUse(length, context);
   if (context.percentageNumbers && length.unit == Lengthd::Unit::Percent) {
     return length.value / 100;
+  }
+  if (context.percentageBasis && length.unit == Lengthd::Unit::Percent) {
+    return length.value * *context.percentageBasis / 100;
   }
   if (!context.mappedLengths) {
     return length.toPixels(context.viewBox, context.fontMetrics, context.extent);
@@ -551,7 +581,10 @@ std::optional<std::string> CombineLengths(const std::vector<Lengthd>& first,
 }
 
 /// A sum of lengths with at most one term for each unit. Absolute lengths share one unitless term.
-using LengthSum = std::vector<Lengthd>;
+struct LengthSum {
+  std::vector<Lengthd> terms;
+  bool hasLengthUnit = false;
+};
 
 bool IsFontRelative(const Lengthd& length) {
   return length.unit == Lengthd::Unit::Em || length.unit == Lengthd::Unit::Rem ||
@@ -573,16 +606,17 @@ bool MixesFontUnits(const std::vector<Lengthd>& first, const std::vector<Lengthd
 }
 
 bool AddTerm(LengthSum& sum, const Lengthd& length, double weight) {
+  sum.hasLengthUnit |= length.unit != Lengthd::Unit::None;
   Lengthd term =
       length.isAbsoluteSize() ? Lengthd(length.toPixels(Box2d(), FontMetrics())) : length;
   term.value *= weight;
   if (!std::isfinite(term.value)) {
     return false;
   }
-  const auto same = std::find_if(sum.begin(), sum.end(),
+  const auto same = std::find_if(sum.terms.begin(), sum.terms.end(),
                                  [&](const Lengthd& other) { return other.unit == term.unit; });
-  if (same == sum.end()) {
-    sum.push_back(term);
+  if (same == sum.terms.end()) {
+    sum.terms.push_back(term);
   } else {
     same->value += term.value;
     if (!std::isfinite(same->value)) {
@@ -682,17 +716,20 @@ std::optional<std::vector<LengthSum>> SumsOf(const std::vector<Lengthd>& lengths
 }
 
 /// Write one sum: a plain length if one term is left without the zeros, otherwise `calc()`.
-std::string SumText(LengthSum sum) {
-  std::erase_if(sum, [](const Lengthd& term) { return term.value == 0; });
-  if (sum.empty()) {
-    return "0";
+std::string SumText(LengthSum sum, bool emitPx = false) {
+  std::erase_if(sum.terms, [](const Lengthd& term) { return term.value == 0; });
+  if (sum.terms.empty()) {
+    return sum.hasLengthUnit ? "0px" : "0";
   }
-  if (sum.size() == 1) {
-    return std::string(std::string_view(sum.front().toRcString()));
+  if (sum.terms.size() == 1) {
+    if (emitPx && sum.terms.front().unit == Lengthd::Unit::None) {
+      sum.terms.front().unit = Lengthd::Unit::Px;
+    }
+    return std::string(std::string_view(sum.terms.front().toRcString()));
   }
   std::string output = "calc(";
-  for (Lengthd& term : sum) {
-    if (&term != &sum.front()) {
+  for (Lengthd& term : sum.terms) {
+    if (&term != &sum.terms.front()) {
       output += " + ";
     }
     if (term.unit == Lengthd::Unit::None) {
@@ -705,19 +742,21 @@ std::string SumText(LengthSum sum) {
 
 std::optional<std::string> CombineLengthSums(const std::vector<LengthSum>& first,
                                              const std::vector<LengthSum>& second,
-                                             double firstWeight, double secondWeight) {
+                                             double firstWeight, double secondWeight,
+                                             bool emitPx = false) {
   if (first.size() != second.size()) {
     return std::nullopt;
   }
   std::string output;
   for (std::size_t i = 0; i < first.size(); ++i) {
     LengthSum sum;
-    for (const Lengthd& term : first[i]) {
+    sum.hasLengthUnit = first[i].hasLengthUnit || second[i].hasLengthUnit;
+    for (const Lengthd& term : first[i].terms) {
       if (!AddTerm(sum, term, firstWeight)) {
         return std::nullopt;
       }
     }
-    for (const Lengthd& term : second[i]) {
+    for (const Lengthd& term : second[i].terms) {
       if (!AddTerm(sum, term, secondWeight)) {
         return std::nullopt;
       }
@@ -725,7 +764,7 @@ std::optional<std::string> CombineLengthSums(const std::vector<LengthSum>& first
     if (i != 0) {
       output.push_back(' ');
     }
-    output += SumText(std::move(sum));
+    output += SumText(std::move(sum), emitPx);
   }
   return output;
 }
@@ -751,11 +790,12 @@ bool NeedsLengthSums(const std::optional<std::vector<Lengthd>>& a,
 std::optional<std::string> CombineFontUnits(std::string_view first, std::string_view second,
                                             const std::optional<std::vector<Lengthd>>& a,
                                             const std::optional<std::vector<Lengthd>>& b,
-                                            double firstWeight, double secondWeight) {
+                                            double firstWeight, double secondWeight,
+                                            bool emitPx = false) {
   const auto firstSums = a ? SumsOf(*a) : ReadSumList(first);
   const auto secondSums = b ? SumsOf(*b) : ReadSumList(second);
   return firstSums && secondSums
-             ? CombineLengthSums(*firstSums, *secondSums, firstWeight, secondWeight)
+             ? CombineLengthSums(*firstSums, *secondSums, firstWeight, secondWeight, emitPx)
              : std::nullopt;
 }
 
@@ -880,17 +920,75 @@ std::optional<double> TryCommaLayerCalcValueDistance(std::string_view first,
   return std::isfinite(distance) ? std::optional(distance) : std::nullopt;
 }
 
+/// Read a math function that is a number as a `line-height`, such as `calc(1 + 1)`.
+/// @param input Operand text. @param context Target that relative units refer to.
+/// @param isOffset Whether \p input is a displacement, which can be negative.
+/// @return The number, or nullopt for any other value, also for a math function that is a length.
+std::optional<double> ParseLineHeightMathNumber(std::string_view input,
+                                                const AnimationValueContext& context,
+                                                bool isOffset) {
+  if (input.size() > AnimationResourceBudget::kMaximumPathValueBytes) {
+    return std::nullopt;
+  }
+  const auto components = css::parser::ValueParser::Parse(StringUtils::TrimWhitespace(input));
+  if (components.size() != 1 || !css::parser::IsMathFunction(components.front())) {
+    return std::nullopt;
+  }
+  const auto lineHeight = parser::ParseLineHeightMath(
+      components.front(), isOffset ? -std::numeric_limits<double>::infinity() : 0.0);
+  if (lineHeight.hasError() || !lineHeight.result().isNumber()) {
+    return std::nullopt;
+  }
+  const CssMathScalar& number = lineHeight.result().number;
+  if (number.expr && number.expr->usesFontMetricUnit() && context.usedFallbackFontMetrics) {
+    *context.usedFallbackFontMetrics = true;
+  }
+  const double value = number.evaluate(context.viewBox, context.fontMetrics, context.extent);
+  return std::isfinite(value) ? std::optional(value) : std::nullopt;
+}
+
+/// Like \ref ParseAnimationOperandLengths, and a math function that is a number counts as one
+/// where \p context distinguishes numbers from lengths.
+std::optional<std::vector<Lengthd>> ParseLengthsOrMathNumber(std::string_view input,
+                                                             const AnimationValueContext& context,
+                                                             bool isOffset) {
+  auto lengths = ParseAnimationOperandLengths(input, context);
+  if (!lengths && context.distinguishUnitlessNumberAndLength) {
+    if (const auto number = ParseLineHeightMathNumber(input, context, isOffset)) {
+      lengths.emplace(1, Lengthd(*number));
+    }
+  }
+  return lengths;
+}
+
+bool IsUnitlessNumberOperand(const std::optional<std::vector<Lengthd>>& lengths) {
+  return lengths.has_value() && lengths->size() == 1 &&
+         lengths->front().unit == Lengthd::Unit::None;
+}
+
+bool HasUnitlessNumberLengthMismatch(const std::optional<std::vector<Lengthd>>& first,
+                                     const std::optional<std::vector<Lengthd>>& second,
+                                     const AnimationValueContext& context) {
+  return context.distinguishUnitlessNumberAndLength &&
+         IsUnitlessNumberOperand(first) != IsUnitlessNumberOperand(second);
+}
+
 std::optional<std::string> TryCombineLengthOrCalcValues(std::string_view first,
                                                         std::string_view second, double firstWeight,
                                                         double secondWeight,
                                                         const AnimationValueContext& context,
                                                         bool secondIsOffset) {
-  auto a = ParseAnimationOperandLengths(first, context);
-  auto b = ParseAnimationOperandLengths(second, context);
+  auto a = ParseLengthsOrMathNumber(first, context, context.lengthValuesAreOffsets);
+  auto b =
+      ParseLengthsOrMathNumber(second, context, secondIsOffset || context.lengthValuesAreOffsets);
+  if (HasUnitlessNumberLengthMismatch(a, b, context)) {
+    return std::nullopt;
+  }
   ExpandNumberPair(a, context.numberPair);
   ExpandNumberPair(b, context.numberPair);
   if (NeedsLengthSums(a, b, context)) {
-    if (auto combined = CombineFontUnits(first, second, a, b, firstWeight, secondWeight)) {
+    if (auto combined = CombineFontUnits(first, second, a, b, firstWeight, secondWeight,
+                                         context.emitPxForMixedLengths)) {
       return combined;
     }
   }
@@ -913,7 +1011,7 @@ bool CanParseAnimationLengthSum(std::string_view input) {
 }
 
 bool AnimationValueIsNonNegative(std::string_view attribute) {
-  static constexpr std::array<std::string_view, 12> kNonNegative = {"width",
+  static constexpr std::array<std::string_view, 14> kNonNegative = {"width",
                                                                     "height",
                                                                     "r",
                                                                     "rx",
@@ -924,7 +1022,9 @@ bool AnimationValueIsNonNegative(std::string_view attribute) {
                                                                     "font-size",
                                                                     "markerWidth",
                                                                     "markerHeight",
-                                                                    "stroke-miterlimit"};
+                                                                    "stroke-miterlimit",
+                                                                    "path-length",
+                                                                    "line-height"};
   return std::find(kNonNegative.begin(), kNonNegative.end(), attribute) != kNonNegative.end();
 }
 
@@ -936,7 +1036,7 @@ std::string ClampCombinedAnimationValue(std::string_view attribute, std::string 
   // the element, so the reader of the value clamps it.
   auto sums = ReadSumList(value);
   const auto negative = [](const LengthSum& sum) {
-    return sum.size() == 1 && sum.front().value < 0;
+    return sum.terms.size() == 1 && sum.terms.front().value < 0;
   };
   if (!sums || std::none_of(sums->begin(), sums->end(), negative)) {
     return value;
@@ -946,7 +1046,7 @@ std::string ClampCombinedAnimationValue(std::string_view attribute, std::string 
     if (!output.empty()) {
       output.push_back(' ');
     }
-    output += negative(sum) ? "0" : SumText(std::move(sum));
+    output += negative(sum) ? (sum.hasLengthUnit ? "0px" : "0") : SumText(std::move(sum));
   }
   return output;
 }
@@ -1222,13 +1322,16 @@ std::optional<double> AnimationValueDistance(std::string_view first, std::string
   if (context.preserveCommaLayers) {
     return TryCommaLayerCalcValueDistance(first, second, context);
   }
+  auto a = ParseLengthsOrMathNumber(first, context, context.lengthValuesAreOffsets);
+  auto b = ParseLengthsOrMathNumber(second, context, context.lengthValuesAreOffsets);
+  if (HasUnitlessNumberLengthMismatch(a, b, context)) {
+    return std::nullopt;
+  }
   if (context.preserveCalcPercentage) {
     if (auto distance = TryCalcAwareValueDistance(first, second, context)) {
       return distance;
     }
   }
-  auto a = ParseAnimationOperandLengths(first, context);
-  auto b = ParseAnimationOperandLengths(second, context);
   ExpandNumberPair(a, context.numberPair);
   ExpandNumberPair(b, context.numberPair);
   if (a && b && a->size() == b->size()) {

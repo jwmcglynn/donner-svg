@@ -540,6 +540,8 @@ public:
   static constexpr std::uint64_t kMaximumPayloadBytes = 16ULL * 1024 * 1024;
   /// Maximum entities introduced while preparing shadow/filter resources.
   static constexpr std::size_t kMaximumShadowEntities = 4096;
+  /// Maximum entities in the `<feImage>` fragment copies that one frame destroys and builds again.
+  static constexpr std::size_t kMaximumRebuiltShadowEntities = 16 * 1024;
   /// Prepared image bytes retained across frames by one renderer family.
   static constexpr std::uint64_t kMaximumCachedImageBytes = kMaximumImageBytes;
   /// Entry ceiling independent of byte size, bounding tiny-raster lookup and pruning work.
@@ -554,6 +556,8 @@ public:
         kMaximumMaterializationBytes;                     ///< Materialized image bytes.
     std::uint64_t payloadBytes = kMaximumPayloadBytes;    ///< Retained payload bytes.
     std::size_t shadowEntities = kMaximumShadowEntities;  ///< Shadow entities.
+    /// Entities in rebuilt fragment copies.
+    std::size_t rebuiltShadowEntities = kMaximumRebuiltShadowEntities;
   };
 
   /// What one frame has used so far.
@@ -565,6 +569,7 @@ public:
     std::uint64_t materializationBytes = 0;  ///< Reserved materialized-image bytes.
     std::uint64_t payloadBytes = 0;          ///< Reserved filter payload bytes.
     std::size_t shadowEntities = 0;          ///< Reserved shadow entities.
+    std::size_t rebuiltShadowEntities = 0;   ///< Entities in rebuilt fragment copies.
     bool rejected = false;                   ///< Whether a capacity check has failed.
   };
 
@@ -641,6 +646,13 @@ public:
     return reserveCounter(usage_.shadowEntities, count, limits_.shadowEntities);
   }
 
+  /// Counts the entities of a fragment copy that is built again. \ref
+  /// components::ShadowTreeResourceBudget limits the copies that exist at the same time, and this
+  /// limits the work of one frame.
+  [[nodiscard]] bool reserveRebuiltShadowEntities(std::size_t count) {
+    return reserveCounter(usage_.rebuiltShadowEntities, count, limits_.rebuiltShadowEntities);
+  }
+
   /// Number of graph attempts in this frame.
   [[nodiscard]] std::size_t attempts() const { return usage_.attempts; }
   /// Number of graphs whose nodes were successfully reserved.
@@ -655,6 +667,8 @@ public:
   [[nodiscard]] std::uint64_t payloadBytes() const { return usage_.payloadBytes; }
   /// Aggregate reserved shadow entities.
   [[nodiscard]] std::size_t shadowEntities() const { return usage_.shadowEntities; }
+  /// Entities in the fragment copies that this frame destroyed to build them again.
+  [[nodiscard]] std::size_t rebuiltShadowEntities() const { return usage_.rebuiltShadowEntities; }
   /// Whether a capacity check has failed in this frame.
   [[nodiscard]] bool rejected() const { return usage_.rejected; }
   /// Source-image bytes that can still be reserved in this frame; zero once a check has failed.
@@ -673,6 +687,8 @@ public:
         std::min(limits_.materializationBytes, limits.materializationBytes);
     limits_.payloadBytes = std::min(limits_.payloadBytes, limits.payloadBytes);
     limits_.shadowEntities = std::min(limits_.shadowEntities, limits.shadowEntities);
+    limits_.rebuiltShadowEntities =
+        std::min(limits_.rebuiltShadowEntities, limits.rebuiltShadowEntities);
   }
 
 private:

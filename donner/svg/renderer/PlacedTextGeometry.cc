@@ -653,8 +653,8 @@ bool AppendStyledDecoration(PathBuilder& builder, TextDecorationStyle style, Tex
 /// glyph if that is less.
 ///
 /// The latter is where the next glyph starts only if both are on one horizontal baseline, as kerned
-/// glyphs are. The band of a glyph that `rotate` or a path turns runs along its turned advance, but
-/// the distance to the next glyph is still measured along x. So it can end too early.
+/// glyphs are. The band of a glyph that `rotate` turns runs along its turned advance, but the
+/// distance to the next glyph is still measured along x. So it can end too early.
 double DecorationEnd(const TextRun& run, std::size_t index) {
   const double start = run.glyphs[index].xPosition;
   const double end = start + run.glyphs[index].xAdvance;
@@ -992,6 +992,39 @@ struct StraightDecorationSegment {
            *glyph.visualOrder == *previousOrder + 1;
   }
 
+  /// Whether \p glyph is on the baseline of the segment and turned as much as the segment.
+  bool sharesBaseline(const TextGlyph& glyph) const {
+    return std::abs(glyph.yPosition - baseline) < 1e-6 &&
+           std::abs(glyph.rotateDegrees - rotation) < 1e-6;
+  }
+
+  /// Ends the segment where `dx` opens a gap before \p glyph, and starts another one at the glyph.
+  /// The segment then covers the letter and word spacing before the gap. \p glyph can be one that
+  /// has no decoration. Then the new segment stays empty until \ref add extends it.
+  template <typename Fn>
+  void openGap(const TextGlyph& glyph, const Fn& segment) {
+    if (glyph.dxBefore <= 0 || !active || nextChunk != chunk || !sharesBaseline(glyph)) {
+      return;
+    }
+    right = std::max(right, glyph.xPosition - glyph.horizontalPenOffset.x - glyph.dxBefore);
+    if (glyph.xPosition - right < 1e-6) {
+      return;
+    }
+    flush(segment);
+    left = glyph.xPosition;
+    right = glyph.xPosition;
+    active = true;
+  }
+
+  /// Shortens the segment by a negative `dx` of the next glyph \p glyph on a curve, where the glyph
+  /// gets a segment of its own. Without this, the two would overlap, which shows with opacity.
+  void trimOverlap(const TextGlyph& glyph) {
+    const double end = right + glyph.dxBefore;
+    if (glyph.dxBefore < 0 && std::abs(glyph.rotateDegrees - rotation) >= 1e-6 && end > left) {
+      right = end;
+    }
+  }
+
   template <typename Fn>
   void add(const TextGlyph& glyph, const Fn& segment) {
     add(glyph, glyph.xPosition + glyph.xAdvance, segment);
@@ -1000,8 +1033,7 @@ struct StraightDecorationSegment {
   /// Extends the segment over \p glyph up to \p end, or starts another one.
   template <typename Fn>
   void add(const TextGlyph& glyph, double end, const Fn& segment) {
-    if (active && (std::abs(glyph.yPosition - baseline) >= 1e-6 ||
-                   glyph.rotateDegrees != rotation || leavesChunk(glyph.xPosition, end))) {
+    if (active && (!sharesBaseline(glyph) || leavesChunk(glyph.xPosition, end))) {
       flush(segment);
     }
     chunk = nextChunk;
@@ -1017,12 +1049,18 @@ struct StraightDecorationSegment {
     right = std::max(right, end);
   }
 
+  /// Ends the segment if \p glyph does not follow the last glyph in visual order.
   template <typename Fn>
-  void advance(const TextGlyph& glyph, const Fn& segment) {
+  void follow(const TextGlyph& glyph, const Fn& segment) {
     if (!consecutive(glyph)) {
       flush(segment);
     }
     previousOrder = glyph.visualOrder;
+  }
+
+  template <typename Fn>
+  void advance(const TextGlyph& glyph, const Fn& segment) {
+    follow(glyph, segment);
     if (DecorationGlyphVisible(glyph)) {
       add(glyph, segment);
     }
@@ -1136,7 +1174,7 @@ bool EmitVerticalDecoration(const TextRun& run, const DecorationBand& band, doub
 
 /// Calls `segment(left, baseline, right)` for each straight decoration segment of a run: one for
 /// each group of successive glyphs on a baseline. So each wrapped line has its own, and so have
-/// text chunks with a wide gap between them.
+/// text chunks with a wide gap between them and the two sides of a gap that `dx` opens.
 ///
 /// \p visual holds the glyphs in visual order if the run has bidirectional text, or else nothing.
 /// Then a segment also ends where another span's glyphs come between, which the global visual order
@@ -1149,13 +1187,134 @@ void ForEachStraightSegment(const TextRun& run, std::span<const VisualDecoration
   ForEachDecorationGlyph(run, visual, [&](const TextGlyph& glyph, std::size_t chunk) {
     current.nextChunk = chunk;
     if (!visual.empty()) {
-      current.advance(glyph, segment);
-    } else if (DecorationGlyphVisible(glyph)) {
+      current.follow(glyph, segment);
+    }
+    current.openGap(glyph, segment);
+    if (DecorationGlyphVisible(glyph)) {
       const auto index = static_cast<std::size_t>(&glyph - run.glyphs.data());
-      current.add(glyph, DecorationEnd(run, index), segment);
+      const double end =
+          visual.empty() ? DecorationEnd(run, index) : glyph.xPosition + glyph.xAdvance;
+      current.add(glyph, end, segment);
     }
   });
   current.flush(segment);
+}
+
+/// Transform to the text from the frame that is turned by \p rotateDegrees around its origin.
+Transform2d LocalFromTurnedFrame(double rotateDegrees) {
+  return Transform2d::Rotate(rotateDegrees * MathConstants<double>::kDegToRad);
+}
+
+/// Finds the glyphs of a run on a path that have a part of a line. These are the visible glyphs,
+/// and the characters between them that the font has no glyph for.
+class PathDecorationCoverage {
+public:
+  explicit PathDecorationCoverage(const TextRun& run)
+      : visible_(std::count_if(run.glyphs.begin(), run.glyphs.end(), DecorationGlyphVisible)),
+        visibleLeft_(visible_) {}
+
+  /// Whether \p glyph has a part of the line. Call this once for each glyph of the run, in order.
+  bool covers(const TextGlyph& glyph) {
+    if (DecorationGlyphVisible(glyph)) {
+      --visibleLeft_;
+      return true;
+    }
+    // INVARIANT: A character that does not fit on its path has no glyph and no rotation either, and
+    // its position has no meaning. Only a rotation of zero tells a missing glyph apart.
+    return visibleLeft_ > 0 && visibleLeft_ < visible_ && glyph.glyphIndex == 0 &&
+           glyph.xAdvance > 0 && glyph.textPathLocalRotateDegrees == 0.0;
+  }
+
+private:
+  std::ptrdiff_t visible_;
+  std::ptrdiff_t visibleLeft_;
+};
+
+/// Calls `segment(left, baseline, right, rotation)` for each decoration segment of a horizontal run
+/// on a path, in the frame that is turned by `rotation` degrees. Glyphs on a straight part of the
+/// path share a segment, as they do on a line without a path, up to a gap that `dx` opens. On a
+/// curve each glyph has its own, which goes on over the spacing up to the next glyph. A glyph that
+/// `rotate` turns has its own too, up to \ref DecorationEnd. A character without a glyph has a part
+/// of the line if it is between two glyphs.
+///
+/// \p visual holds the glyphs in visual order if the run has bidirectional text, or else nothing.
+template <typename SegmentFn>
+void ForEachPathSegment(const TextRun& run, std::span<const VisualDecorationGlyph> visual,
+                        const SegmentFn& segment) {
+  StraightDecorationSegment current{.maximumChunkGap =
+                                        kMaximumDecorationGapEm * run.usedFontSizePx};
+  const auto withRotation = [&](double left, double baseline, double right) {
+    segment(left, baseline, right, current.rotation);
+  };
+  PathDecorationCoverage coverage(run);
+  double spacingBeforeGlyph = 0;
+  ForEachDecorationGlyph(run, visual, [&](const TextGlyph& source, std::size_t chunk) {
+    current.nextChunk = chunk;
+    spacingBeforeGlyph += source.xKern;
+    const Vector2d position = LocalFromTurnedFrame(source.rotateDegrees)
+                                  .inverse()
+                                  .transformPosition({source.xPosition, source.yPosition});
+    TextGlyph glyph = source;
+    glyph.xPosition = position.x;
+    glyph.yPosition = position.y;
+    const bool covered = coverage.covers(source);
+    if (covered) {
+      if (chunk == current.chunk && (visual.empty() || current.consecutive(glyph))) {
+        current.right += spacingBeforeGlyph;
+        current.trimOverlap(glyph);
+      }
+      spacingBeforeGlyph = 0;
+    }
+    const bool turned = covered && source.textPathLocalRotateDegrees.value_or(0) != 0;
+    if (turned) {
+      current.flush(withRotation);
+      const auto index = static_cast<std::size_t>(&source - run.glyphs.data());
+      glyph.xAdvance = DecorationEnd(run, index) - source.xPosition;
+    }
+    if (!visual.empty()) {
+      current.follow(glyph, withRotation);
+    }
+    current.openGap(glyph, withRotation);
+    if (covered) {
+      current.add(glyph, withRotation);
+    }
+    if (turned) {
+      current.flush(withRotation);
+    }
+    spacingBeforeGlyph += source.trailingSpacing;
+  });
+  current.flush(withRotation);
+}
+
+/// Emits the line \p band of \p run, a horizontal run on a path.
+/// @return Whether \p remainingWork refused a part.
+bool EmitPathDecoration(const TextRun& run, const DecorationBand& band,
+                        const Transform2d& deviceFromLocal, std::size_t& remainingWork,
+                        const std::function<void(const Path&)>& emit) {
+  const auto visual = VisualDecorationGlyphs(run, remainingWork);
+  if (!visual) {
+    return true;
+  }
+  bool refused = false;
+  ForEachPathSegment(
+      run, *visual, [&](double left, double baseline, double right, double rotation) {
+        const Transform2d localFromSegment = LocalFromTurnedFrame(rotation);
+        const auto [top, width] = ResolveDecorationBand(band, localFromSegment * deviceFromLocal);
+        const std::size_t points = StyledDecorationPoints(band.style, right - left, width);
+        if (points == 0 || refused) {
+          return;
+        }
+        if (!ChargeDecorationWork(points, remainingWork)) {
+          refused = true;
+          return;
+        }
+        PathBuilder builder(points);
+        if (AppendStyledDecoration(builder, band.style, band.line, left, baseline + top, right,
+                                   width, ResolveDoubleOutwardSign(band))) {
+          emit(builder.build().transformed(localFromSegment));
+        }
+      });
+  return refused;
 }
 
 /// Emits the line \p band of \p run.
@@ -1185,6 +1344,20 @@ bool EmitStraightDecoration(const TextRun& run, const DecorationBand& band, doub
     emit(builder.build());
   }
   return false;
+}
+
+/// Emits the line \p band of \p run, a horizontal run. \p rotated says whether it has a turned
+/// glyph.
+/// @return Whether \p remainingWork refused a part.
+bool EmitHorizontalDecoration(const TextRun& run, const DecorationBand& band, bool rotated,
+                              const Transform2d& deviceFromLocal, std::size_t& remainingWork,
+                              const std::function<void(const Path&)>& emit) {
+  if (!rotated) {
+    const auto [top, width] = ResolveDecorationBand(band, deviceFromLocal);
+    return EmitStraightDecoration(run, band, top, width, remainingWork, emit);
+  }
+  return run.onPath ? EmitPathDecoration(run, band, deviceFromLocal, remainingWork, emit)
+                    : EmitRotatedDecoration(run, band, deviceFromLocal, remainingWork, emit);
 }
 
 }  // namespace
@@ -1242,11 +1415,8 @@ bool EmitTextDecorationPaths(const TextRun& run, const components::TextDecoratio
         refused |= EmitVerticalDecoration(run, band, metrics.central, deviceFromLocal,
                                           remainingWork, emit);
       }
-    } else if (rotated) {
-      refused |= EmitRotatedDecoration(run, band, deviceFromLocal, remainingWork, emit);
     } else {
-      const auto [top, width] = ResolveDecorationBand(band, deviceFromLocal);
-      refused |= EmitStraightDecoration(run, band, top, width, remainingWork, emit);
+      refused |= EmitHorizontalDecoration(run, band, rotated, deviceFromLocal, remainingWork, emit);
     }
   }
   return refused;

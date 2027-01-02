@@ -6,11 +6,16 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdio>
+#include <iomanip>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "donner/base/Utf8.h"
@@ -594,6 +599,735 @@ TEST(TextDecorationStyle, RotatedSegmentsTellWhenTheAllowanceRefusesOne) {
                                 [&](const Path&) { ++segments; });
     EXPECT_THAT(segments, testing::Eq(allowance == 15 ? 1u : 2u));
     EXPECT_THAT(refused, testing::Eq(allowance == 15));
+  }
+}
+
+/// The points of the lines of the element \p selector of \p document, which has been drawn. One
+/// list for each path that the lines draw.
+std::vector<std::vector<Vector2d>> LinePointsOfElement(SVGDocument& document,
+                                                       std::string_view selector,
+                                                       TextDecoration line,
+                                                       TextDecorationStyle style,
+                                                       double thickness) {
+  const auto& engine = document.registry().ctx().get<TextEngine>();
+  components::TextDecorationOrigin origin;
+  origin.lines = line;
+  origin.style = style;
+  origin.thickness = {TextDecorationThickness::Kind::Length, Lengthd(thickness)};
+  std::size_t remaining = Path::kMaximumGeometryQueryWork;
+  std::vector<std::vector<Vector2d>> points;
+  for (const TextRun& run : engine
+                                .ensureComputedTextGeometryComponent(
+                                    document.querySelector(selector)->unsafeEntityHandle())
+                                .runs) {
+    EmitTextDecorationPaths(
+        run, origin, origin.lines, 1, 20, engine, Transform2d(), remaining,
+        [&](const Path& path) { points.emplace_back(path.points().begin(), path.points().end()); });
+  }
+  return points;
+}
+
+/// The points of the lines of the `<text>` in \p document, one list for each path that they draw.
+std::vector<std::vector<Vector2d>> LinePoints(SVGDocument document, TextDecoration line,
+                                              TextDecorationStyle style, double thickness = 2) {
+  (void)RenderDocumentWithBackend(document, ActiveRendererBackend());
+  return LinePointsOfElement(document, "text", line, style, thickness);
+}
+
+/// The same with the test font.
+std::vector<std::vector<Vector2d>> LinePoints(std::string_view body, TextDecoration line,
+                                              TextDecorationStyle style, double thickness = 2) {
+  return LinePoints(DecorationDocument(body), line, style, thickness);
+}
+
+/// The path element `#line` from the origin, 200 units long, at an angle of \p degrees.
+std::string SlopedPath(double degrees) {
+  const Vector2d end =
+      Transform2d::Rotate(degrees * MathConstants<double>::kDegToRad).transformVector({200, 0});
+  std::ostringstream path;
+  path << std::setprecision(17) << "<path id='line' d='M0 0L" << end.x << " " << end.y << "'/>";
+  return path.str();
+}
+
+/// On a straight path, a line is the line of the same text without a path, turned. So it has no
+/// gaps and is as long as the text.
+TEST(TextDecorationStyle, LineOnASlopedPathIsTheTurnedLineOfTheText) {
+  struct Case {
+    std::string_view label;
+    std::string_view attributes;
+    std::string_view content;
+  };
+  constexpr Case kCases[] = {
+      {"letters", "", "XXXX"},
+      {"letter_spacing", "letter-spacing='6'", "XXXX"},
+      {"negative_letter_spacing", "letter-spacing='-3'", "XXXX"},
+      {"space_at_the_end", "style='white-space:pre'", "XX "},
+      {"dx", "dx='0 7 0 -3'", "XXXX"},
+      {"dy", "dy='0 0 5'", "XXXX"},
+      {"two_spans", "", "XX<tspan>XX</tspan>"},
+      {"right_to_left", "", "&#x5d0;&#x5d1;&#x5d2;"},
+      {"right_to_left_letter_spacing", "letter-spacing='6'", "&#x5d0;&#x5d1;&#x5d2;"},
+      {"both_directions", "", "XX&#x5d0;&#x5d1;X"},
+      {"both_directions_letter_spacing", "letter-spacing='6'", "XX&#x5d0;&#x5d1;X"},
+      {"parts_of_a_span_apart", "",
+       "<tspan>XX &#x5d0;&#x5d1;</tspan><tspan>&#x5d2;&#x5d3;</tspan>"},
+  };
+  // Drawing takes most of the time, and it does not depend on the line. So each document has the
+  // texts of all cases.
+  const auto drawnTexts = [&](std::string_view start, std::string_view before,
+                              std::string_view after) {
+    std::string body(start);
+    for (const Case& c : kCases) {
+      body += "<text id='" + std::string(c.label) + "' font-size='20' " +
+              std::string(c.attributes) + ">" + std::string(before) + std::string(c.content) +
+              std::string(after) + "</text>";
+    }
+    auto document = DecorationDocument(body);
+    (void)RenderDocumentWithBackend(document, ActiveRendererBackend());
+    return document;
+  };
+  const auto allPoints = [](SVGDocument& document, const Case& c, TextDecoration line,
+                            TextDecorationStyle style) {
+    // With this thickness, no text here ends where a dash or a wave begins. There, rounding decides
+    // if a dash of no length follows.
+    constexpr double kThickness = 1.9;
+    // The number of paths is not compared, because text without a path puts separate lines in one.
+    std::vector<Vector2d> points;
+    for (const std::vector<Vector2d>& path :
+         LinePointsOfElement(document, "#" + std::string(c.label), line, style, kThickness)) {
+      points.insert(points.end(), path.begin(), path.end());
+    }
+    return points;
+  };
+
+  auto flatDocument = drawnTexts("", "", "");
+  for (const double degrees : {0.0, 20.0, 45.0, 90.0, 135.0, 180.0, -60.0}) {
+    auto slopedDocument = drawnTexts(SlopedPath(degrees), "<textPath href='#line'>", "</textPath>");
+    const Transform2d turn = Transform2d::Rotate(degrees * MathConstants<double>::kDegToRad);
+    for (const Case& c : kCases) {
+      for (const TextDecoration line :
+           {TextDecoration::Underline, TextDecoration::Overline, TextDecoration::LineThrough}) {
+        for (const TextDecorationStyle style :
+             {TextDecorationStyle::Solid, TextDecorationStyle::Dashed, TextDecorationStyle::Wavy}) {
+          SCOPED_TRACE(testing::Message()
+                       << c.label << ", line " << static_cast<int>(line) << ", style "
+                       << static_cast<int>(style) << ", " << degrees << " degrees");
+          const auto flat = allPoints(flatDocument, c, line, style);
+          ASSERT_THAT(flat, testing::Not(testing::IsEmpty()));
+          const auto sloped = allPoints(slopedDocument, c, line, style);
+          ASSERT_THAT(sloped, testing::SizeIs(flat.size()));
+          for (std::size_t i = 0; i < flat.size(); ++i) {
+            EXPECT_THAT((sloped[i] - turn.transformPosition(flat[i])).length(), testing::Lt(1e-4))
+                << "point " << i;
+          }
+        }
+      }
+    }
+  }
+}
+
+/// On a curve, each glyph has a piece of the line that is as long as its advance and the spacing
+/// up to the next glyph.
+TEST(TextDecorationStyle, LineOnACurveCoversTheSpacing) {
+  struct Case {
+    int letterSpacing;
+    std::vector<double> lengths;
+  };
+  for (const Case& c : {Case{0, {10, 10, 10, 10}}, Case{4, {14, 14, 14, 10}}}) {
+    SCOPED_TRACE(c.letterSpacing);
+    const auto points = LinePoints(
+        "<path id='arc' d='M10 60A40 40 0 0 1 90 60'/><text font-size='20' letter-spacing='" +
+            std::to_string(c.letterSpacing) + "'><textPath href='#arc'>XXXX</textPath></text>",
+        TextDecoration::Underline, TextDecorationStyle::Solid);
+    std::vector<double> lengths;
+    for (const std::vector<Vector2d>& piece : points) {
+      ASSERT_THAT(piece, testing::SizeIs(testing::Ge(2u)));
+      lengths.push_back((piece[1] - piece[0]).length());
+    }
+    EXPECT_THAT(lengths, testing::Pointwise(testing::DoubleNear(1e-4), c.lengths));
+  }
+}
+
+/// All characters are equally wide. So on a curve, the line of right-to-left and mixed text is the
+/// line of left-to-right text: it covers the spacing from the first to the last glyph.
+TEST(TextDecorationStyle, LineOfRightToLeftTextOnACurveCoversTheSpacing) {
+  struct Case {
+    std::string_view label;
+    std::string_view content;
+  };
+  constexpr Case kCases[] = {
+      {"right_to_left", "&#x5d0;&#x5d1;&#x5d2;&#x5d3;"},
+      {"right_to_left_first", "&#x5d0;&#x5d1;XX"},
+      {"right_to_left_last", "XX&#x5d0;&#x5d1;"},
+      {"right_to_left_in_the_middle", "X&#x5d0;&#x5d1;X"},
+  };
+  for (const int letterSpacing : {0, 4, -3}) {
+    for (const TextDecoration line :
+         {TextDecoration::Underline, TextDecoration::Overline, TextDecoration::LineThrough}) {
+      const auto points = [&](std::string_view content) {
+        return LinePoints(
+            "<path id='arc' d='M10 60A40 40 0 0 1 90 60'/><text font-size='20' letter-spacing='" +
+                std::to_string(letterSpacing) + "'><textPath href='#arc'>" + std::string(content) +
+                "</textPath></text>",
+            line, TextDecorationStyle::Solid);
+      };
+      const auto expected = points("XXXX");
+      ASSERT_THAT(expected, testing::SizeIs(4));
+      for (const Case& c : kCases) {
+        SCOPED_TRACE(testing::Message() << c.label << ", line " << static_cast<int>(line)
+                                        << ", letter spacing " << letterSpacing);
+        const auto actual = points(c.content);
+        ASSERT_THAT(actual, testing::SizeIs(expected.size()));
+        for (std::size_t i = 0; i < expected.size(); ++i) {
+          ASSERT_THAT(actual[i], testing::SizeIs(expected[i].size())) << "glyph " << i;
+          for (std::size_t j = 0; j < expected[i].size(); ++j) {
+            EXPECT_THAT((actual[i][j] - expected[i][j]).length(), testing::Lt(1e-4))
+                << "glyph " << i << ", point " << j;
+          }
+        }
+      }
+    }
+  }
+}
+
+/// The lines that the first run of a text emits, and what is left of the work allowance.
+struct EmittedLines {
+  std::vector<std::vector<Vector2d>> parts;  ///< Points of each path.
+  std::size_t remaining = 0;                 ///< Allowance that is left.
+  bool refused = false;                      ///< Whether the allowance refused a part.
+};
+
+/// Emits the solid \p line of the text in \p body, as if the font had no glyph for the characters
+/// at the indices \p missing.
+EmittedLines EmitWithoutGlyphs(std::string_view body, const std::vector<std::size_t>& missing,
+                               TextDecoration line = TextDecoration::Underline,
+                               std::size_t allowance = Path::kMaximumGeometryQueryWork) {
+  auto document = DecorationDocument(body);
+  (void)RenderDocumentWithBackend(document, ActiveRendererBackend());
+  const auto& engine = document.registry().ctx().get<TextEngine>();
+  const auto& runs =
+      engine
+          .ensureComputedTextGeometryComponent(document.querySelector("text")->unsafeEntityHandle())
+          .runs;
+  const auto first = std::find_if(runs.begin(), runs.end(),
+                                  [](const TextRun& run) { return !run.glyphs.empty(); });
+  EmittedLines result;
+  if (first == runs.end()) {
+    ADD_FAILURE() << "the text has no glyphs";
+    return result;
+  }
+  TextRun run = *first;
+  for (const std::size_t index : missing) {
+    run.glyphs.at(index).glyphIndex = 0;
+  }
+  components::TextDecorationOrigin origin;
+  origin.lines = line;
+  origin.thickness = {TextDecorationThickness::Kind::Length, Lengthd(2)};
+  result.remaining = allowance;
+  result.refused = EmitTextDecorationPaths(run, origin, origin.lines, 1, 20, engine, Transform2d(),
+                                           result.remaining, [&](const Path& path) {
+                                             result.parts.emplace_back(path.points().begin(),
+                                                                       path.points().end());
+                                           });
+  return result;
+}
+
+/// Text on an arc that is about 126 units long.
+std::string TextOnAnArc(std::string_view attributes, std::string_view content) {
+  return "<path id='arc' d='M10 60A40 40 0 0 1 90 60'/><text font-size='20' " +
+         std::string(attributes) + "><textPath href='#arc'>" + std::string(content) +
+         "</textPath></text>";
+}
+
+/// On a curve, the line goes on over a character between two glyphs that the font has no glyph for,
+/// as in text without a path. So the line is the same as if the font had the glyph.
+TEST(TextDecorationStyle, LineOnACurveCoversCharactersWithoutAGlyph) {
+  for (const std::string_view content : {"XXXX", "&#x5d0;&#x5d1;&#x5d2;&#x5d3;"}) {
+    for (const int letterSpacing : {0, 4, -3}) {
+      const std::string body =
+          TextOnAnArc("letter-spacing='" + std::to_string(letterSpacing) + "'", content);
+      for (const TextDecoration line :
+           {TextDecoration::Underline, TextDecoration::Overline, TextDecoration::LineThrough}) {
+        const auto expected = EmitWithoutGlyphs(body, {}, line).parts;
+        ASSERT_THAT(expected, testing::SizeIs(4));
+        for (const std::vector<std::size_t>& missing :
+             {std::vector<std::size_t>{1}, std::vector<std::size_t>{2},
+              std::vector<std::size_t>{1, 2}}) {
+          SCOPED_TRACE(testing::Message() << content << ", letter spacing " << letterSpacing
+                                          << ", line " << static_cast<int>(line) << ", missing "
+                                          << testing::PrintToString(missing));
+          const auto actual = EmitWithoutGlyphs(body, missing, line).parts;
+          ASSERT_THAT(actual, testing::SizeIs(expected.size()));
+          for (std::size_t i = 0; i < expected.size(); ++i) {
+            ASSERT_THAT(actual[i], testing::SizeIs(expected[i].size())) << "part " << i;
+            for (std::size_t j = 0; j < expected[i].size(); ++j) {
+              EXPECT_THAT((actual[i][j] - expected[i][j]).length(), testing::Lt(1e-6))
+                  << "part " << i << ", point " << j;
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+/// Characters that have no part of the line: the ones without a glyph at the start and the end of
+/// the text, as in text without a path, the ones that do not fit on the path, and the ones without
+/// a glyph that `rotate` turns.
+TEST(TextDecorationStyle, LineOnACurveLeavesOutOtherCharactersWithoutAGlyph) {
+  struct Case {
+    std::string_view label;
+    std::string_view attributes;
+    std::vector<std::size_t> missing;
+    std::size_t parts;
+  };
+  const std::vector<Case> cases = {
+      {"at_the_start", "", {0}, 3},
+      {"at_the_end", "", {3}, 3},
+      {"at_both_ends", "", {0, 3}, 2},
+      {"all", "", {0, 1, 2, 3}, 0},
+      // The second character is 130 units from the start, and the third is beside the first again.
+      {"does_not_fit_on_the_path", "dx='0 120 -120'", {}, 3},
+      {"turned", "rotate='30'", {1}, 3},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.label);
+    EXPECT_THAT(EmitWithoutGlyphs(TextOnAnArc(c.attributes, "XXXX"), c.missing).parts,
+                testing::SizeIs(c.parts));
+  }
+}
+
+/// The part of a character without a glyph is charged to the work allowance before it is built.
+TEST(TextDecorationStyle, LineOfACharacterWithoutAGlyphCountsForTheAllowance) {
+  const std::string body = TextOnAnArc("", "XXXX");
+  constexpr std::size_t kAllowance = Path::kMaximumGeometryQueryWork;
+  const auto all = EmitWithoutGlyphs(body, {1});
+  ASSERT_THAT(all.parts, testing::SizeIs(4));
+  EXPECT_THAT(all.refused, testing::IsFalse());
+  const std::size_t work = kAllowance - all.remaining;
+
+  const auto exact = EmitWithoutGlyphs(body, {1}, TextDecoration::Underline, work);
+  EXPECT_THAT(exact.parts, testing::SizeIs(4));
+  EXPECT_THAT(exact.refused, testing::IsFalse());
+  EXPECT_THAT(exact.remaining, testing::Eq(0u));
+
+  const auto tooMuch = EmitWithoutGlyphs(body, {1}, TextDecoration::Underline, work - 1);
+  EXPECT_THAT(tooMuch.parts, testing::SizeIs(3));
+  EXPECT_THAT(tooMuch.refused, testing::IsTrue());
+  EXPECT_THAT(tooMuch.remaining, testing::Eq(0u));
+}
+
+/// A glyph that `rotate` turns on a path turns its part of the line with it. The part ends at the
+/// advance, or at the x coordinate of the next glyph if that is less, as in text without a path.
+TEST(TextDecorationStyle, RotatedGlyphOnAPathTurnsItsPartOfTheLine) {
+  constexpr double kAdvance = 10;
+  constexpr int kGlyphs = 4;
+  for (const int letterSpacing : {0, 6}) {
+    for (const double rotate : {30.0, 90.0, 180.0}) {
+      for (const double degrees : {0.0, 20.0, 45.0, 135.0, -60.0}) {
+        SCOPED_TRACE(testing::Message() << "rotate " << rotate << " on a path at " << degrees
+                                        << " degrees, letter spacing " << letterSpacing);
+        std::ostringstream text;
+        text << SlopedPath(degrees) << "<text font-size='20' rotate='" << rotate
+             << "' letter-spacing='" << letterSpacing
+             << "'><textPath href='#line'>XXXX</textPath></text>";
+        const auto points =
+            LinePoints(text.str(), TextDecoration::Underline, TextDecorationStyle::Solid);
+        ASSERT_THAT(points, testing::SizeIs(kGlyphs));
+        const double toRadians = MathConstants<double>::kDegToRad;
+        const Vector2d step =
+            Transform2d::Rotate(degrees * toRadians).transformVector({kAdvance + letterSpacing, 0});
+        const Transform2d turn = Transform2d::Rotate((degrees + rotate) * toRadians);
+        for (int i = 0; i < kGlyphs; ++i) {
+          const bool nextIsNearer = i + 1 < kGlyphs && step.x > 0;
+          const double length = nextIsNearer ? std::min(kAdvance, step.x) : kAdvance;
+          const std::array<Vector2d, 4> expected = {Vector2d(0, 1), Vector2d(length, 1),
+                                                    Vector2d(length, 3), Vector2d(0, 3)};
+          ASSERT_THAT(points[i], testing::SizeIs(expected.size()));
+          for (std::size_t j = 0; j < expected.size(); ++j) {
+            EXPECT_THAT(
+                (points[i][j] - step * static_cast<double>(i) - turn.transformVector(expected[j]))
+                    .length(),
+                testing::Lt(1e-4))
+                << "glyph " << i << ", point " << j;
+          }
+        }
+      }
+    }
+  }
+}
+
+/// Glyphs beside a turned glyph keep a line without gaps.
+TEST(TextDecorationStyle, LineBesideARotatedGlyphOnASlopedPathHasNoGaps) {
+  const auto points = LinePoints(SlopedPath(45) +
+                                     "<text font-size='20' rotate='0 30 0' letter-spacing='2'>"
+                                     "<textPath href='#line'>XXXX</textPath></text>",
+                                 TextDecoration::Underline, TextDecorationStyle::Solid);
+  std::vector<double> lengths;
+  for (const std::vector<Vector2d>& piece : points) {
+    ASSERT_THAT(piece, testing::SizeIs(4));
+    lengths.push_back((piece[1] - piece[0]).length());
+  }
+  // The turned glyph ends 12 cos 45 units after its start, and the last two share a line.
+  EXPECT_THAT(lengths, testing::ElementsAre(testing::DoubleNear(12, 1e-4),
+                                            testing::DoubleNear(8.485281374, 1e-4),
+                                            testing::DoubleNear(22, 1e-4)));
+}
+
+/// Start and end of each part of a solid line along the text, in the order of the text.
+using LineParts = std::vector<std::pair<double, double>>;
+
+/// Splits the points of solid lines, which are rectangles, into parts.
+/// @param paths Points of each path. @param degrees Angle of the text.
+LineParts PartsAlongText(const std::vector<std::vector<Vector2d>>& paths, double degrees = 0) {
+  const Transform2d textFromLocal =
+      Transform2d::Rotate(-degrees * MathConstants<double>::kDegToRad);
+  LineParts parts;
+  for (const std::vector<Vector2d>& path : paths) {
+    for (std::size_t i = 0; i + 3 < path.size(); i += 4) {
+      parts.emplace_back(textFromLocal.transformPosition(path[i]).x,
+                         textFromLocal.transformPosition(path[i + 1]).x);
+    }
+  }
+  return parts;
+}
+
+/// Moves \p parts so that the first one starts at zero.
+LineParts FromFirstPart(LineParts parts) {
+  const double start = parts.empty() ? 0 : parts.front().first;
+  for (auto& [partStart, partEnd] : parts) {
+    partStart -= start;
+    partEnd -= start;
+  }
+  return parts;
+}
+
+auto PartsAre(const LineParts& expected) {
+  std::vector<testing::Matcher<std::pair<double, double>>> matchers;
+  for (const auto& [start, end] : expected) {
+    matchers.push_back(
+        testing::Pair(testing::DoubleNear(start, 1e-4), testing::DoubleNear(end, 1e-4)));
+  }
+  return testing::ElementsAreArray(matchers);
+}
+
+constexpr std::array<TextDecoration, 3> kAllLines = {
+    TextDecoration::Underline, TextDecoration::Overline, TextDecoration::LineThrough};
+
+/// A line has a gap where `dx` moves a character away from the one before it. Each character is 10
+/// units wide. The gap is only as long as the `dx`, so the spacing before it stays covered.
+TEST(TextDecorationStyle, LineHasAGapWhereDxMovesACharacter) {
+  struct Case {
+    std::string_view label;
+    std::string_view attributes;
+    std::string_view content;
+    LineParts parts;
+  };
+  const std::vector<Case> cases = {
+      {"no_dx", "", "XXXX", {{0, 40}}},
+      {"dx", "dx='0 0 7'", "XXXX", {{0, 20}, {27, 47}}},
+      {"dx_wider_than_a_chunk_gap", "dx='0 0 25'", "XXXX", {{0, 20}, {45, 65}}},
+      {"every_character", "dx='0 3 3 3'", "XXXX", {{0, 10}, {13, 23}, {26, 36}, {39, 49}}},
+      {"first_character", "dx='7'", "XXXX", {{7, 47}}},
+      {"tspan", "", "XX<tspan dx='7'>XX</tspan>", {{0, 20}, {27, 47}}},
+      {"inside_a_tspan", "", "X<tspan dx='0 7'>XXX</tspan>", {{0, 10}, {10, 20}, {27, 47}}},
+      {"letter_spacing", "letter-spacing='5' dx='0 0 7'", "XXXX", {{0, 30}, {37, 62}}},
+      {"word_spacing", "word-spacing='6' dx='0 0 7'", "X XX", {{0, 26}, {33, 53}}},
+      {"character_that_is_not_shown",
+       "dx='0 0 7'",
+       "XX<tspan display='none'>X</tspan>XX",
+       {{0, 20}, {27, 47}}},
+      {"negative_dx", "dx='0 0 -4'", "XXXX", {{0, 36}}},
+      {"negative_dx_and_dx", "dx='0 0 -4 9'", "XXXX", {{0, 26}, {35, 45}}},
+      {"dx_inside_an_overlap", "dx='0 0 -15 3'", "XXXX", {{0, 28}}},
+      {"dx_and_dy", "dx='0 0 7' dy='0 0 5'", "XXXX", {{0, 20}, {27, 47}}},
+      {"dy", "dy='0 0 5'", "XXXX", {{0, 20}, {20, 40}}},
+  };
+  for (const Case& c : cases) {
+    const auto text = [&](std::string_view before, std::string_view after) {
+      return "<text font-size='20' " + std::string(c.attributes) + ">" + std::string(before) +
+             std::string(c.content) + std::string(after) + "</text>";
+    };
+    for (const TextDecoration line : kAllLines) {
+      SCOPED_TRACE(testing::Message() << c.label << ", line " << static_cast<int>(line));
+      EXPECT_THAT(PartsAlongText(LinePoints(text("", ""), line, TextDecorationStyle::Solid)),
+                  PartsAre(c.parts))
+          << "without a path";
+      for (const double degrees : {0.0, 30.0, 135.0}) {
+        EXPECT_THAT(PartsAlongText(LinePoints(SlopedPath(degrees) +
+                                                  text("<textPath href='#line'>", "</textPath>"),
+                                              line, TextDecorationStyle::Solid),
+                                   degrees),
+                    PartsAre(c.parts))
+            << "on a straight path at " << degrees << " degrees";
+      }
+    }
+  }
+}
+
+/// A font with one glyph for "fi" and a combining acute accent that takes no room.
+class LigatureBackend final : public tests::DecorationBackend {
+public:
+  using tests::DecorationBackend::shapeRun;
+  ShapedRun shapeRun(FontHandle font, float size, std::string_view text, size_t begin,
+                     size_t length, bool vertical, FontVariant variant,
+                     bool forceLogicalOrder) const override {
+    ShapedRun run = tests::DecorationBackend::shapeRun(font, size, text, begin, length, vertical,
+                                                       variant, forceLogicalOrder);
+    std::erase_if(run.glyphs, [&](const auto& glyph) {
+      return glyph.cluster > begin && text.substr(glyph.cluster - 1, 2) == "fi";
+    });
+    for (auto& glyph : run.glyphs) {
+      if (text.substr(glyph.cluster, 2) == "\xCC\x81") {
+        glyph.xAdvance = 0;
+      }
+    }
+    return run;
+  }
+};
+
+/// A `dx` at a character that has no place of its own counts at the next character that has one.
+TEST(TextDecorationStyle, DxInsideALigatureOrAtAMarkMovesTheNextCharacter) {
+  for (const std::string_view content : {"XfiXX", "XX&#x301;XX"}) {
+    for (const bool onPath : {false, true}) {
+      SCOPED_TRACE(testing::Message() << content << (onPath ? " on a path" : ""));
+      const std::string inner =
+          onPath ? "<textPath href='#line'>" + std::string(content) + "</textPath>"
+                 : std::string(content);
+      SVGDocument document = DecorationDocument(SlopedPath(0) + "<text font-size='20' dx='0 0 7'>" +
+                                                inner + "</text>");
+      auto& registry = document.registry();
+      auto& fonts = registry.ctx().get<FontManager>();
+      registry.ctx().erase<TextEngine>();
+      registry.ctx().emplace<TextEngine>(fonts, registry, std::make_unique<LigatureBackend>());
+      EXPECT_THAT(PartsAlongText(
+                      LinePoints(document, TextDecoration::Underline, TextDecorationStyle::Solid)),
+                  PartsAre({{0, 20}, {27, 47}}));
+    }
+  }
+}
+
+/// `x` starts a text chunk, which a line joins over a gap of up to half the font size. A `dx` at
+/// the same character does not change that.
+TEST(TextDecorationStyle, DxAtATextChunkKeepsTheRuleForChunks) {
+  const auto parts = [](std::string_view attributes) {
+    return PartsAlongText(
+        LinePoints("<text font-size='20' " + std::string(attributes) + ">XXXX</text>",
+                   TextDecoration::Underline, TextDecorationStyle::Solid));
+  };
+  EXPECT_THAT(parts("x='0 10 29'"), PartsAre({{0, 49}}));
+  EXPECT_THAT(parts("x='0 10 25' dx='0 0 4'"), PartsAre({{0, 49}}));
+  EXPECT_THAT(parts("x='0 10 31'"), PartsAre({{0, 20}, {31, 51}}));
+}
+
+/// `dx` moves all later characters of the text too. In right-to-left text these are to the left. So
+/// a positive `dx` moves them over the characters before them, and a negative one opens the gap. On
+/// a path, `dx` is a distance along the path before the character.
+TEST(TextDecorationStyle, LineOfRightToLeftTextHasAGapWhereDxOpensOne) {
+  struct Case {
+    std::string_view dx;
+    LineParts flat;
+    LineParts onPath;
+  };
+  const std::vector<Case> cases = {
+      {"0 0 7", {{0, 33}}, {{0, 10}, {17, 47}}},
+      {"0 0 -7", {{0, 20}, {27, 47}}, {{0, 33}}},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.dx);
+    const auto text = [&](std::string_view before, std::string_view after) {
+      return "<text font-size='20' dx='" + std::string(c.dx) + "'>" + std::string(before) +
+             "&#x5d0;&#x5d1;&#x5d2;&#x5d3;" + std::string(after) + "</text>";
+    };
+    EXPECT_THAT(FromFirstPart(PartsAlongText(LinePoints(text("", ""), TextDecoration::Underline,
+                                                        TextDecorationStyle::Solid))),
+                PartsAre(c.flat));
+    for (const double degrees : {0.0, 30.0}) {
+      EXPECT_THAT(
+          FromFirstPart(PartsAlongText(
+              LinePoints(SlopedPath(degrees) + text("<textPath href='#line'>", "</textPath>"),
+                         TextDecoration::Underline, TextDecorationStyle::Solid),
+              degrees)),
+          PartsAre(c.onPath))
+          << "on a straight path at " << degrees << " degrees";
+    }
+  }
+}
+
+/// In vertical text, `dx` moves characters across the line. So the line goes on beside the first
+/// part. `dy` moves them along the line, which goes on over the distance.
+TEST(TextDecorationStyle, LineOfVerticalTextWithDxAndDy) {
+  const auto bounds = [](std::string_view attributes) {
+    std::vector<Box2d> result;
+    for (const std::vector<Vector2d>& path :
+         LinePoints("<text font-size='20' writing-mode='vertical-rl' " + std::string(attributes) +
+                        ">XXXX</text>",
+                    TextDecoration::LineThrough, TextDecorationStyle::Solid)) {
+      Box2d box = Box2d::CreateEmpty(path.at(0));
+      for (const Vector2d& point : path) {
+        box.addPoint(point);
+      }
+      result.push_back(box);
+    }
+    return result;
+  };
+  const auto across = bounds("dx='0 0 7'");
+  ASSERT_THAT(across, testing::SizeIs(2));
+  EXPECT_THAT(across[0].topLeft.y, testing::DoubleNear(0, 1e-4));
+  EXPECT_THAT(across[0].bottomRight.y, testing::DoubleNear(20, 1e-4));
+  EXPECT_THAT(across[1].topLeft.y, testing::DoubleNear(20, 1e-4));
+  EXPECT_THAT(across[1].bottomRight.y, testing::DoubleNear(40, 1e-4));
+  EXPECT_THAT(across[1].topLeft.x - across[0].topLeft.x, testing::DoubleNear(7, 1e-4));
+
+  const auto along = bounds("dy='0 0 7'");
+  ASSERT_THAT(along, testing::SizeIs(1));
+  EXPECT_THAT(along[0].topLeft.y, testing::DoubleNear(0, 1e-4));
+  EXPECT_THAT(along[0].bottomRight.y, testing::DoubleNear(47, 1e-4));
+}
+
+/// Dashes, dots and waves start again after the gap, as they do at the start of a line.
+TEST(TextDecorationStyle, PatternOfALineStartsAgainAfterDx) {
+  const auto points = [](std::string_view attributes, std::string_view content,
+                         TextDecorationStyle style) {
+    std::vector<Vector2d> result;
+    for (const std::vector<Vector2d>& path :
+         LinePoints("<text font-size='20' " + std::string(attributes) + ">" + std::string(content) +
+                        "</text>",
+                    TextDecoration::Underline, style)) {
+      result.insert(result.end(), path.begin(), path.end());
+    }
+    return result;
+  };
+  for (const TextDecorationStyle style : {TextDecorationStyle::Double, TextDecorationStyle::Dashed,
+                                          TextDecorationStyle::Dotted, TextDecorationStyle::Wavy}) {
+    SCOPED_TRACE(static_cast<int>(style));
+    std::vector<Vector2d> expected = points("", "XX", style);
+    for (const Vector2d& point : points("x='27'", "XX", style)) {
+      expected.push_back(point);
+    }
+    const std::vector<Vector2d> actual = points("dx='0 0 7'", "XXXX", style);
+    ASSERT_THAT(actual, testing::SizeIs(expected.size()));
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+      EXPECT_THAT((actual[i] - expected[i]).length(), testing::Lt(1e-4)) << "point " << i;
+    }
+  }
+}
+
+/// A curve has a gap at `dx` too. A negative `dx` shortens the part before it, so that the two
+/// parts do not overlap.
+TEST(TextDecorationStyle, LineOnACurveWithDx) {
+  struct Case {
+    std::string_view attributes;
+    std::vector<double> lengths;
+  };
+  const std::vector<Case> cases = {
+      {"dx='0 0 7'", {10, 10, 10, 10}},
+      {"dx='0 0 7' letter-spacing='4'", {14, 14, 14, 10}},
+      {"dx='0 0 -4'", {10, 6, 10, 10}},
+      {"dx='0 0 -15'", {10, 10, 10, 10}},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.attributes);
+    std::vector<double> lengths;
+    for (const auto& part : EmitWithoutGlyphs(TextOnAnArc(c.attributes, "XXXX"), {}).parts) {
+      ASSERT_THAT(part, testing::SizeIs(4));
+      lengths.push_back((part[1] - part[0]).length());
+    }
+    EXPECT_THAT(lengths, testing::Pointwise(testing::DoubleNear(1e-4), c.lengths));
+  }
+}
+
+/// A character without a glyph keeps its part of the line between two glyphs when `dx` moves it.
+TEST(TextDecorationStyle, LineWithDxBeforeACharacterWithoutAGlyph) {
+  const std::string text = "<text font-size='20' dx='0 0 7'>XXXX</text>";
+  EXPECT_THAT(PartsAlongText(EmitWithoutGlyphs(text, {2}).parts), PartsAre({{0, 20}, {27, 47}}));
+  EXPECT_THAT(PartsAlongText(EmitWithoutGlyphs(text, {2, 3}).parts), PartsAre({{0, 20}}));
+}
+
+/// Each part is charged to the work allowance before any is built.
+TEST(TextDecorationStyle, LinePartsBetweenGapsCountForTheAllowance) {
+  const std::string text = "<text font-size='20' dx='0 3 3 3'>XXXX</text>";
+  constexpr std::size_t kAllowance = Path::kMaximumGeometryQueryWork;
+  const auto all = EmitWithoutGlyphs(text, {});
+  ASSERT_THAT(PartsAlongText(all.parts), testing::SizeIs(4));
+  const std::size_t work = kAllowance - all.remaining;
+  const auto whole = EmitWithoutGlyphs("<text font-size='20'>XXXX</text>", {});
+  // The glyphs cost the same in both texts. Each of the three further parts adds the four points of
+  // its bar.
+  EXPECT_THAT(work, testing::Eq(kAllowance - whole.remaining + 3 * 4));
+
+  const auto exact = EmitWithoutGlyphs(text, {}, TextDecoration::Underline, work);
+  EXPECT_THAT(PartsAlongText(exact.parts), testing::SizeIs(4));
+  EXPECT_THAT(exact.refused, testing::IsFalse());
+
+  const auto tooMuch = EmitWithoutGlyphs(text, {}, TextDecoration::Underline, work - 1);
+  EXPECT_THAT(tooMuch.parts, testing::IsEmpty());
+  EXPECT_THAT(tooMuch.refused, testing::IsTrue());
+  EXPECT_THAT(tooMuch.remaining, testing::Eq(0u));
+}
+
+/// The pictures of a text with `dx`, without a path and on a straight one. With a negative `dx`, a
+/// translucent line has one tone.
+TEST(TextDecorationStyle, PictureOfALineWithDx) {
+  struct Case {
+    std::string_view label;
+    std::string_view dx;
+    std::array<int, 4> glyphs;
+    std::string_view lineParts;
+  };
+  constexpr Case kCases[] = {
+      {"dx_gap", "0 0 7", {10, 20, 37, 47}, "M10 41H30V43H10ZM37 41H57V43H37Z"},
+      {"dx_overlap", "0 0 -4", {10, 20, 26, 36}, "M10 41H46V43H10Z"},
+  };
+  for (const Case& c : kCases) {
+    std::string expected =
+        "<path fill='red' fill-opacity='0.5' d='" + std::string(c.lineParts) + "'/>";
+    for (const int x : c.glyphs) {
+      expected += "<rect fill='red' fill-opacity='0.5' x='" + std::to_string(x) +
+                  "' y='38' width='1' height='2'/>";
+    }
+    const std::string attributes =
+        "font-size='20' fill='red' fill-opacity='0.5' dx='" + std::string(c.dx) +
+        "' style='text-decoration:underline;text-decoration-thickness:2px'";
+    editor::tests::CompareBitmapToBitmap(
+        RenderDecorationScene("<text x='10' y='40' " + attributes + ">XXXX</text>"),
+        RenderDecorationScene(expected), std::string(c.label),
+        editor::tests::PixelmatchIdentityParams());
+    editor::tests::CompareBitmapToBitmap(
+        RenderDecorationScene("<path id='p' fill='none' d='M10 40H90'/><text " + attributes +
+                              "><textPath href='#p'>XXXX</textPath></text>"),
+        RenderDecorationScene(expected), std::string(c.label) + "_on_a_path",
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// The underline of a text on a sloped path looks like one bar, turned with the path, that is as
+/// long as the text.
+TEST(TextDecorationStyle, UnderlineOnASlopedPathHasNoGaps) {
+  for (const double degrees : {20.0, 45.0, 90.0, 135.0, 180.0, -60.0}) {
+    SCOPED_TRACE(degrees);
+    const auto scene = [&](std::string_view bar, std::string_view style) {
+      return RenderDecorationScene(
+          "<g transform='translate(50.3 50.2)'>" + SlopedPath(degrees) + std::string(bar) +
+          "<text font-size='20' fill='red' letter-spacing='2' style='" + std::string(style) +
+          "'><textPath href='#line'>XXXX</textPath></text></g>");
+    };
+    // The text is 46 units long: four advances of 10 units with 2 units between them.
+    const Transform2d turn = Transform2d::Rotate(degrees * MathConstants<double>::kDegToRad);
+    std::ostringstream bar;
+    bar << std::setprecision(17) << "<path fill='red' d='";
+    char command = 'M';
+    for (const Vector2d& corner :
+         {Vector2d(0, 0), Vector2d(46, 0), Vector2d(46, 4), Vector2d(0, 4)}) {
+      const Vector2d point = turn.transformPosition(corner);
+      bar << command << point.x << " " << point.y;
+      command = 'L';
+    }
+    bar << "Z'/>";
+    editor::tests::CompareBitmapToBitmap(
+        scene("", "text-decoration:underline;text-decoration-thickness:4px"), scene(bar.str(), ""),
+        "underline_at_" + std::to_string(static_cast<int>(degrees)) + "_degrees",
+        editor::tests::PixelmatchIdentityParams());
   }
 }
 

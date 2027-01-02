@@ -4,7 +4,6 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -13,6 +12,7 @@
 
 #include "donner/base/StringUtils.h"
 #include "donner/script/DomCall.h"
+#include "donner/script/DomIndexes.h"
 #include "donner/svg/AttributeTokenList.h"
 #include "donner/svg/SVGElement.h"
 
@@ -185,143 +185,6 @@ JSValue SetText(DomCall& call) {
   return value ? call.writeAttribute(list->element, list->attribute, *value) : JS_EXCEPTION;
 }
 
-/**
- * Convert the name of a property to an array index, which is less than 2^32 - 1.
- *
- * @param context Context of the engine.
- * @param property Name of the property.
- * @param[out] index The index.
- * @return 1 if the name is an index, 0 if not, or -1 after throwing.
- */
-int ToIndex(JSContext* context, JSAtom property, std::uint32_t& index) {
-  const JSValue name = JS_AtomToValue(context, property);
-  if (!JS_IsString(name)) {
-    JS_FreeValue(context, name);
-    return JS_IsException(name) ? -1 : 0;
-  }
-  const int status = JS_ToUint32(context, &index, name);
-  JS_FreeValue(context, name);
-  const JSAtom atom = status == 0 ? JS_NewAtomUInt32(context, index) : JS_ATOM_NULL;
-  if (atom == JS_ATOM_NULL) {
-    return -1;
-  }
-  JS_FreeAtom(context, atom);
-  // INVARIANT: Equal names have equal atoms, so this refuses a name such as `length` or `01`.
-  return atom == property && index != std::numeric_limits<std::uint32_t>::max() ? 1 : 0;
-}
-
-/**
- * Get a property of a list whose name is an index.
- *
- * @param context Context of the engine.
- * @param[out] descriptor The property, or null if only its existence matters.
- * @param object The list.
- * @param property Name of the property.
- * @return 1 if there is such a property, 0 if not, or -1 after throwing.
- */
-int GetIndexedToken(JSContext* context, JSPropertyDescriptor* descriptor, JSValueConst object,
-                    JSAtom property) {
-  std::uint32_t index = 0;
-  if (const int status = ToIndex(context, property, index); status != 1) {
-    return status;
-  }
-  JSValue argument = JS_NewUint32(context, index);
-  const JSValue token = DomCall::Invoke<&TokenAt>(context, object, 1, &argument);
-  if (JS_IsException(token) || JS_IsNull(token)) {
-    return JS_IsException(token) ? -1 : 0;
-  }
-  if (descriptor == nullptr) {
-    JS_FreeValue(context, token);
-    return 1;
-  }
-  *descriptor = {
-      .flags = JS_PROP_CONFIGURABLE | JS_PROP_ENUMERABLE,
-      .value = token,
-      .getter = JS_UNDEFINED,
-      .setter = JS_UNDEFINED,
-  };
-  return 1;
-}
-
-/**
- * List the properties whose names are indexes.
- *
- * @param context Context of the engine.
- * @param[out] names The names. The engine frees them.
- * @param[out] count Number of names.
- * @param object The list.
- * @return 0, or -1 after throwing.
- */
-int ListIndexes(JSContext* context, JSPropertyEnum** names, std::uint32_t* count,
-                JSValueConst object) {
-  const JSValue length = DomCall::Invoke<&TokenCount>(context, object, 0, nullptr);
-  std::uint32_t size = 0;
-  if (JS_IsException(length) || JS_ToUint32(context, &size, length) < 0) {
-    return -1;
-  }
-  auto* const indexes = static_cast<JSPropertyEnum*>(
-      js_malloc(context, sizeof(JSPropertyEnum) * std::max<std::size_t>(size, 1)));
-  if (indexes == nullptr) {
-    return -1;
-  }
-  for (std::uint32_t i = 0; i < size; ++i) {
-    indexes[i] = {.is_enumerable = true, .atom = JS_NewAtomUInt32(context, i)};
-    if (indexes[i].atom == JS_ATOM_NULL) {
-      JS_FreePropertyEnum(context, indexes, i);
-      return -1;
-    }
-  }
-  *names = indexes;
-  *count = size;
-  return 0;
-}
-
-/// Delete a property that is not an ordinary one. Returns 0 if it is a name of the list, which
-/// stays, 1 if there is no such property, or -1 after throwing.
-int DeleteIndexedToken(JSContext* context, JSValueConst object, JSAtom property) {
-  const int exists = GetIndexedToken(context, nullptr, object, property);
-  return exists < 0 ? -1 : 1 - exists;
-}
-
-/**
- * Refuse to define a property. Only the engine can tell whether the running code is in strict mode,
- * where a refused assignment throws. So this defines the property on an object that cannot have new
- * ones.
- *
- * @param context Context of the engine.
- * @param property Name of the property.
- * @param flags Flags of the engine, which tell whether to throw.
- * @return 0, or -1 after throwing.
- */
-int RefuseProperty(JSContext* context, JSAtom property, int flags) {
-  const JSValue object = JS_NewObject(context);
-  if (JS_IsException(object)) {
-    return -1;
-  }
-  const int status = JS_PreventExtensions(context, object) < 0
-                         ? -1
-                         : JS_DefineProperty(context, object, property, JS_UNDEFINED, JS_UNDEFINED,
-                                             JS_UNDEFINED, flags);
-  JS_FreeValue(context, object);
-  return status;
-}
-
-/// Define a property, unless its name is an index. Assigning to a property that does not exist
-/// calls this too. The parameters are those of `JS_DefineProperty`. Returns 1 if the property is
-/// defined, 0 if not, or -1 after throwing.
-// SPEC: https://webidl.spec.whatwg.org/#legacy-platform-object-defineownproperty for an interface
-// without a setter.
-int DefineUnlessIndex(JSContext* context, JSValueConst object, JSAtom property, JSValueConst value,
-                      JSValueConst getter, JSValueConst setter, int flags) {
-  std::uint32_t index = 0;
-  const int status = ToIndex(context, property, index);
-  if (status != 0) {
-    return status < 0 ? -1 : RefuseProperty(context, property, flags);
-  }
-  return JS_DefineProperty(context, object, property, value, getter, setter,
-                           flags | JS_PROP_NO_EXOTIC);
-}
-
 constexpr std::array kElementMembers = {
     WritableProperty<&GetClassList, &SetClassList>("classList"),
 };
@@ -347,13 +210,7 @@ void AddTokenListFunctions(ClassBuilder& builder, JSValueConst element) {
 }
 
 JSClassExoticMethods& TokenListIndexes() {
-  static JSClassExoticMethods methods = {
-      .get_own_property = &GetIndexedToken,
-      .get_own_property_names = &ListIndexes,
-      .delete_property = &DeleteIndexedToken,
-      .define_own_property = &DefineUnlessIndex,
-  };
-  return methods;
+  return IndexProperties<&TokenAt, &TokenCount>();
 }
 
 }  // namespace donner::script

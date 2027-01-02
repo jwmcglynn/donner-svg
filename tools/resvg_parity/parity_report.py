@@ -2131,8 +2131,8 @@ def referenced_goldens(report: dict[str, object]) -> list[str]:
     return sorted(paths)
 
 
-def _golden_table_rows(readme: str) -> tuple[list[str], list[str]]:
-    """Return the digest section's table rows and every table row in the README."""
+def _golden_table_rows(readme: str) -> tuple[list[str], list[str], list[str]]:
+    """Return digest-table rows, all lines outside that section, and table rows outside it."""
 
     lines = readme.splitlines()
     if lines.count(GOLDEN_DIGEST_HEADING) != 1:
@@ -2140,12 +2140,18 @@ def _golden_table_rows(readme: str) -> tuple[list[str], list[str]]:
     start = lines.index(GOLDEN_DIGEST_HEADING) + 1
     end = next((index for index in range(start, len(lines)) if lines[index].startswith("## ")),
                len(lines))
-    rows = [line for line in lines if line.lstrip().startswith("|")]
-    return [line for line in lines[start:end] if line.lstrip().startswith("|")], rows
+    digest_rows = [line for line in lines[start:end] if line.lstrip().startswith("|")]
+    outside_lines = lines[:start - 1] + lines[end:]
+    outside_table_rows = [line for line in outside_lines if line.lstrip().startswith("|")]
+    return digest_rows, outside_lines, outside_table_rows
 
 
 def _golden_digest_violation(
-    golden: str, repo_root: Path, digest_rows: list[str], rows: list[str]
+    golden: str,
+    repo_root: Path,
+    digest_rows: list[str],
+    outside_shas: set[str],
+    outside_table_rows: list[str],
 ) -> str | None:
     path = Path(golden)
     if ".." in path.parts or "." in path.parts or path.is_absolute():
@@ -2157,11 +2163,24 @@ def _golden_digest_violation(
     except OSError:
         return f"{golden}: referenced golden file is missing"
     token = f"`{path.relative_to(GOLDEN_ROOT).as_posix()}`"
-    if not any(token in row and digest in _SHA256.findall(row) for row in digest_rows):
+    matching_rows = [row for row in digest_rows if token in row]
+    if not matching_rows:
         return (f"{golden}: no row in the {GOLDEN_README} {GOLDEN_DIGEST_HEADING!r} table names "
                 f"it with its SHA-256 {digest}")
-    if any(token in row and digest not in _SHA256.findall(row) for row in rows):
-        return f"{golden}: a {GOLDEN_README} row names it without its current SHA-256 {digest}"
+    if len(matching_rows) > 1:
+        return (f"{golden}: has {len(matching_rows)} rows in the {GOLDEN_README} "
+                f"{GOLDEN_DIGEST_HEADING!r} table; keep one")
+    row_digests = _SHA256.findall(matching_rows[0])
+    if digest not in row_digests:
+        expected = ", ".join(row_digests) if row_digests else "none"
+        return (f"{golden}: {GOLDEN_README} {GOLDEN_DIGEST_HEADING!r} row expects SHA-256 "
+                f"{expected}, actual {digest}")
+    if digest in outside_shas:
+        return (f"{golden}: its SHA-256 {digest} also appears outside the {GOLDEN_README} "
+                f"{GOLDEN_DIGEST_HEADING!r} table")
+    if any(token in row and _SHA256.search(row) for row in outside_table_rows):
+        return (f"{golden}: a {GOLDEN_README} row outside {GOLDEN_DIGEST_HEADING!r} names it "
+                "with a SHA-256")
     return None
 
 
@@ -2208,21 +2227,24 @@ def quantized_goldens(repo_root: Path) -> frozenset[str]:
 
 
 def golden_documentation_violations(report: dict[str, object], repo_root: Path) -> list[str]:
-    """Return referenced goldens that the golden README does not list with their SHA-256.
+    """Return referenced goldens that violate the single-digest-table rule in the golden README.
 
-    Each referenced golden needs a row in the README's digest table that names its path relative
-    to the golden directory in backticks, such as `geode/name.png` in backticks, and gives the
-    committed file's SHA-256. Any other table row in the README that names the golden must carry
-    the same digest, so a regenerated file cannot keep a stale entry anywhere.
+    Each referenced golden needs exactly one row in the README's digest table naming its path
+    relative to the golden directory in backticks and giving the committed file's SHA-256. Its
+    SHA-256 may not appear anywhere outside that table, and no table row outside that section may
+    name it with a SHA-256.
     """
 
     try:
         readme = (repo_root / GOLDEN_README).read_text(encoding="utf-8")
     except OSError as error:
         raise ParityReportError(f"cannot read golden README: {error}") from error
-    digest_rows, rows = _golden_table_rows(readme)
-    violations = (_golden_digest_violation(golden, repo_root, digest_rows, rows)
-                  for golden in referenced_goldens(report))
+    digest_rows, outside_lines, outside_table_rows = _golden_table_rows(readme)
+    outside_shas = {match for line in outside_lines for match in _SHA256.findall(line)}
+    violations = (
+        _golden_digest_violation(golden, repo_root, digest_rows, outside_shas, outside_table_rows)
+        for golden in referenced_goldens(report)
+    )
     return [violation for violation in violations if violation]
 
 

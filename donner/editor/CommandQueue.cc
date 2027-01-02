@@ -1,9 +1,7 @@
 #include "donner/editor/CommandQueue.h"
 
 #include <algorithm>
-#include <map>
 #include <string>
-#include <tuple>
 #include <unordered_map>
 #include <utility>
 
@@ -17,22 +15,31 @@ bool IsStructuralReplace(EditorCommand::Kind kind) {
   return kind == EditorCommand::Kind::ReplaceDocument;
 }
 
-/// Coalescing key for attribute commands: the element plus the attribute's qualified name.
-using AttributeSlotKey = std::tuple<Entity, std::string, std::string>;
-
-AttributeSlotKey AttributeSlotKeyFor(const EditorCommand& command) {
-  return AttributeSlotKey(command.element->entity(), command.attributeNamespacePrefix,
-                          command.attributeName);
-}
-
-void StopAttributeCoalescingAtRemoval(const EditorCommand& command,
-                                      std::map<AttributeSlotKey, std::size_t>& attributeSlots) {
-  if (command.kind == EditorCommand::Kind::RemoveAttribute && command.element.has_value()) {
-    attributeSlots.erase(AttributeSlotKeyFor(command));
-  }
-}
-
 }  // namespace
+
+void CommandQueue::push(EditorCommand command) {
+  if (IsStructuralReplace(command.kind)) {
+    replaceableAttributes_.clear();
+  } else if (command.element.has_value() &&
+             (command.kind == EditorCommand::Kind::SetAttribute ||
+              command.kind == EditorCommand::Kind::RemoveAttribute)) {
+    // INVARIANT: The entity is only a key here and is not looked up. `href` and `xlink:href` are
+    // distinct.
+    AttributeKey key(command.element->entity(), command.attributeNamespacePrefix,
+                     command.attributeName);
+    if (command.kind == EditorCommand::Kind::RemoveAttribute) {
+      replaceableAttributes_.erase(key);
+    } else {
+      const auto [queued, inserted] =
+          replaceableAttributes_.try_emplace(std::move(key), pending_.size());
+      if (!inserted) {
+        pending_[queued->second] = std::move(command);
+        return;
+      }
+    }
+  }
+  pending_.push_back(std::move(command));
+}
 
 std::optional<std::string> CommandQueue::pendingStyleAttribute(
     const svg::SVGElement& element) const {
@@ -56,6 +63,7 @@ std::optional<std::string> CommandQueue::pendingStyleAttribute(
 
 std::uint64_t CommandQueue::split() {
   const std::uint64_t position = endPosition();
+  replaceableAttributes_.clear();
   if (splits_.empty() || splits_.back() != position) {
     splits_.push_back(position);
   }
@@ -63,6 +71,7 @@ std::uint64_t CommandQueue::split() {
 }
 
 void CommandQueue::dropFrom(std::uint64_t position) {
+  replaceableAttributes_.clear();
   const std::size_t kept = position > firstPosition_
                                ? static_cast<std::size_t>(std::min<std::uint64_t>(
                                      position - firstPosition_, pending_.size()))
@@ -99,36 +108,22 @@ CommandQueue::FlushResult CommandQueue::flush() {
   // order across elements stays. The entity is only a key here and is not looked up.
   std::unordered_map<Entity, std::size_t> setTransformSlot;
 
-  // INVARIANT: SetAttribute collapses in the same way, by element and qualified attribute name.
-  // `href` and `xlink:href` are distinct.
-  std::map<AttributeSlotKey, std::size_t> setAttributeSlot;
-
   auto split = splits_.begin();
   const auto passSplitsBefore = [&](std::size_t index) {
     for (; split != splits_.end() && *split <= firstPosition_ + index; ++split) {
       result.splits.push_back(
           Split{.position = *split, .commandIndex = result.effectiveCommands.size()});
       setTransformSlot.clear();
-      setAttributeSlot.clear();
     }
   };
 
   for (std::size_t i = startIndex; i < pending_.size(); ++i) {
     passSplitsBefore(i);
     EditorCommand& cmd = pending_[i];
-    StopAttributeCoalescingAtRemoval(cmd, setAttributeSlot);
 
     if (cmd.kind == EditorCommand::Kind::SetTransform && cmd.element.has_value()) {
       const Entity key = cmd.element->entity();
       auto [it, inserted] = setTransformSlot.try_emplace(key, result.effectiveCommands.size());
-      if (inserted) {
-        result.effectiveCommands.push_back(std::move(cmd));
-      } else {
-        result.effectiveCommands[it->second] = std::move(cmd);
-      }
-    } else if (cmd.kind == EditorCommand::Kind::SetAttribute && cmd.element.has_value()) {
-      auto [it, inserted] =
-          setAttributeSlot.try_emplace(AttributeSlotKeyFor(cmd), result.effectiveCommands.size());
       if (inserted) {
         result.effectiveCommands.push_back(std::move(cmd));
       } else {
@@ -143,6 +138,7 @@ CommandQueue::FlushResult CommandQueue::flush() {
   firstPosition_ = endPosition();
   pending_.clear();
   splits_.clear();
+  replaceableAttributes_.clear();
   return result;
 }
 

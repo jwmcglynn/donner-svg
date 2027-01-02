@@ -267,8 +267,7 @@ limits animation for untrusted content:
 | `SecureStatic`                 | Never applies (images stay on frame 0) | Rejected                             |
 
 SVG documents loaded through `<image>` are parsed in `SecureStatic` mode, so they render their
-static content (including frame 0 of any nested animated image), unless the host replaces
-`SVGDocument::Settings::svgParseCallback` with its own parser callback.
+static content (including frame 0 of any nested animated image).
 
 The complete program, `examples/svg_animation.cc`, checks declarative animation events, restart,
 and animated GIF playback; run it with `bazel run //examples:svg_animation`.

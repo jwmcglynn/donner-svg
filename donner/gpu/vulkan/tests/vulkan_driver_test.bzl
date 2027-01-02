@@ -18,6 +18,7 @@ def vulkan_driver_test(name, srcs, deps, env, target_compatible_with, size = "sm
         size = size,
         srcs = srcs,
         env = env,
+        opens_gpu_device = True,
         tags = ["manual"],
         target_compatible_with = target_compatible_with,
         deps = deps,

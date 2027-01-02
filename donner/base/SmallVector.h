@@ -153,24 +153,14 @@ public:
    *
    * @param value The value to add.
    */
-  void push_back(const T& value) {
-    ensureCapacity(size_ + 1);
-
-    new (data() + size_) T(value);
-    ++size_;
-  }
+  void push_back(const T& value) { emplace_back(value); }
 
   /**
    * Adds an element to the end of the vector by move.
    *
    * @param value The value to move-add.
    */
-  void push_back(T&& value) {
-    ensureCapacity(size_ + 1);
-
-    new (data() + size_) T(std::move(value));
-    ++size_;
-  }
+  void push_back(T&& value) { emplace_back(std::move(value)); }
 
   /**
    * Ensures capacity for at least \p minCapacity elements without changing \ref size().
@@ -183,14 +173,22 @@ public:
    * Constructs an element in-place at the end of the vector.
    *
    * @tparam Args Types of the arguments to forward to the constructor.
-   * @param args Arguments to forward to the constructor of the element.
+   * @param args Arguments to forward to the constructor of the element. They can refer to elements
+   * of this vector.
    * @return Reference to the constructed element.
    */
   template <typename... Args>
   T& emplace_back(Args&&... args) {
-    ensureCapacity(size_ + 1);
-
-    new (data() + size_) T(std::forward<Args>(args)...);
+    if (size_ < capacity_) {
+      new (data() + size_) T(std::forward<Args>(args)...);
+    } else {
+      // INVARIANT: The new element is constructed while the old elements are still in place,
+      // because an argument can refer to one of them.
+      const std::size_t newCapacity = grownCapacity(size_ + 1);
+      T* newData = allocateHeap(newCapacity);
+      new (newData + size_) T(std::forward<Args>(args)...);
+      moveToHeap(newData, newCapacity);
+    }
     ++size_;
     return data()[size_ - 1];
   }
@@ -211,26 +209,22 @@ public:
    * Inserts an element at the specified position.
    *
    * @param pos Iterator to the position where the element will be inserted.
-   * @param value The value to insert.
+   * @param value The value to insert. It can be an element of this vector.
    * @return Iterator to the inserted element.
    */
-  iterator insert(const_iterator pos, const T& value) {
-    const size_t index = openGap(pos);
-    new (data() + index) T(value);
-    ++size_;
-    return begin() + index;
-  }
+  iterator insert(const_iterator pos, const T& value) { return insert(pos, T(value)); }
 
   /**
    * Moves an element into the specified position.
    *
    * @param pos Iterator to the position where the element will be inserted.
-   * @param value The value to move from.
+   * @param value The value to move from. It can be an element of this vector.
    * @return Iterator to the inserted element.
    */
   iterator insert(const_iterator pos, T&& value) {
+    T movedValue(std::move(value));
     const size_t index = openGap(pos);
-    new (data() + index) T(std::move(value));
+    new (data() + index) T(std::move(movedValue));
     ++size_;
     return begin() + index;
   }
@@ -464,11 +458,20 @@ private:
       return;
     }
 
-    const std::size_t doubled =
-        capacity_ <= std::numeric_limits<std::size_t>::max() / 2 ? capacity_ * 2 : newCapacity;
-    const std::size_t newCapacityAdjusted = std::max(doubled, newCapacity);
-    T* newData = allocateHeap(newCapacityAdjusted);
+    const std::size_t newCapacityAdjusted = grownCapacity(newCapacity);
+    moveToHeap(allocateHeap(newCapacityAdjusted), newCapacityAdjusted);
+  }
 
+  /// Returns the capacity to allocate when at least \p minCapacity elements are needed.
+  std::size_t grownCapacity(std::size_t minCapacity) const {
+    const std::size_t doubled =
+        capacity_ <= std::numeric_limits<std::size_t>::max() / 2 ? capacity_ * 2 : minCapacity;
+    return std::max(doubled, minCapacity);
+  }
+
+  /// Moves all elements to \p newData, which has room for \p newCapacity elements, and makes it the
+  /// storage of this vector.
+  void moveToHeap(T* newData, std::size_t newCapacity) {
     T* oldData = isLong_ ? data_.longData : shortDataPtr(0);
     for (std::size_t i = 0; i < size_; ++i) {
       new (newData + i) T(std::move(oldData[i]));
@@ -484,7 +487,7 @@ private:
 
     data_.longData = newData;
     isLong_ = true;
-    capacity_ = newCapacityAdjusted;
+    capacity_ = newCapacity;
   }
 
   std::size_t size_;      //!< Number of elements in the vector.

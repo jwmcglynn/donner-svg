@@ -16,6 +16,8 @@
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/SVGElement.h"
+#include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/tests/RendererTestBackend.h"
@@ -27,6 +29,7 @@ namespace {
 
 using editor::tests::CompareBitmapToBitmap;
 using editor::tests::PixelmatchIdentityParams;
+using testing::Eq;
 
 /// Parses a 32x32 document that holds \p content.
 SVGDocument Parse(std::string_view content) {
@@ -287,6 +290,55 @@ TEST(NestingLimitFallbackTests, PatternPastTheLimitUsesItsFallback) {
       Draw(Define(Kind::Pattern, "end", Square("red")) +
            Chain(Kind::Pattern, "c", 64, Square("url(#end) green")) + Use(Kind::Pattern, "c")),
       Draw(Square("green")), "fallback", PixelmatchIdentityParams());
+}
+
+/// A white square with two mask layers. Each has a `<mask>` with a white square of its own.
+std::string SquareWithTwoMasks() {
+  std::string result;
+  for (const std::string_view name : {"a", "b"}) {
+    result += Define(Kind::Mask, std::string(name),
+                     "<rect class=\"maskContent\" width=\"64\" height=\"64\" fill=\"white\"/>");
+  }
+  return result +
+         "<rect width=\"64\" height=\"64\" fill=\"white\" style=\"mask: url(#a), url(#b)\"/>";
+}
+
+/// Draws \p document and returns how many squares in the masks of \ref SquareWithTwoMasks the
+/// renderer got.
+int CountMaskContent(SVGDocument document) {
+  Renderer renderer;
+  renderer.draw(document);
+  int count = 0;
+  for (const auto& [entity, instance] :
+       document.registry().view<const components::RenderingInstanceComponent>().each()) {
+    for (SVGElement square : document.querySelectorAll(".maskContent")) {
+      count += static_cast<int>(square.unsafeEntityHandle().entity() == instance.dataEntity);
+    }
+  }
+  return count;
+}
+
+TEST(NestingLimitMaskLayersTests, TwoMasksPastTheLimitAreNotPrepared) {
+  // The two masks are next to each other, so they count as one level.
+  const auto chain = [](int length) {
+    return Chain(Kind::Pattern, "c", length, SquareWithTwoMasks()) + Use(Kind::Pattern, "c");
+  };
+  CompareBitmapToBitmap(Draw(chain(63)), Draw(Square("white")), "at_limit",
+                        PixelmatchIdentityParams());
+  EXPECT_THAT(CountMaskContent(Parse(chain(63))), Eq(2)) << "at_limit";
+  CompareBitmapToBitmap(Draw(chain(64)), Draw(""), "past_limit", PixelmatchIdentityParams());
+  EXPECT_THAT(CountMaskContent(Parse(chain(64))), Eq(0)) << "past_limit";
+
+  const auto masked = [](int length) {
+    return Chain(Kind::Pattern, "c", length, SquareWithTwoMasks()) +
+           MaskedSquare(Use(Kind::Pattern, "c"));
+  };
+  CompareBitmapToBitmap(Draw(masked(62)), Draw(Square("lime")), "in_mask_at_limit",
+                        PixelmatchIdentityParams());
+  EXPECT_THAT(CountMaskContent(Parse(masked(62))), Eq(2)) << "in_mask_at_limit";
+  CompareBitmapToBitmap(Draw(masked(63)), Draw(""), "in_mask_past_limit",
+                        PixelmatchIdentityParams());
+  EXPECT_THAT(CountMaskContent(Parse(masked(63))), Eq(0)) << "in_mask_past_limit";
 }
 
 }  // namespace

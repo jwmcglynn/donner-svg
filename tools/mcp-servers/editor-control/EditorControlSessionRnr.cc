@@ -831,7 +831,8 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
     const std::size_t height = static_cast<std::size_t>(frameSize.y);
     if (height > std::numeric_limits<std::size_t>::max() / width ||
         !executionBudget.reserveFrame(width * height)) {
-      error = "replay execution frame budget exceeded before frame " + std::to_string(frame.index);
+      error = "replay execution frame budget exceeded before frame " + std::to_string(frame.index) +
+              ": it is over " + executionBudget.describeFrameLimit(width * height);
       return false;
     }
     return true;
@@ -1098,8 +1099,9 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
     }
     (void)drainPendingWritebacks();
     (void)app_.flushFrame();
-    // A drawing tool edits the document without a writeback, so read its source back here, as the
-    // direct loop does each frame; otherwise `get_svg_source` returns the text from before replay.
+    // INVARIANT: A drawing tool edits the document without a writeback, so read its source back
+    // here, as the direct loop does each frame; otherwise `get_svg_source` returns the text from
+    // before replay.
     syncSourceTextFromDocumentIfChanged();
 
     out.body["processed_frame_count"] = processedFrameCount;
@@ -1474,18 +1476,22 @@ bool EditorControlSession::tryStartSelectedBoundsRedrag(const Vector2d& document
   }
 
   const std::span<const svg::SVGElement> selection(app_.selectedElements());
-  const std::vector<Box2d> selectionBoundsDoc = SnapshotSelectionWorldBounds(selection);
-  if (selectionBoundsDoc.empty()) {
+  const std::vector<Box2d> shapeBoundsDoc =
+      SnapshotSelectionWorldBounds(selection, BoundsCoverage::Shape);
+  if (shapeBoundsDoc.empty()) {
     return false;
   }
+  const std::vector<Box2d> paintBoundsDoc =
+      SnapshotSelectionWorldBounds(selection, BoundsCoverage::Paint);
+  const SelectionBoxes selectionBoxes{shapeBoundsDoc, paintBoundsDoc};
   const SelectionTransformHandleIntent handleIntent = HitTestSelectionTransformHandles(
-      selectionBoundsDoc, documentPoint, modifiers.pixelsPerDocUnit, /*includeRotate=*/true);
+      selectionBoxes, documentPoint, modifiers.pixelsPerDocUnit, /*includeRotate=*/true);
   if (handleIntent.kind != SelectionTransformHandleKind::None) {
     return false;
   }
 
   const std::vector<Box2d> occludingBoundsDoc = SnapshotSelectionOccludingWorldBounds(selection);
-  return selectTool_->tryStartRedragOnSelected(app_, documentPoint, modifiers, selectionBoundsDoc,
+  return selectTool_->tryStartRedragOnSelected(app_, documentPoint, modifiers, selectionBoxes,
                                                occludingBoundsDoc);
 }
 

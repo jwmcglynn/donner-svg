@@ -3045,7 +3045,10 @@ void StageTextPathRun(TextRun& run, size_t runIndex,
       state.advance += glyph.xKern;
     }
     if (gi == 0 || charIndex != state.clusters.back().charIndex) {
-      state.advance += TextPathDisplacement(dxList, charIndex, params, metrics, Lengthd::Extent::X);
+      const double dx =
+          TextPathDisplacement(dxList, charIndex, params, metrics, Lengthd::Extent::X);
+      glyph.dxBefore = NarrowToFloat(dx);
+      state.advance += dx;
       state.dy += TextPathDisplacement(dyList, charIndex, params, metrics, Lengthd::Extent::Y);
       state.clusters.push_back(
           {runIndex, gi, gi + 1, charIndex, state.advance, defaultY + state.dy});
@@ -3180,6 +3183,7 @@ Path::PointOnPath SampleTextPathCluster(const Path::MeasuredPath& path, double s
 void PlaceTextPathClusters(const Path::MeasuredPath& path, double startOffset, bool closed,
                            std::vector<TextRun>& runs, const std::vector<TextPathCluster>& clusters,
                            components::TextPathMethod method, bool vertical) {
+  uint32_t visualOrder = 0;
   for (const TextPathCluster& cluster : clusters) {
     const double halfAdvance = cluster.advance * 0.5;
     const auto sample = SampleTextPathCluster(path, startOffset, cluster.pathOffset + halfAdvance,
@@ -3205,7 +3209,10 @@ void PlaceTextPathClusters(const Path::MeasuredPath& path, double startOffset, b
           const double pathLocalY = localX * std::sin(localRotate) + localY * std::cos(localRotate);
           glyph.textPathOrigin = cluster.pathOffset + pathLocalX;
           glyph.textPathNormalOffset = cluster.baselineOffset + pathLocalY;
-          glyph.textPathLocalRotateDegrees = glyph.rotateDegrees;
+        }
+        glyph.textPathLocalRotateDegrees = glyph.rotateDegrees;
+        if (cluster.bidi) {
+          glyph.visualOrder = visualOrder++;
         }
         glyph.xPosition = origin.x + localX * std::cos(angle) - localY * std::sin(angle);
         glyph.yPosition = origin.y + localX * std::sin(angle) + localY * std::cos(angle);
@@ -3420,6 +3427,7 @@ void PlaceStretchedGlyph(TextGlyph& glyph, double pen, double scale, bool vertic
   } else {
     glyph.xPosition = pen;
     glyph.xAdvance *= scale;
+    glyph.dxBefore *= NarrowToFloat(scale);
   }
 }
 
@@ -3494,6 +3502,73 @@ size_t LengthGroupEnd(const TextRun& run, size_t begin) {
     ++end;
   }
   return end;
+}
+
+/**
+ * Calls \p turn with each mark of a typographic character and the glyph that the mark belongs to.
+ * That is the last glyph with an advance before the mark, or the first one after it. In a character
+ * without an advance it is the first glyph.
+ *
+ * @param count Number of glyphs of the character.
+ * @param vertical Whether the line is vertical.
+ * @param glyphAt Returns the glyph at an index in reading order.
+ * @param turn Takes the mark and its base.
+ */
+template <typename GlyphAt, typename Turn>
+void ForEachAttachedMark(size_t count, bool vertical, const GlyphAt& glyphAt, const Turn& turn) {
+  const auto hasAdvance = [&](size_t index) {
+    const TextGlyph& glyph = glyphAt(index);
+    return (vertical ? glyph.yAdvance : glyph.xAdvance) != 0.0;
+  };
+  size_t base = 0;
+  while (base < count && !hasAdvance(base)) {
+    ++base;
+  }
+  if (base == count) {
+    base = 0;
+  }
+  for (size_t index = 0; index < count; ++index) {
+    if (hasAdvance(index)) {
+      base = index;
+    } else if (index != base) {
+      turn(glyphAt(index), glyphAt(base));
+    }
+  }
+}
+
+/// Turns the place of \p mark about the origin of \p base by the authored rotation, in horizontal
+/// text. A place that is not finite is not taken.
+void RotateHorizontalMark(TextGlyph& mark, const TextGlyph& base) {
+  if (mark.rotateDegrees == 0.0) {
+    return;
+  }
+  const Vector2d origin(base.xPosition, base.yPosition);
+  const Vector2d place =
+      origin + Transform2d::Rotate(mark.rotateDegrees * MathConstants<double>::kDegToRad)
+                   .transformPosition(Vector2d(mark.xPosition, mark.yPosition) - origin);
+  if (IsFiniteTextPosition(place)) {
+    mark.xPosition = place.x;
+    mark.yPosition = place.y;
+  }
+}
+
+/// Turns the marks of horizontal text that is not on a path with their letters. Layout on a path
+/// turns whole characters.
+void RotateHorizontalMarks(std::vector<TextRun>& runs) {
+  for (TextRun& run : runs) {
+    if (run.onPath) {
+      continue;
+    }
+    for (size_t begin = 0; begin < run.glyphs.size();) {
+      const size_t end = LengthGroupEnd(run, begin);
+      const bool backward = run.glyphs[begin].rightToLeft;
+      const auto glyphAt = [&](size_t index) -> TextGlyph& {
+        return run.glyphs[backward ? end - 1 - index : begin + index];
+      };
+      ForEachAttachedMark(end - begin, /*vertical=*/false, glyphAt, RotateHorizontalMark);
+      begin = end;
+    }
+  }
 }
 
 std::pair<double, double> LengthGroupBounds(const TextRun& run, size_t begin, size_t end,
@@ -4351,6 +4426,7 @@ private:
       // that is found from them is not where the advance starts.
       glyph.xPosition *= scale;
       glyph.xAdvance *= scale;
+      glyph.dxBefore *= NarrowToFloat(scale);
       glyph.trailingSpacing *= scale;
       ScaleInlineOffsets(glyph, scale, vertical_);
       StretchGlyphAlongInlineAxis(glyph, scale, vertical_);
@@ -10388,6 +10464,11 @@ public:
       return rejectLayout();
     }
     ApplyPostTextPathTranslations(runs_, text_, postPathBoundaries_);
+    if (!isVertical(params_.writingMode)) {
+      // INVARIANT: The line is complete before its marks turn. A turned mark is not at its pen
+      // position, which `textLength`, line breaks and `text-anchor` read.
+      RotateHorizontalMarks(runs_);
+    }
     if (params_.writingMode == WritingMode::SidewaysLr) {
       turnFlatGlyphsToSidewaysLr();
     }
@@ -11395,25 +11476,6 @@ private:
     return glyph;
   }
 
-  void rotateDetachedMark(const SpanState& state, bool hasAbsoluteX, bool hasAbsoluteY,
-                          TextGlyph& glyph) const {
-    if (state.span->pathSpline || hasAbsoluteX || hasAbsoluteY || glyph.rotateDegrees == 0.0 ||
-        state.run.glyphs.empty() || glyph.xAdvance != 0.0) {
-      return;
-    }
-    const auto& base = state.run.glyphs.back();
-    if (base.xAdvance == 0.0) {
-      return;
-    }
-    const double angle = glyph.rotateDegrees * MathConstants<double>::kDegToRad;
-    const double dx = glyph.xPosition - base.xPosition;
-    const double dy = glyph.yPosition - base.yPosition;
-    const double cosine = std::cos(angle);
-    const double sine = std::sin(angle);
-    glyph.xPosition = base.xPosition + dx * cosine - dy * sine;
-    glyph.yPosition = base.yPosition + dx * sine + dy * cosine;
-  }
-
   void layoutHorizontalGlyph(SpanState& state, size_t chunkIndex, size_t glyphIndex,
                              uint32_t codepoint, unsigned int charIndex,
                              uint32_t positioningCluster, const std::optional<Lengthd>& groupX,
@@ -11431,7 +11493,10 @@ private:
     applyHorizontalPosition(state, groupX, groupY, groupDx, groupDy, yOverride);
     TextGlyph glyph = makeHorizontalGlyph(state, shapedGlyph, positioningCluster, charIndex);
     glyph.font = prepared.face(glyphIndex);
-    rotateDetachedMark(state, hasAbsoluteX, hasAbsoluteY, glyph);
+    glyph.dxBefore = NarrowToFloat(
+        groupDx ? groupDx->toPixels(params_.viewBox, SpanFontMetrics(*state.span, params_),
+                                    Lengthd::Extent::X)
+                : 0.0);
     recordBidiPlacement(state, prepared, glyphIndex, codepoint, positioningCluster, glyph);
     glyph.trailingSpacing = spacingAfter(state, prepared, glyphIndex, codepoint);
     state.run.glyphs.push_back(glyph);
@@ -12914,23 +12979,6 @@ private:
         {runs_[prior.run].fontVariationSettings, &variationWork_});
   }
 
-  void rotateBidiMark(TextGlyph& glyph, const BidiPlacement& item,
-                      std::optional<size_t> previous) const {
-    if (!previous || glyph.xAdvance != 0 || glyph.rotateDegrees == 0) {
-      return;
-    }
-    const auto& prior = bidiPlacements_[*previous];
-    if (prior.character != item.character) {
-      return;
-    }
-    const auto& base = runs_[prior.run].glyphs[prior.glyph];
-    const double angle = glyph.rotateDegrees * MathConstants<double>::kDegToRad;
-    const Vector2d offset(glyph.xPosition - base.xPosition, glyph.yPosition - base.yPosition);
-    const Vector2d rotated = Transform2d::Rotate(angle).transformPosition(offset);
-    glyph.xPosition = base.xPosition + rotated.x;
-    glyph.yPosition = base.yPosition + rotated.y;
-  }
-
   void rotateVerticalMark(TextGlyph& glyph, const TextGlyph& base) const {
     const double rotation = glyph.rotateDegrees - (glyph.sideways ? 90 : 0);
     const Vector2d offset(glyph.xPosition - base.xPosition, glyph.yPosition - base.yPosition);
@@ -12950,48 +12998,21 @@ private:
     return runs_[item.run].glyphs[item.glyph];
   }
 
-  bool preserveVerticalGroupMarkOrder(std::span<const size_t> order) {
-    std::optional<size_t> previous;
-    for (size_t index : order) {
-      auto& glyph = bidiGlyph(index);
-      const double rotation = glyph.rotateDegrees - (glyph.sideways ? 90 : 0);
-      if (previous && glyph.yAdvance == 0 && rotation != 0 &&
-          bidiPlacements_[*previous].character == bidiPlacements_[index].character) {
-        rotateVerticalMark(glyph, bidiGlyph(*previous));
-        if (!HasFiniteFlatGlyphGeometry(glyph)) {
-          return normalBidi_.reject();
-        }
-      }
-      previous = index;
-    }
-    return true;
-  }
-
+  /// Turns the marks of one positioning group. Returns false if a mark has no finite place.
   bool rotateVerticalGroupMarks(std::span<const size_t> order) {
-    const TextGlyph* base = nullptr;
-    for (size_t index : order) {
-      const auto& glyph = bidiGlyph(index);
-      if (glyph.yAdvance > 0) {
-        if (base) {
-          return preserveVerticalGroupMarkOrder(order);
-        }
-        base = &glyph;
-      }
-    }
-    if (!base) {
-      return preserveVerticalGroupMarkOrder(order);
-    }
-    for (size_t index : order) {
-      auto& glyph = bidiGlyph(index);
-      const double rotation = glyph.rotateDegrees - (glyph.sideways ? 90 : 0);
-      if (glyph.yAdvance == 0 && rotation != 0) {
-        rotateVerticalMark(glyph, *base);
-        if (!HasFiniteFlatGlyphGeometry(glyph)) {
-          return normalBidi_.reject();
-        }
-      }
-    }
-    return true;
+    const bool backward = bidiGlyph(order.front()).rightToLeft;
+    const auto glyphAt = [&](size_t index) -> TextGlyph& {
+      return bidiGlyph(order[backward ? order.size() - 1 - index : index]);
+    };
+    bool finite = true;
+    ForEachAttachedMark(order.size(), /*vertical=*/true, glyphAt,
+                        [&](TextGlyph& mark, const TextGlyph& base) {
+                          if (mark.rotateDegrees != (mark.sideways ? 90.0 : 0.0)) {
+                            rotateVerticalMark(mark, base);
+                            finite &= HasFiniteFlatGlyphGeometry(mark);
+                          }
+                        });
+    return finite || normalBidi_.reject();
   }
 
   uint32_t verticalPositioningGroup(size_t index) const {
@@ -13057,6 +13078,14 @@ private:
     return {x.has_value(), y.has_value()};
   }
 
+  /// Distance that `dx` puts between \p character and the one of the placement \p previous, which
+  /// is before it in visual order. `dx` also moves all later characters of the text. In
+  /// right-to-left text those are to the left, so the distance is the difference of the two shifts.
+  double bidiDxBefore(const NormalBidiPlan::Character& character,
+                      std::optional<size_t> previous) const {
+    return previous ? character.dx - bidiCharacter(*previous).dx : 0.0;
+  }
+
   bool placeBidiGlyph(size_t index, std::optional<size_t> previous, BidiPen& pen) {
     const auto& item = bidiPlacements_[index];
     const auto& source = normalBidi_.characters[item.character];
@@ -13082,7 +13111,7 @@ private:
                                    (pen.firstVisual && pen.absoluteInline);
     pen.firstVisual = false;
     if (!isVertical(params_.writingMode)) {
-      rotateBidiMark(glyph, item, previous);
+      glyph.dxBefore = NarrowToFloat(bidiDxBefore(source, previous));
     }
     if (!HasFiniteFlatGlyphGeometry(glyph)) {
       return normalBidi_.reject();

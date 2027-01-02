@@ -218,6 +218,9 @@ def gpu_commands(paths):
         yield "Check GPU scheduling policy", [py, "build_defs/check_local_gpu_tags.py"]
     else:
         yield from file_commands("Check changed GPU scheduling tags", [py, "build_defs/check_local_gpu_tags.py"], builds)
+    if ("build_defs/check_gpu_wait_limits.py" in changed
+            or any(p.endswith(".bzl") or Path(p).name in ("BUILD", "BUILD.bazel") for p in paths)):
+        yield "Check GPU wait limits", [py, "build_defs/check_gpu_wait_limits.py"]
     # The routing rules relate files to each other (a platform, the config that selects it), so a
     # change to any routing file rechecks the whole tracked set.
     if "build_defs/check_gpu_routing.py" in changed or any(gpu_routing_path(p) for p in paths):

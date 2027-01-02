@@ -1327,7 +1327,7 @@ animation	attr:href@animate, animateMotion, animateTransform, set	partial	low	S	
 animation	attr:href@animate, animateMotion, animateTransform, set#2	conformant	-	-	yes
 animation	attr:href@mpath	partial	low	S	yes
 animation	attr:keyPoints@animateMotion	conformant	-	-	yes
-animation	attr:keySplines@animate, animateMotion, animateTransform	partial	low	S	yes
+animation	attr:keySplines@animate, animateMotion, animateTransform	conformant	-	-	yes
 animation	attr:keyTimes@animate, animateMotion, animateTransform	conformant	-	-	yes
 animation	attr:max@animate, animateMotion, animateTransform, set	conformant	-	-	yes
 animation	attr:min@animate, animateMotion, animateTransform, set	conformant	-	-	yes
@@ -1343,7 +1343,7 @@ animation	attr:rotate@animateMotion	conformant	-	-	yes
 animation	attr:to@animate, animateMotion, animateTransform	conformant	-	-	yes
 animation	attr:to@set	conformant	-	-	yes
 animation	attr:type@animateTransform	conformant	-	-	yes
-animation	attr:values@animate, animateMotion, animateTransform	partial	low	S	yes
+animation	attr:values@animate, animateMotion, animateTransform	conformant	-	-	yes
 animation	val:begin/offset-value	conformant	-	-	yes
 animation	val:begin/syncbase-value	conformant	-	-	yes
 animation	val:begin/event-value	partial	low	M	yes
@@ -1395,7 +1395,7 @@ animation	val:to/to-overrides-by	conformant	-	-	yes
 animation	val:to/discrete-to-animation	conformant-untested	-	-	no
 animation	val:type/translate	conformant	-	-	yes
 animation	val:type/scale	conformant	-	-	yes
-animation	val:type/rotate	partial	low	S	yes
+animation	val:type/rotate	conformant	-	-	yes
 animation	val:type/skewX	conformant	-	-	yes
 animation	val:type/skewY	conformant	-	-	yes
 animation	val:rotate/auto	conformant	-	-	yes
@@ -1403,17 +1403,17 @@ animation	val:rotate/auto-reverse	conformant	-	-	yes
 animation	val:rotate/number	conformant	-	-	yes
 animation	val:origin/default	conformant-untested	-	-	no
 animation	val:path/svg-path	conformant	-	-	yes
-animation	val:values/motion-coordinate-pairs	partial	low	S	yes
+animation	val:values/motion-coordinate-pairs	conformant	-	-	yes
 animation	val:href/mpath-path-element	conformant	-	-	yes
 animation	val:href/mpath-shape-element	conformant	-	-	yes
 animation	val:href/absent-parent-target	conformant	-	-	yes
 animation	val:href/same-document-fragment	conformant	-	-	yes
 animation	val:href/invalid-or-external	conformant	-	-	yes
-animation	val:attributeName/css-property	partial	medium	M	yes
+animation	val:attributeName/css-property	conformant	-	-	yes
 animation	val:attributeName/xml-attribute	partial	medium	M	yes
-animation	val:attributeName/prefixed-name	missing	low	S	no
+animation	val:attributeName/prefixed-name	conformant	-	-	yes
 animation	feat:svg-animations/sandwich-model	conformant	-	-	yes
-animation	feat:svg-animations/sandwich-priority-order	partial	low	S	yes
+animation	feat:svg-animations/sandwich-priority-order	conformant	-	-	yes
 animation	feat:svg-animations/interval-computation	partial	low	M	yes
 animation	feat:svg-animations/restart-semantics	conformant	-	-	yes
 animation	feat:svg-animations/active-duration	conformant	-	-	yes
@@ -1429,7 +1429,7 @@ animation	feat:svg-animations/interpolate-paint	conformant	-	-	yes
 animation	feat:svg-animations/interpolate-string-discrete	conformant	-	-	yes
 animation	feat:svg-animations/paced-distance	conformant	-	-	yes
 animation	feat:svg-animations/presentation-attribute-cascade	conformant	-	-	yes
-animation	feat:svg-animations/css-property-vs-attribute	partial	medium	M	yes
+animation	feat:svg-animations/css-property-vs-attribute	conformant	-	-	yes
 animation	feat:svg-animations/animateTransform-effect	conformant	-	-	yes
 animation	feat:svg-animations/animateTransform-to-animation	spec-ambiguity	low	-	yes
 animation	feat:svg-animations/motion-supplemental-transform	conformant	-	-	yes

@@ -202,6 +202,28 @@ public:
     return true;
   }
 
+  /**
+   * Charge optional cache bytes only while at least half of what content leaves free in the
+   * geometry and total limits stays free for other caches (such as outlines and fills), without
+   * recording a refusal.
+   *
+   * Give accepted bytes back with \ref releaseCache.
+   *
+   * @param bytes Additional optional cache bytes requested.
+   * @return True when the charge was accepted.
+   */
+  [[nodiscard]] bool tryReserveCacheLeavingHalfFree(std::size_t bytes) {
+    const LockGuard lock(mutex_);
+    // INVARIANT: Compare before subtracting. Content can grow into the bytes that caches use, so
+    // that the caches are larger than what the content leaves free.
+    const std::size_t ceiling = availableBytesUnlocked(Kind::Geometry) / 2;
+    if (stats_.rejected || stats_.cacheBytes > ceiling || bytes > ceiling - stats_.cacheBytes) {
+      return false;
+    }
+    stats_.cacheBytes += bytes;
+    return true;
+  }
+
   /// Release up to the currently charged cache bytes.
   /// @param bytes Bytes that were charged with \ref tryReserveCache.
   void releaseCache(std::size_t bytes) {

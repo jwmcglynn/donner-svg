@@ -235,7 +235,7 @@ See [Filter Effects 1, section 9.9](https://www.w3.org/TR/filter-effects-1/#feCo
 | `//donner/svg/renderer/tests:renderer_tests` | TinySkia | Deterministic golden tests |
 | `//donner/svg/renderer/tests:filter_graph_executor_tests` | TinySkia | Unit tests for executor |
 | `//donner/svg/renderer/tests:convolve_matrix_bias_tests` | TinySkia | Literal byte/float convolution bias expectations |
-| `third_party/tiny-skia-cpp/...` | N/A | Per-primitive pixel math unit tests |
+| `//donner/svg/renderer/tests:tiny_skia_filter_{native,scalar}_tests` | N/A | Per-primitive pixel math unit tests of tiny-skia-cpp |
 
 ### Adding Filter Tests
 

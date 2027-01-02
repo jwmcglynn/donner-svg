@@ -58,10 +58,11 @@ revisit.)
 - **Warm up the compositor first.** Mouse over the render pane for a
   second before triggering the bug. The first frame or two involve
   startup rendering that's sometimes different from steady state.
-- **Capture just the bug.** Long recordings are fine (~5 MB per 10
-  min at 60 fps) but harder to reason about. If the bug is a
-  single click-drag-release, record a 5-second session, not a
-  5-minute one.
+- **Capture just the bug.** A replay has limits for its length: 1,024
+  frames, and 134,217,728 pixels over all frames. The pixels are often
+  used up first: a window of 1600x900 at scale 1 reaches them after 93
+  frames, and at scale 2 after 23. Use a small window at scale 1. The
+  editor warns at the end if the recording is too long.
 - **Don't resize the window mid-recording.** Resize events are
   recorded faithfully, but playback of a resize event triggers a lot
   of downstream invalidation; keep the window a fixed size if you
@@ -178,6 +179,9 @@ Line N: {"f":N,"t":seconds,"dt":milliseconds,"mx":X,"my":Y,
 | `resize`        | `w`, `h` (int)                            | `ImGuiIO::DisplaySize` changed           |
 | `focus`         | `on` (0/1)                                | Window focus gained/lost                 |
 
+While there is no mouse position, for example after the window lost the
+focus, `mx` and `my` keep the last one. Before the first one they are -1.
+
 The continuous signal (`mx, my, btn, mod`) is captured every frame;
 discrete events are emitted only on transitions. Replay logic can
 rely on the continuous signal as the source of truth and treat
@@ -190,7 +194,9 @@ discrete events as hints — the next frame's state wins regardless.
 - Mouse position + button state, every frame
 - Mouse wheel deltas
 - Keyboard key transitions (for the curated watchlist — letters,
-  digits, function keys, modifiers, nav, arrow keys, common symbols)
+  digits, function keys, modifiers, nav, arrow keys, common symbols,
+  keypad Enter, `+` and `-`). A held key counts as released when the
+  window loses the focus
 - Character input (everything typed into an `InputText` widget)
 - Window resize / focus
 - Starting SVG path, original filename basename, embedded initial SVG
@@ -270,7 +276,8 @@ crashed, the buffer wasn't flushed.
 **Loader rejects the file.** Check the stderr output — it prints
 the specific line and error. Common causes: file truncation
 (flush didn't complete), version mismatch (file from an older
-format), hand-edit broke a line's JSON syntax.
+format), hand-edit broke a line's JSON syntax. A recording that is too
+long is also refused; the error names the frame and the limit.
 
 **Frame count is huge for a short session.** Expected: the recorder
 snapshots every frame the editor renders, which includes

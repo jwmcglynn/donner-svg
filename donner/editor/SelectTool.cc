@@ -79,15 +79,18 @@ std::optional<Transform2d> ResizeTransform(const Box2d& startBounds,
           : SelectionTransformCornerPoint(startBounds, OppositeSelectionTransformCorner(corner));
   const Vector2d startVector = startCorner - anchor;
   const Vector2d currentVector = documentPoint - anchor;
-  if (std::abs(startVector.x) < kMinScaleDenominator ||
-      std::abs(startVector.y) < kMinScaleDenominator) {
+  // INVARIANT: A side without extent, as in a horizontal line, has no scale of its own.
+  const bool hasWidth = std::abs(startVector.x) >= kMinScaleDenominator;
+  const bool hasHeight = std::abs(startVector.y) >= kMinScaleDenominator;
+  if (!hasWidth && !hasHeight) {
     return std::nullopt;
   }
 
-  double scaleX = currentVector.x / startVector.x;
-  double scaleY = currentVector.y / startVector.y;
+  double scaleX = hasWidth ? currentVector.x / startVector.x : 1.0;
+  double scaleY = hasHeight ? currentVector.y / startVector.y : 1.0;
   if (preserveAspectRatio) {
-    const double uniformScale = std::abs(scaleX) >= std::abs(scaleY) ? scaleX : scaleY;
+    const bool useScaleX = hasWidth && (!hasHeight || std::abs(scaleX) >= std::abs(scaleY));
+    const double uniformScale = useScaleX ? scaleX : scaleY;
     scaleX = uniformScale;
     scaleY = uniformScale;
   }
@@ -134,13 +137,15 @@ svg::SVGElement GroupSelectionTarget(const svg::SVGElement& hit, const svg::SVGE
 }
 
 std::vector<Box2d> SelectionBoundsForEditor(const EditorApp& editor,
-                                            std::span<const svg::SVGElement> selection) {
+                                            std::span<const svg::SVGElement> selection,
+                                            BoundsCoverage coverage) {
   const auto instanceFromSource = editor.focusedInstanceFromSource();
   if (editor.focusedUse()) {
-    return SnapshotSelectionWorldBoundsForUse(
-        selection, editor.focusedUse()->cast<svg::SVGGraphicsElement>(), instanceFromSource);
+    return SnapshotSelectionWorldBoundsForUse(selection,
+                                              editor.focusedUse()->cast<svg::SVGGraphicsElement>(),
+                                              instanceFromSource, coverage);
   }
-  return SnapshotSelectionWorldBounds(selection);
+  return SnapshotSelectionWorldBounds(selection, coverage);
 }
 
 /// True when \p selection is one element other than the document root. The root's bounds cover the
@@ -181,14 +186,13 @@ struct InlineStyleTransformBaseline {
 };
 
 InlineStyleTransformBaseline CaptureInlineStyleTransformBaseline(const svg::SVGElement& element) {
-  const svg::internal::CssTransformCascade transformCascade =
+  const svg::internal::CssCascade transformCascade =
       svg::internal::ClassifyCssCascadedTransform(element);
   const std::optional<RcString> sourceStyleAttributeValue = element.withReadAccess(
       [&element](svg::DocumentReadAccess&, EntityHandle) { return element.getAttribute("style"); });
   return InlineStyleTransformBaseline{
-      .writesToInlineStyle = transformCascade != svg::internal::CssTransformCascade::None,
-      .writesImportantInlineStyle =
-          transformCascade == svg::internal::CssTransformCascade::Important,
+      .writesToInlineStyle = transformCascade != svg::internal::CssCascade::None,
+      .writesImportantInlineStyle = transformCascade == svg::internal::CssCascade::Important,
       .sourceStyleAttributeValue = sourceStyleAttributeValue,
   };
 }
@@ -273,21 +277,17 @@ std::optional<UndoTextChange> PlanParticipantTransformChange(
 
 bool SelectTool::tryStartRedragOnSelected(EditorApp& editor, const Vector2d& documentPoint,
                                           MouseModifiers modifiers,
-                                          std::span<const Box2d> selectionBoundsDoc,
+                                          const SelectionBoxes& selectionBoxes,
                                           std::span<const Box2d> occludingBoundsDoc) {
   const auto& currentSelection = editor.selectedElements();
   if (!canStartSelectedRedrag(editor, modifiers, currentSelection)) {
     return false;
   }
-  // Bounds are caller-supplied so this path is race-safe during a
-  // busy render. EditorShell passes the pre-snapshotted bounds from
-  // `SelectionBoundsCache::displayedBoundsDoc` (no live registry read);
-  // `onMouseDown` passes a freshly-computed live snapshot (its caller has
-  // already gated on `!isBusy()`).
+  // INVARIANT: The caller supplies the boxes, because a render may own the registry here.
   const double hitSlopDoc =
       modifiers.pixelsPerDocUnit > 0.0 ? kRedragHitSlopScreenPx / modifiers.pixelsPerDocUnit : 0.0;
-  if (selectionBoundsDoc.empty() ||
-      !selectionBoundsDoc.front().inflatedBy(hitSlopDoc).contains(documentPoint) ||
+  if (selectionBoxes.paintDoc.empty() ||
+      !selectionBoxes.paintDoc.front().inflatedBy(hitSlopDoc).contains(documentPoint) ||
       !currentSelection.front().isa<svg::SVGGraphicsElement>()) {
     return false;
   }
@@ -297,7 +297,6 @@ bool SelectTool::tryStartRedragOnSelected(EditorApp& editor, const Vector2d& doc
     }
   }
 
-  // Reuse the currently-selected element as the drag target.
   const svg::SVGElement element = currentSelection.front();
   if (IsLocked(element)) {
     return false;
@@ -321,10 +320,9 @@ bool SelectTool::tryStartRedragOnSelected(EditorApp& editor, const Vector2d& doc
       });
   const InlineStyleTransformBaseline inlineStyle = CaptureInlineStyleTransformBaseline(element);
 
-  // Reset any in-progress drag/marquee state before starting the new one
-  // - mirrors `onMouseDown`'s prologue. A previous mouse-down without
-  // a matching mouse-up means the user dragged off the window or a
-  // tool switch happened mid-drag.
+  // INVARIANT: A press abandons a gesture whose release never arrived. A geometry resize has
+  // changed the source already, so it still needs its undo step.
+  finishGeometryResize(editor);
   dragState_.reset();
   marqueeState_.reset();
 
@@ -346,7 +344,7 @@ bool SelectTool::tryStartRedragOnSelected(EditorApp& editor, const Vector2d& doc
           },
       .extras = {},
       .startDocumentPoint = documentPoint,
-      .startBoundsDoc = CombinedSelectionBounds(selectionBoundsDoc),
+      .startBoundsDoc = CombinedSelectionBounds(selectionBoxes.shapeDoc),
       .generation = nextDragGeneration_++,
       .contentIdentity =
           PresentationIdentity{
@@ -443,10 +441,9 @@ bool SelectTool::handleFocusDoubleClick(EditorApp& editor,
 
 void SelectTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
                              MouseModifiers modifiers) {
-  // Reset any in-progress drag/marquee - a previous mouse-down without
-  // a matching mouse-up means the user dragged off the window or a
-  // tool switch happened mid-drag. Either way, abandon the old gesture
-  // silently.
+  // INVARIANT: A press abandons a gesture whose release never arrived. A geometry resize has
+  // changed the source already, so it still needs its undo step.
+  finishGeometryResize(editor);
   dragState_.reset();
   marqueeState_.reset();
 
@@ -484,11 +481,15 @@ void SelectTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
     };
   };
 
-  const auto selectedBoundsDoc = SelectionBoundsForEditor(editor, editor.selectedElements());
+  const auto selectedBoundsDoc =
+      SelectionBoundsForEditor(editor, editor.selectedElements(), BoundsCoverage::Shape);
+  const auto selectedPaintBoundsDoc =
+      SelectionBoundsForEditor(editor, editor.selectedElements(), BoundsCoverage::Paint);
+  const SelectionBoxes selectedBoxes{selectedBoundsDoc, selectedPaintBoundsDoc};
   if (!modifiers.doubleClick && !selectedBoundsDoc.empty() && !editor.selectedElements().empty()) {
-    const SelectionTransformHandleIntent handleIntent = HitTestSelectionTransformHandles(
-        selectedBoundsDoc, documentPoint, modifiers.pixelsPerDocUnit,
-        /*includeRotate=*/!modifiers.shift);
+    const SelectionTransformHandleIntent handleIntent =
+        HitTestSelectionTransformHandles(selectedBoxes, documentPoint, modifiers.pixelsPerDocUnit,
+                                         /*includeRotate=*/!modifiers.shift);
     if (handleIntent.kind != SelectionTransformHandleKind::None) {
       const auto& selection = editor.selectedElements();
       const bool allGraphics = std::all_of(selection.begin(), selection.end(), isGraphicsElement);
@@ -523,6 +524,8 @@ void SelectTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
             .currentDocumentPoint = documentPoint,
             .committedDocumentPoint = documentPoint,
         };
+        cancelLockedGesture();
+        beginGeometryResize(editor);
         return;
       }
     }
@@ -533,33 +536,16 @@ void SelectTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
     return;
   }
 
-  // Snapshot-safe fallback for clicks inside the selected element's
-  // bbox that miss its geometric path: clicking on the transparent
-  // interior of a `<g filter>`, between strokes, etc. Only fires when
-  // hitTest returned null AND not shift - when hitTest DOES return a
-  // hit, the click might be on a different element (deselect /
-  // re-select); we never want to hijack that.
-  //
-  // The race-safe variant (`tryStartRedragOnSelected`) is exposed
-  // publicly so EditorShell can run it before `!isBusy()` for the
-  // mid-render re-drag case - but on this code path the caller has
-  // already gated on `!isBusy()`, so a live `SnapshotSelectionWorldBounds`
-  // call is race-free.
+  // INVARIANT: A press that hits another element may select it, so only a press that hits nothing
+  // drags the selection by its box.
   if (!hit.has_value()) {
-    const auto liveBoundsDoc = SelectionBoundsForEditor(editor, editor.selectedElements());
-    if (tryStartRedragOnSelected(editor, documentPoint, modifiers, liveBoundsDoc)) {
+    if (tryStartRedragOnSelected(editor, documentPoint, modifiers, selectedBoxes)) {
       return;
     }
   }
 
-  // Click on empty space → start a marquee. Presses that start on the
-  // selected shape are handled by the drag paths above; starting away
-  // from the selection should still allow a fresh non-additive marquee.
   if (!hit.has_value()) {
     if (!modifiers.shift) {
-      // Plain click on empty space clears the selection up-front so
-      // the user gets immediate visual feedback even if the drag
-      // never grows past zero pixels (i.e. a quick miss-click).
       editor.clearSelection();
     }
     marqueeState_ = MarqueeState{
@@ -580,20 +566,13 @@ void SelectTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
     return;
   }
 
-  // Locked elements (or elements inside a locked group) can't be selected or dragged. Treat the
-  // rejected plain click like any other non-select canvas click: clear the current selection, then
-  // flash the rejected element's outline red as feedback.
   if (IsLocked(*hit)) {
     editor.clearSelection();
     requestLockedRejectionFlash(*hit);
     return;
   }
 
-  // If the element is already in the current multi-selection, preserve
-  // the selection and drag ALL selected elements in lockstep - classic
-  // design-tool behavior (grab any item in the group, the group moves).
-  // Otherwise replace the selection with just this element and drag it
-  // alone.
+  // INVARIANT: A drag of one element of a multi-selection moves all of them.
   const auto& currentSelection = editor.selectedElements();
   const bool elementAlreadySelected =
       std::any_of(currentSelection.begin(), currentSelection.end(),
@@ -607,13 +586,13 @@ void SelectTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
     extras.reserve(currentSelection.size() - 1);
     for (const svg::SVGElement& selected : currentSelection) {
       if (selected == element) {
-        continue;  // primary handled separately
+        continue;
       }
       extras.push_back(makeDragParticipant(selected));
     }
   } else {
     const std::array<svg::SVGElement, 1> startSelection{element};
-    dragStartBoundsDoc = SelectionBoundsForEditor(editor, startSelection);
+    dragStartBoundsDoc = SelectionBoundsForEditor(editor, startSelection, BoundsCoverage::Shape);
     editor.setSelection(element);
   }
 
@@ -633,6 +612,7 @@ void SelectTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
       .currentDocumentPoint = documentPoint,
       .committedDocumentPoint = documentPoint,
   };
+  cancelLockedGesture();
 }
 
 void SelectTool::requestLockedRejectionFlash(const svg::SVGElement& element) {
@@ -727,6 +707,82 @@ SelectTool::parentFromEntityTransformsAfterDocumentGesture(
   return result;
 }
 
+void SelectTool::cancelLockedGesture() {
+  // INVARIANT: Cancel before the first step. The preview would move the element on the canvas and
+  // wait after the release for a document that has the new place.
+  const auto isLocked = [](const PerElementDrag& participant) {
+    return IsLocked(participant.element);
+  };
+  const auto lockedExtra = std::ranges::find_if(dragState_->extras, isLocked);
+  if (isLocked(dragState_->primary)) {
+    requestLockedRejectionFlash(dragState_->primary.element);
+  } else if (lockedExtra != dragState_->extras.end()) {
+    requestLockedRejectionFlash(lockedExtra->element);
+  } else {
+    return;
+  }
+  dragState_.reset();
+}
+
+void SelectTool::beginGeometryResize(EditorApp& editor) {
+  if (!dragState_.has_value()) {
+    return;
+  }
+  if (dragState_->gestureKind != DragState::GestureKind::Resize || !dragState_->extras.empty()) {
+    return;
+  }
+  const PerElementDrag& participant = dragState_->primary;
+  dragState_->geometryResize =
+      GeometryResizeEdit::Begin(editor, participant.element, participant.startTransform,
+                                participant.startDocumentFromElement);
+}
+
+void SelectTool::finishGeometryResize(EditorApp& editor) {
+  if (!dragState_.has_value() || !dragState_->geometryResize.has_value()) {
+    return;
+  }
+  const PerElementDrag& participant = dragState_->primary;
+  dragState_->geometryResize->finish(
+      editor, "Resize element", /*preserveSelection=*/false,
+      EditorCommand::SettleTransformPayload{
+          .transform = participant.currentTransform,
+          .sourceTransformAttributeValue = participant.sourceTransformAttributeValue,
+          .writesToInlineStyle = participant.writesToInlineStyle,
+          .writesImportantInlineStyle = participant.writesImportantInlineStyle,
+          .sourceStyleAttributeValue = participant.sourceStyleAttributeValue,
+          .fullPrecision = true,
+      });
+}
+
+bool SelectTool::queueDragPose(EditorApp& editor, const Transform2d& documentFromStartDocument,
+                               const ParentFromEntityTransforms& parentFromEntityTransforms) {
+  PerElementDrag& primary = dragState_->primary;
+  if (dragState_->geometryResize.has_value()) {
+    GeometryResizeEdit& resize = *dragState_->geometryResize;
+    if (resize.apply(editor, {.documentFromStartDocument = documentFromStartDocument,
+                              .parentFromEntity = parentFromEntityTransforms.primary}) ==
+        GeometryResizeEdit::StepResult::TooSmall) {
+      return false;
+    }
+    primary.currentTransform = resize.parentFromEntity();
+    return true;
+  }
+
+  primary.currentTransform = parentFromEntityTransforms.primary;
+  if (dragState_->hasMoved &&
+      dragState_->currentDocumentFromStartDocument == documentFromStartDocument) {
+    return true;
+  }
+  editor.applyMutation(
+      EditorCommand::SetTransformCommand(primary.element, parentFromEntityTransforms.primary));
+  for (std::size_t i = 0; i < dragState_->extras.size(); ++i) {
+    PerElementDrag& extra = dragState_->extras[i];
+    extra.currentTransform = parentFromEntityTransforms.extras[i];
+    editor.applyMutation(EditorCommand::SetTransformCommand(extra.element, extra.currentTransform));
+  }
+  return true;
+}
+
 void SelectTool::refreshCommittedDragPose(const EditorApp& editor) {
   const std::uint64_t documentFrameVersion = editor.document().currentFrameVersion();
   if (!editor.document().hasPendingMutations() ||
@@ -748,8 +804,6 @@ void SelectTool::onMouseMove(EditorApp& editor, const Vector2d& documentPoint, b
     return;
   }
 
-  // Marquee drag: just update the current point. The overlay re-render
-  // picks the new rect up via `marqueeRect()` next frame.
   if (marqueeState_.has_value()) {
     marqueeState_->currentDocumentPoint = documentPoint;
     return;
@@ -761,12 +815,8 @@ void SelectTool::onMouseMove(EditorApp& editor, const Vector2d& documentPoint, b
 
   const Vector2d deltaDoc = documentPoint - dragState_->startDocumentPoint;
 
-  // Drag threshold: swallow sub-pixel jitter so a click that accidentally
-  // moves 0.0001 document units between mouse-down and mouse-up doesn't
-  // latch `hasMoved` and fire a near-identity writeback. The threshold is
-  // checked against the squared delta magnitude in document units; once
-  // the drag has actually moved past it the element tracks the cursor
-  // exactly from that point on.
+  // INVARIANT: A click that moves less than the threshold between press and release must not write
+  // a transform. Past the threshold the element follows the pointer exactly.
   if (!dragState_->hasMoved && deltaDoc.lengthSquared() < kDragThresholdSq) {
     return;
   }
@@ -785,28 +835,17 @@ void SelectTool::onMouseMove(EditorApp& editor, const Vector2d& documentPoint, b
 
   refreshCommittedDragPose(editor);
 
-  const bool unchangedPose = dragState_->hasMoved && dragState_->currentDocumentFromStartDocument ==
-                                                         *documentFromStartDocument;
+  if (!queueDragPose(editor, *documentFromStartDocument, *parentFromEntityTransforms)) {
+    return;
+  }
   dragState_->currentDocumentDelta = deltaDoc;
   dragState_->currentDocumentPoint = documentPoint;
   dragState_->currentDocumentFromStartDocument = *documentFromStartDocument;
-  dragState_->primary.currentTransform = parentFromEntityTransforms->primary;
   dragState_->hasMoved = true;
-  if (unchangedPose) {
-    return;
-  }
-
-  // A changed resolved pose updates the DOM while retained pixels can reuse their raster.
-  editor.applyMutation(EditorCommand::SetTransformCommand(dragState_->primary.element,
-                                                          parentFromEntityTransforms->primary));
-  for (std::size_t i = 0; i < dragState_->extras.size(); ++i) {
-    auto& extra = dragState_->extras[i];
-    extra.currentTransform = parentFromEntityTransforms->extras[i];
-    editor.applyMutation(EditorCommand::SetTransformCommand(extra.element, extra.currentTransform));
-  }
 }
 
 void SelectTool::beginMarquee(EditorApp& editor, const Vector2d& documentPoint, bool additive) {
+  finishGeometryResize(editor);
   dragState_.reset();
   marqueeState_.reset();
   if (!additive) {
@@ -869,9 +908,6 @@ const char* DragUndoLabel(bool isResize, bool isRotate, bool multiElement) {
 }  // namespace
 
 void SelectTool::onMouseUp(EditorApp& editor, const Vector2d& /*documentPoint*/) {
-  // Marquee resolution: convert the rect to a selection set. The tool
-  // can only ever be in one of {drag, marquee} at a time, so both
-  // branches are independent.
   if (marqueeState_) {
     finishMarquee(editor);
     return;
@@ -881,12 +917,14 @@ void SelectTool::onMouseUp(EditorApp& editor, const Vector2d& /*documentPoint*/)
     return;
   }
 
-  // Record a single undo entry for the whole drag, but only if the
-  // element actually moved - a click that never saw a mouse-move event
-  // is a no-op for undo purposes. `onMouseMove` has already been
-  // applying `SetTransformCommand` every frame, so the DOM is already
-  // at the final position; we only need to record the undo snapshot
-  // and latch the writeback target here.
+  if (dragState_->geometryResize.has_value()) {
+    finishGeometryResize(editor);
+    dragState_.reset();
+    return;
+  }
+
+  // INVARIANT: A drag is one undo step, and a press that never moved is none. The document already
+  // has the last pose, because each move queued it.
   if (dragState_->hasMoved) {
     const char* undoLabel = DragUndoLabel(dragState_->gestureKind == DragState::GestureKind::Resize,
                                           dragState_->gestureKind == DragState::GestureKind::Rotate,
@@ -948,10 +986,13 @@ std::optional<SelectTool::ActiveDragPreview> SelectTool::activeDragPreview() con
   if (!dragState_.has_value()) {
     return motionPosePreview_;
   }
+  if (dragState_->geometryResize.has_value()) {
+    return std::nullopt;
+  }
 
-  // The entities were captured when the gesture started. The preview is read every frame on the UI
-  // thread without document access, while the render worker may be adding storage to the registry,
-  // so it must not resolve the elements here.
+  // INVARIANT: Use the entities captured at the start of the gesture. The UI thread reads the
+  // preview every frame without document access while the render worker may add storage to the
+  // registry, so this must not resolve the elements.
   std::vector<Entity> extraEntities;
   extraEntities.reserve(dragState_->extras.size());
   for (const PerElementDrag& extra : dragState_->extras) {

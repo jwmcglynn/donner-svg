@@ -1,3 +1,4 @@
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <cmath>
@@ -215,9 +216,7 @@ TEST(PipelineGradientTest, RadialGradient) {
   auto grad =
       RadialGradient::create(Point::fromXY(5.0f, 5.0f), 0.0f, Point::fromXY(5.0f, 5.0f), 5.0f,
                              std::move(stops), SpreadMode::Pad, Transform::identity());
-  if (!grad.has_value()) {
-    GTEST_SKIP() << "RadialGradient::create returned nullopt";
-  }
+  ASSERT_THAT(grad, testing::Optional(testing::_));
 
   Paint paint;
   setShaderFromVariant(paint, std::move(*grad));
@@ -252,9 +251,7 @@ TEST(PipelineGradientTest, SweepGradient) {
   };
   auto grad = SweepGradient::create(Point::fromXY(5.0f, 5.0f), 0.0f, 360.0f, std::move(stops),
                                     SpreadMode::Pad, Transform::identity());
-  if (!grad.has_value()) {
-    GTEST_SKIP() << "SweepGradient::create returned nullopt";
-  }
+  ASSERT_THAT(grad, testing::Optional(testing::_));
 
   Paint paint;
   setShaderFromVariant(paint, std::move(*grad));

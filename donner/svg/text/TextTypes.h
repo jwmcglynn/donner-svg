@@ -101,7 +101,8 @@ struct TextGlyph {
   float stretchScaleY = 1.0f;            ///< Additional Y-axis glyph stretch from lengthAdjust.
   std::optional<double> textPathOrigin;  ///< Logical path distance for a stretched outline origin.
   double textPathNormalOffset = 0.0;     ///< Offset from the path along its left normal.
-  std::optional<double> textPathLocalRotateDegrees;  ///< Authored rotation before path warping.
+  /// Authored rotation of a glyph on a path, without the turn of the path.
+  std::optional<double> textPathLocalRotateDegrees;
   /// True when vertical layout set this glyph sideways, a quarter turn from upright, so the
   /// glyph's own x axis runs along the inline axis.
   bool sideways = false;
@@ -136,6 +137,9 @@ struct TextGlyph {
   /// Distance that `letter-spacing`, `word-spacing` and `textLength` add between the end of the
   /// glyph's advance and the pen of the next glyph in visual order. It is not part of the advance.
   double trailingSpacing = 0;
+  /// Distance that `dx` puts between this glyph and the one before it in visual order, negative if
+  /// it moves them together. Zero in vertical text without a path.
+  float dxBefore = 0.0f;
 };
 
 /**

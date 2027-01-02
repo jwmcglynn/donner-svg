@@ -1561,6 +1561,122 @@ TEST(EditorShellTest, PreviewScriptSeesAButtonReleasedOutsideTheCanvas) {
       << EditorShellTestAccess::PreviewScriptErrors(shell);
 }
 
+/// A document with the shapes `a` and `b` beside each other. Below them, `down`, `up` and `click`
+/// show which events `a` got. Scripts show them if \p scripts is true, otherwise animations do.
+std::string SourceThatShowsEvents(bool scripts) {
+  std::string listeners;
+  std::string flags;
+  for (const auto& [id, event, x] :
+       {std::tuple("down", "mousedown", 20), std::tuple("up", "mouseup", 45),
+        std::tuple("click", "click", 70)}) {
+    const std::string flag(id);
+    flags += "<rect id='" + flag + "' x='" + std::to_string(x) +
+             "' y='80' width='10' height='10' visibility='hidden'>";
+    if (scripts) {
+      listeners += std::string(" on") + event + "=\"document.getElementById('" + flag +
+                   "').setAttribute('visibility', 'visible')\"";
+    } else {
+      flags +=
+          std::string("<set attributeName='visibility' to='visible' begin='a.") + event + "'/>";
+    }
+    flags += "</rect>";
+  }
+  return R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <rect id="b" x="50" y="20" width="30" height="50"/>
+      <rect id="a" x="20" y="20" width="30" height="50")svg" +
+         listeners + "/>" + flags + "</svg>";
+}
+
+/// Sends pointer input to Preview before it has drawn its first frame, to a document with scripts
+/// if the parameter is true.
+class PreviewFirstFrameTest : public testing::TestWithParam<bool> {
+protected:
+  static inline const Vector2d kA{40, 45};
+  static inline const Vector2d kB{60, 45};
+
+  void SetUp() override {
+    ASSERT_TRUE(window_.valid());
+    RunIdleFramesToQuiescence(window_, shell_);
+    runFrameWithPointerAt(kA);
+    startPreview();
+  }
+
+  void TearDown() override {
+    ImGui::GetIO().AddMouseButtonEvent(0, false);
+    RunShellFrame(window_, shell_);
+  }
+
+  void startPreview() {
+    EditorShellTestAccess::SetAnimationPreview(shell_, true);
+    ASSERT_EQ(EditorShellTestAccess::App(shell_).document().isPreviewCopyPresented(), GetParam());
+  }
+
+  void runFrameWithPointerAt(const Vector2d& documentPoint) {
+    const Vector2d point = shell_.viewportForReadback().documentToScreen(documentPoint);
+    ImGui::GetIO().AddMousePosEvent(static_cast<float>(point.x), static_cast<float>(point.y));
+    RunShellFrame(window_, shell_);
+  }
+
+  void runFrameWithButton(bool down) {
+    ImGui::GetIO().AddMouseButtonEvent(0, down);
+    RunShellFrame(window_, shell_);
+  }
+
+  /// Runs frames until Preview has used all input and shows what it did. Returns the events that
+  /// `a` got.
+  std::vector<std::string> eventsAfterAllInput() {
+    for (const tests::HangGuard guard;
+         guard.active() && (EditorShellTestAccess::QueuedPreviewEdges(shell_) != 0 ||
+                            !EditorShellTestAccess::PreviewInputReady(shell_));) {
+      RunShellFrame(window_, shell_);
+    }
+    std::vector<std::string> result;
+    const auto frame = EditorShellTestAccess::Coordinator(shell_).framePresentation();
+    for (const double x : {25, 50, 75}) {
+      const auto flag = frame->pointerTargetAt(frame->viewport().documentToScreen(Vector2d(x, 85)));
+      if (flag) {
+        result.emplace_back(flag->id());
+      }
+    }
+    return result;
+  }
+
+  gui::EditorWindow& window_ = AcquireReusableHiddenWindow();
+  EditorShell shell_{window_, OptionsWithSource(SourceThatShowsEvents(GetParam()))};
+};
+
+TEST_P(PreviewFirstFrameTest, AClickBeforeItReachesTheDocument) {
+  runFrameWithButton(true);
+  runFrameWithButton(false);
+  EXPECT_THAT(eventsAfterAllInput(), testing::ElementsAre("down", "up", "click"));
+}
+
+/// The press belongs to the shape that was under the pointer at that time.
+TEST_P(PreviewFirstFrameTest, APressBeforeItKeepsItsPlaceWhenThePointerMoves) {
+  runFrameWithButton(true);
+  runFrameWithPointerAt(kB);
+  EXPECT_THAT(eventsAfterAllInput(), testing::ElementsAre("down"));
+  runFrameWithButton(false);
+  EXPECT_THAT(eventsAfterAllInput(), testing::ElementsAre("down")) << "`b` gets the release";
+}
+
+TEST_P(PreviewFirstFrameTest, APressBeforeItIsDroppedWhenPreviewEnds) {
+  runFrameWithButton(true);
+  EXPECT_EQ(EditorShellTestAccess::QueuedPreviewEdges(shell_), 1u);
+  EditorShellTestAccess::SetAnimationPreview(shell_, false);
+  EXPECT_EQ(EditorShellTestAccess::QueuedPreviewEdges(shell_), 0u);
+
+  runFrameWithButton(false);
+  RunIdleFramesToQuiescence(window_, shell_);
+  startPreview();
+  EXPECT_THAT(eventsAfterAllInput(), testing::IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(Documents, PreviewFirstFrameTest, testing::Bool(),
+                         [](const testing::TestParamInfo<bool>& info) {
+                           return info.param ? "WithScripts" : "WithoutScripts";
+                         });
+
 TEST(EditorShellTest, PreviewScriptSeesTheKeysThatAreHeld) {
   gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_TRUE(window.valid());
@@ -2950,11 +3066,7 @@ TEST(EditorShellTest, DISABLED_ComparePreviewScreenshots) {
   RunShellFrame(window, shell);
   EditorShellTestAccess::SetAnimationPreview(shell, true);
   // INVARIANT: Pause before waiting so animation does not replace the target frame during polling.
-  EditorShellTestAccess::SeekPausedPreview(shell, 0.0);
-  ASSERT_TRUE(tests::WaitUntil([&] {
-    RunShellFrame(window, shell);
-    return EditorShellTestAccess::PreviewInputReady(shell);
-  }));
+  ASSERT_NO_FATAL_FAILURE(SeekPausedPreviewAndWait(window, shell, 0.0));
   auto view = shell.viewportForReadback();
   ASSERT_GT(view.documentViewBox.width(), 0);
   view.zoom = width / view.documentViewBox.width();
@@ -2969,12 +3081,7 @@ TEST(EditorShellTest, DISABLED_ComparePreviewScreenshots) {
   double seconds;
   while (samples >> seconds) {
     SCOPED_TRACE(seconds);
-    EditorShellTestAccess::SeekPausedPreview(shell, seconds);
-    ASSERT_TRUE(tests::WaitUntil([&] {
-      RunShellFrame(window, shell);
-      return EditorShellTestAccess::PreviewInputReady(shell) &&
-             EditorShellTestAccess::App(shell).document().document().currentTime() == seconds;
-    }));
+    ASSERT_NO_FATAL_FAILURE(SeekPausedPreviewAndWait(window, shell, seconds));
     const auto frame = CaptureShellFrame(window, shell, true);
     ASSERT_FALSE(frame.empty());
     const auto rect = shell.viewportForReadback().imageScreenRect();
@@ -2998,6 +3105,56 @@ TEST(EditorShellTest, DISABLED_ComparePreviewScreenshots) {
   }
   EXPECT_GT(index, 0);
 }
+
+// A zoom at an unchanged preview time keeps the document version, so the picture is first scaled
+// and drawn again later. A new time is drawn at the new zoom at once.
+TEST(EditorShellTest, PausedPreviewIsSharpAfterAZoomAtTheSameTime) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow({
+      .width = 1200,
+      .height = 720,
+      .contentScale = kTestContentScale,
+      .forceOffscreenRenderTarget = true,
+      .enableFramebufferReadback = true,
+  });
+  if (!window.valid()) {
+    GTEST_SKIP() << "Framebuffer readback is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(R"(<svg xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 120 80"><circle cx="40.3" cy="40.3" r="20.3"><animate attributeName="cx"
+      values="40.3;80.3" dur="2s" repeatCount="indefinite"/></circle></svg>)"));
+  ASSERT_TRUE(shell.valid());
+  RunShellFrame(window, shell);
+  EditorShellTestAccess::SetAnimationPreview(shell, true);
+  ASSERT_NO_FATAL_FAILURE(SeekPausedPreviewAndWait(window, shell, 0.0));
+  ASSERT_NO_FATAL_FAILURE(RunIdleFramesToQuiescence(window, shell, 5));
+
+  constexpr double kZoom = 3.0;
+  ViewportState view = shell.viewportForReadback();
+  ASSERT_GT(std::abs(view.zoom - kZoom), 0.1) << "the test needs a change of the zoom";
+  view.zoom = kZoom;
+  view.panDocPoint = view.documentViewBox.topLeft;
+  view.panScreenPoint =
+      Vector2d(std::ceil(view.paneOrigin.x) + 1.0, std::ceil(view.paneOrigin.y) + 1.0);
+  ASSERT_TRUE(Box2d(view.paneOrigin, view.paneOrigin + view.paneSize)
+                  .contains(view.imageScreenRect().bottomRight));
+  shell.overrideViewportForReplay(view);
+
+  const auto captureAt = [&](double seconds) {
+    SeekPausedPreviewAndWait(window, shell, seconds);
+    return CropDocumentRect(CaptureShellFrame(window, shell, true), shell.viewportForReadback(),
+                            window.displayScale(), view.documentViewBox);
+  };
+  const svg::RendererBitmap zoomed = captureAt(0.0);
+  ASSERT_FALSE(HasFatalFailure());
+  ASSERT_FALSE(zoomed.empty());
+  std::ignore = captureAt(1.0);
+  ASSERT_FALSE(HasFatalFailure());
+  const svg::RendererBitmap drawnAtZoom = captureAt(0.0);
+  ASSERT_FALSE(HasFatalFailure());
+  tests::CompareBitmapToBitmap(zoomed, drawnAtZoom, "zoomed_preview",
+                               tests::PixelmatchIdentityParams());
+}
+
 TEST(EditorShellTest, PreviewTransportSeeksForwardAndBackwardWhilePaused) {
   gui::EditorWindow window(TestWindowOptions({.title = "Preview transport",
                                               .initialWidth = 1200,

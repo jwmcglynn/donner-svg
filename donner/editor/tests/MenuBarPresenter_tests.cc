@@ -169,6 +169,20 @@ TEST(EditorMenuModelTest, EnabledAndCheckStateFollowFocusAndViewState) {
   EXPECT_TRUE(PresentEditorMenuItem(*compositor, state).checked);
 }
 
+TEST(EditorMenuModelTest, ScaleStrokesShowsItsSetting) {
+  const EditorMenuNode* item = FindCommand(MenuBarCommand::ToggleScaleStrokes);
+  ASSERT_NE(item, nullptr);
+  MenuBarState state;
+  EXPECT_TRUE(PresentEditorMenuItem(*item, state).enabled);
+  EXPECT_FALSE(PresentEditorMenuItem(*item, state).checked);
+  state.scaleStrokes = true;
+  EXPECT_TRUE(PresentEditorMenuItem(*item, state).checked);
+
+  MenuBarActions actions;
+  ApplyMenuBarCommand(true, MenuBarCommand::ToggleScaleStrokes, state, &actions);
+  EXPECT_TRUE(actions.toggleScaleStrokes);
+}
+
 TEST(EditorMenuModelTest, NativeTextToolCaptureCannotDispatchCanvasEditCommands) {
   MenuBarState state;
   state.textToolEditing = true;
@@ -392,6 +406,7 @@ TEST_F(MenuBarPresenterTest, RendersEachOpenMenuWithoutImplicitActions) {
     EXPECT_FALSE(actions.selectAllCanvas) << menuLabel;
     EXPECT_FALSE(actions.deselectAll) << menuLabel;
     EXPECT_FALSE(actions.deselectAllCanvas) << menuLabel;
+    EXPECT_FALSE(actions.toggleScaleStrokes) << menuLabel;
     EXPECT_FALSE(actions.zoomIn) << menuLabel;
     EXPECT_FALSE(actions.zoomOut) << menuLabel;
     EXPECT_FALSE(actions.actualSize) << menuLabel;

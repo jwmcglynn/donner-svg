@@ -149,7 +149,10 @@ bool IsStructuralMoveContainer(const svg::SVGElement& element) {
   return std::find(kContainerTags.begin(), kContainerTags.end(), tagName) != kContainerTags.end();
 }
 
-bool GeometryIntersectsRect(const svg::SVGGeometryElement& geometry, const Box2d& documentRect) {
+/// Whether the painted shape of \p geometry intersects \p documentRect. \p budget is the work that
+/// is left for the query.
+bool GeometryIntersectsRect(const svg::SVGGeometryElement& geometry, const Box2d& documentRect,
+                            PathWorkBudget& budget) {
   std::optional<Box2d> bounds = geometry.worldBounds();
   if (!bounds.has_value()) {
     return false;
@@ -173,7 +176,7 @@ bool GeometryIntersectsRect(const svg::SVGGeometryElement& geometry, const Box2d
   const Transform2d documentFromGeometry = geometry.elementFromWorld();
   if (!style.fill.get().value().is<svg::PaintServer::None>() &&
       FilledPathIntersectsRect(*spline, style.fillRule.get().value(), documentFromGeometry,
-                               documentRect)) {
+                               documentRect, &budget)) {
     return true;
   }
 
@@ -187,7 +190,7 @@ bool GeometryIntersectsRect(const svg::SVGGeometryElement& geometry, const Box2d
     // elements at different zoom levels. The outline is only intersected, never drawn.
     const Path strokePath = spline->strokeToFill(strokeStyle, Path::kLocalFlattenTolerance);
     return FilledPathIntersectsRect(strokePath, FillRule::NonZero, documentFromGeometry,
-                                    documentRect);
+                                    documentRect, &budget);
   }
 
   return false;
@@ -234,7 +237,10 @@ bool TextIntersectsRect(const svg::SVGTextElement& text, const Box2d& documentRe
   return BoxesIntersect(inkDoc, documentRect);
 }
 
-bool ImageIntersectsRect(const svg::SVGImageElement& image, const Box2d& documentRect) {
+/// Whether the frame of \p image intersects \p documentRect. \p budget is the work that is left for
+/// the query.
+bool ImageIntersectsRect(const svg::SVGImageElement& image, const Box2d& documentRect,
+                         PathWorkBudget& budget) {
   const std::optional<Box2d> localBounds = ImageLocalFrameBounds(image);
   if (!localBounds.has_value() || localBounds->isEmpty()) {
     return false;
@@ -244,7 +250,7 @@ bool ImageIntersectsRect(const svg::SVGImageElement& image, const Box2d& documen
     return false;
   }
   return FilledPathIntersectsRect(PathBuilder().addRect(*localBounds).build(), FillRule::NonZero,
-                                  documentFromImage, documentRect);
+                                  documentFromImage, documentRect, &budget);
 }
 
 bool IsNonRenderedContainer(svg::ElementType type) {
@@ -1538,19 +1544,22 @@ bool HasAuthorStyleRule(const svg::SVGElement& element) {
   });
 }
 
-bool MatchedAuthorRuleDeclaresStrokeWidth(const svg::SVGElement& element) {
+/// Whether an author stylesheet rule that matches @p element sets @p property, or @p ifUnknown if
+/// the rules are too many to check.
+bool MatchedAuthorRuleSets(const svg::SVGElement& element, std::string_view property,
+                           bool ifUnknown) {
   svg::SVGStyleQueryBudget budget;
   const auto matchedSelectors = svg::CollectMatchedStyleSelectors(element, &budget);
   if (budget.rejected) {
-    return true;
+    return ifUnknown;
   }
   for (const svg::SVGMatchedStyleSelector& selector : matchedSelectors) {
     if (selector.isUserAgentStylesheet) {
       continue;
     }
     for (const svg::SVGMatchedStyleDeclaration& decl : selector.declarations) {
-      if (std::find(decl.affectedProperties.begin(), decl.affectedProperties.end(),
-                    "stroke-width") != decl.affectedProperties.end()) {
+      if (std::find(decl.affectedProperties.begin(), decl.affectedProperties.end(), property) !=
+          decl.affectedProperties.end()) {
         return true;
       }
     }
@@ -1572,7 +1581,8 @@ Lengthd AuthoredOrComputedStrokeWidth(const svg::SVGElement& element,
   if (specified->strokeWidth.specificity.isStyleAttribute()) {
     return *stored;
   }
-  return MatchedAuthorRuleDeclaresStrokeWidth(element) ? computedWidth : *stored;
+  return MatchedAuthorRuleSets(element, "stroke-width", /*ifUnknown=*/true) ? computedWidth
+                                                                            : *stored;
 }
 
 /// A `<g>` whose attributes alone say a child can be lifted out of it: it carries only structural
@@ -2816,8 +2826,24 @@ void EditorApp::setSelection(std::vector<svg::SVGElement> elements) {
 
 namespace {
 
+/// Whether `style` or a stylesheet rule keeps \p element drawn, whatever its `display` attribute
+/// says.
+bool IsDisplayedByCss(const svg::SVGElement& element) {
+  const auto& display = element.getComputedStyle().display;
+  // INVARIANT: Leave out an animation. Its value can end, and then the attribute counts.
+  if (!display.isSpecified() || display.getOr(svg::Display::Inline) == svg::Display::None ||
+      display.specificity == css::Specificity::Animation()) {
+    return false;
+  }
+  // INVARIANT: A rule without specificity, such as one for `*`, looks like the attribute here, but
+  // it wins over the attribute.
+  return display.specificity > css::Specificity() ||
+         (display.specificity == css::Specificity() &&
+          MatchedAuthorRuleSets(element, "display", /*ifUnknown=*/false));
+}
+
 /// The `display` attribute of \p element that Show can restore, or nullopt if there is none or if
-/// it hides the element: `none`, or `contents` on an element that cannot show its content.
+/// its value hides the element.
 std::optional<std::string> DisplayToRestore(const svg::SVGElement& element) {
   const std::optional<RcString> attribute = element.getAttribute("display");
   if (!attribute.has_value()) {
@@ -2826,10 +2852,12 @@ std::optional<std::string> DisplayToRestore(const svg::SVGElement& element) {
 
   svg::PropertyRegistry parsed;
   std::ignore = parsed.parsePresentationAttribute("display", *attribute);
-  std::optional<svg::Display> display = parsed.display.get();
-  if (display == svg::Display::Contents) {
-    display = element.getComputedStyle().display.get();
-  }
+  const svg::Display* value = parsed.display.getStoredValue();
+  // INVARIANT: Ask the computed style only for `contents`, which hides a shape but not a group, and
+  // for values such as `inherit`. For others, it can be `none` because of `style` or a rule.
+  const bool dependsOnElement = value == nullptr || *value == svg::Display::Contents;
+  const svg::Display display =
+      dependsOnElement ? element.getComputedStyle().display.getOr(svg::Display::Inline) : *value;
   return display == svg::Display::None ? std::nullopt : std::optional(std::string(*attribute));
 }
 
@@ -2857,6 +2885,12 @@ void EditorApp::setElementVisible(svg::SVGElement element, bool visible) {
                    [&element](const auto& entry) { return entry.first == element; });
 
   if (!visible) {
+    // INVARIANT: Write nothing if the attribute cannot hide the element. Its eye stays open, so
+    // Show is not offered, and only Undo could take the attribute away.
+    if (IsDisplayedByCss(element)) {
+      return;
+    }
+
     // INVARIANT: Capture the `display` value of the author before it is overwritten, so that Show
     // can restore it, and replace the value of an earlier Hide.
     std::optional<std::string> capturedValue = DisplayToRestore(element);
@@ -2870,19 +2904,17 @@ void EditorApp::setElementVisible(svg::SVGElement element, bool visible) {
     return;
   }
 
-  // INVARIANT: Without a captured value, Show must write `inline`. Keep the entry, because Show can
-  // be undone, and the next Show must restore the same value.
-  if (entryIt != hiddenElementAuthorDisplay_.end()) {
-    const std::optional<std::string> authorDisplay = entryIt->second;
-    if (authorDisplay.has_value()) {
-      recordUndoStepFromHere("Show layer", selection_);
-      applyMutation(EditorCommand::SetAttributeCommand(element, "display", *authorDisplay));
-      return;
-    }
-  }
-
+  // INVARIANT: Keep the entry, because Show can be undone, and the next Show must restore the same
+  // value.
+  std::optional<std::string> restoredValue =
+      entryIt != hiddenElementAuthorDisplay_.end() ? entryIt->second : DisplayToRestore(element);
   recordUndoStepFromHere("Show layer", selection_);
-  applyMutation(EditorCommand::SetAttributeCommand(element, "display", "inline"));
+  if (restoredValue.has_value()) {
+    applyMutation(
+        EditorCommand::SetAttributeCommand(element, "display", std::move(*restoredValue)));
+  } else {
+    applyMutation(EditorCommand::RemoveAttributeCommand(element, "display"));
+  }
 }
 
 void EditorApp::deselectElementAndDescendants(svg::SVGElement element) {
@@ -3008,8 +3040,12 @@ std::vector<Box2d> EditorApp::editingFocusBounds() const {
   svg::DonnerController controller(document_.document());
   const auto occurrences =
       controller.sharedOccurrenceWorldBounds(focusedUse_->cast<svg::SVGGraphicsElement>(),
-                                             std::span<const svg::SVGElement>(&*editingScope_, 1));
-  if (occurrences.empty() || !occurrences.front() || occurrences.front()->isEmpty()) {
+                                             std::span<const svg::SVGElement>(&*editingScope_, 1),
+                                             /*includeStroke=*/false);
+  const auto hasNoExtent = [](const Box2d& bounds) {
+    return NearZero(bounds.width()) && NearZero(bounds.height());
+  };
+  if (occurrences.empty() || !occurrences.front() || hasNoExtent(*occurrences.front())) {
     return {};
   }
   std::vector<Box2d> result;
@@ -3519,9 +3555,10 @@ std::vector<svg::SVGGraphicsElement> EditorApp::hitTestRect(const Box2d& documen
   // so the DOM reads need access, and `worldBounds()` computes shapes under write access.
   doc.withWriteAccess([&](svg::DocumentWriteAccess&) {
     const svg::SVGElement root = editingScope_.value_or(doc.svgElement());
+    PathWorkBudget budget;
     auto visit = [&](const svg::SVGGraphicsElement& element) {
       if (element.isa<svg::SVGGeometryElement>()) {
-        if (GeometryIntersectsRect(element.cast<svg::SVGGeometryElement>(), documentRect)) {
+        if (GeometryIntersectsRect(element.cast<svg::SVGGeometryElement>(), documentRect, budget)) {
           hits.push_back(element);
         }
       } else if (element.isa<svg::SVGTextElement>()) {
@@ -3529,7 +3566,7 @@ std::vector<svg::SVGGraphicsElement> EditorApp::hitTestRect(const Box2d& documen
           hits.push_back(element);
         }
       } else if (element.isa<svg::SVGImageElement>()) {
-        if (ImageIntersectsRect(element.cast<svg::SVGImageElement>(), documentRect)) {
+        if (ImageIntersectsRect(element.cast<svg::SVGImageElement>(), documentRect, budget)) {
           hits.push_back(element);
         }
       } else if (const auto use = element.tryCast<svg::SVGUseElement>();

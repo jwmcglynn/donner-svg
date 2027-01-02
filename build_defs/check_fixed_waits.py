@@ -125,7 +125,6 @@ BACKLOG = {
     "donner/editor/wasm/EditorSchedulerProbe.cc": 1,
     "donner/editor/wasm/tests/browser-presentation-regression.spec.ts": 8,
     "donner/editor/wasm/tests/browser-watchdog.spec.mjs": 7,
-    "donner/editor/wasm/tests/composited-drag-invariants.spec.ts": 8,
     "donner/editor/wasm/tests/remote-webserver.spec.mjs": 1,
     "donner/editor/wasm/tests/safari-driver-capability.spec.mjs": 1,
     "donner/editor/wasm/tests/smoke.spec.ts": 11,
@@ -139,14 +138,12 @@ BACKLOG = {
     "donner/svg/compositor/CompositorController_tests.cc": 2,
     "donner/svg/renderer/geode/tests/GeodeDevice_tests.cc": 3,
     "donner/svg/renderer/geode/tests/GeodeSnapshotReadback_tests.cc": 1,
-    "donner/svg/renderer/tests/RendererDrawAccess_tests.cc": 1,
     "donner/svg/renderer/tests/RendererGeode_tests.cc": 1,
     "donner/svg/renderer/tests/RendererSnapshot_tests.cc": 3,
     "donner/svg/tests/SVGDocumentConcurrency_tests.cc": 1,
     "donner/svg/tool/DonnerSvgTool_tests.cc": 2,
     "examples/svg_viewer_test.mjs": 2,
     "tools/cmake/gen_cmakelists_test.py": 1,
-    "tools/fuzzing/tests/test_run_continuous_fuzz.py": 4,
     "tools/mcp-servers/editor-control/EditorControlSession_tests.cc": 1,
 }
 

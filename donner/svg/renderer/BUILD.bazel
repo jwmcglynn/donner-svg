@@ -135,7 +135,10 @@ donner_cc_library(
     srcs = ["DashWork.cc"],
     hdrs = ["DashWork.h"],
     visibility = ["//donner/svg/renderer:__subpackages__"],
-    deps = ["//donner/base"],
+    deps = [
+        "//donner/base",
+        "//donner/svg/core",
+    ],
 )
 
 # Construction options of the renderers, and the scheduler they select.
@@ -234,6 +237,7 @@ donner_perf_sensitive_cc_library(
     ],
     implementation_deps = [
         ":css_mask_image",
+        ":dash_work",
         ":image_sampling",
         ":paint_loss",
         ":pattern_tile",
@@ -644,6 +648,7 @@ _RENDERER_GEODE_IMPLEMENTATION_DEPS = [
     "//donner/svg/renderer/geode:geode_fill_tolerance",
     "//donner/svg/renderer/geode:geode_glyph_residency",
     "//donner/svg/renderer/geode:geode_handle_retirement",
+    "//donner/svg/renderer/geode:geode_outline_tiles",
     "//donner/svg/renderer/geode:geode_path_cache_component",
     "//donner/svg/renderer/geode:geode_path_encoder",
     "//donner/svg/renderer/geode:geode_resident_image_component",

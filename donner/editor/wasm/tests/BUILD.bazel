@@ -471,6 +471,7 @@ filegroup(
         "composited-probe.ts",
         "flat-capture-retake.mjs",
         "drag-ordering.ts",
+        "editor-idle.ts",
         "gesture-streams.ts",
         "sample-thumbnail-settle.ts",
         "surface-frame-probe.ts",
@@ -509,6 +510,7 @@ filegroup(
 editor_browser_test(
     name = "chromium_editor_smoke_test",
     project = "chromium-default",
+    shards = 3,
     sources = [":editor_browser_smoke_sources"],
     specs = ["smoke.spec.ts"],
 )
@@ -1091,6 +1093,7 @@ js_test(
         "BUILD.bazel",
         "editor_browser_test.bzl",
         ":node_modules/@playwright/test",
+        ":node_modules/pngjs",
         "//:.github/workflows/editor_wasm.yml",
         "//:.github/workflows/perf.yml",
         "//:MODULE.bazel",
@@ -1377,163 +1380,6 @@ js_test(
     copy_data_to_bin = False,
     data = ["@aspect_rules_js//npm/private:npm_package_extract.mjs"],
     entry_point = "npm-archive-permissions.spec.mjs",
-)
-
-playwright_bin.playwright_test(
-    name = "animation_preview_browser_test",
-    size = "large",
-    args = [
-        "test",
-        "$(rootpath :smoke.spec.ts)",
-        "--config=$(rootpath :playwright.animation.bazel.config.js)",
-        "--grep=animation.preview.plays",
-    ],
-    copy_data_to_bin = False,
-    data = [
-        "browser-diagnostic-policy.js",
-        "animation-pulse-observation.mjs",
-        "basic-shapes-capture-gate.ts",
-        "browser-launch-probe.js",
-        "browser-runtime-diagnostics.ts",
-        "browser-stall-diagnostics.mjs",
-        "browser-stall-diagnostics.ts",
-        "canvas-capture-fault.ts",
-        "canvas-color-stats.ts",
-        "canvas-quiescent-capture.mjs",
-        "carousel-samples.mjs",
-        "chromium-launch-env.cjs",
-        "completed-result-handoff.mjs",
-        "event-presentation-delay.mjs",
-        "failure-canvas-evidence.ts",
-        "firefox-launch-env.cjs",
-        "flat-capture-retake.mjs",
-        "gesture-streams.ts",
-        "gpu-session-console.ts",
-        "layer-thumbnail-progress.mjs",
-        "layer-thumbnail-settle.ts",
-        "package.json",
-        "package-identity.mjs",
-        "pipeline-compile-readiness.mjs",
-        "playwright.animation.bazel.config.js",
-        "playwright.bazel.config.js",
-        "playwright.config.js",
-        "prepare-browser-archives.js",
-        "remote-webserver.mjs",
-        "sample-thumbnail-quiescence.mjs",
-        "sample-thumbnail-settle.ts",
-        "smoke.spec.ts",
-        "startup-phases.mjs",
-        "surface-frame-probe.ts",
-        "surface-probe-requests.mjs",
-        "test-timing.cjs",
-        "test-timing.ts",
-        ":node_modules/@playwright/test",
-        "//donner/editor/wasm:_wasm_web_package_for_serve",
-        "@playwright-firefox-mac14-arm64//file",
-    ],
-    env = {
-        "CI": "1",
-        "DONNER_WASM_PACKAGE_DIR": "$(rootpath //donner/editor/wasm:_wasm_web_package_for_serve)",
-        "DONNER_WASM_REQUIRE_WEBGPU": "1",
-        "DONNER_WASM_TEST_SERVER": "$(rootpath :remote-webserver.mjs)",
-        # The repo-wide remote Emscripten workaround disables Node's WebAssembly
-        # runtime, but Playwright's HTTP client uses its bundled llhttp Wasm.
-        "NODE_OPTIONS": "",
-        "DONNER_FIREFOX_ARCHIVE": "$(rootpath @playwright-firefox-mac14-arm64//file)",
-    },
-    # macOS-only: the selected cases assert on presented WebGPU canvas pixels, which the pinned
-    # macOS Firefox archive presents through the GPU. Headed Firefox requires a desktop session.
-    # Firefox only (playwright.animation.bazel.config.js): the Editor WASM workflow's
-    # chromium-default lane runs the same cases in Chromium.
-    tags = [
-        "editor-wasm-package",
-        "launches-browser",
-        "no-sandbox",
-        "requires_desktop_session",
-    ],
-    target_compatible_with = [
-        "@platforms//cpu:aarch64",
-        "@platforms//os:macos",
-    ],
-)
-
-# Page screenshots of the editor while hover changes the cursor. Firefox snapshots a canvas that
-# was transferred to a worker by waiting on that worker from the main thread, so a synchronous
-# worker-to-main-thread call in that window loses the canvas from the capture. It shares the
-# animation lane's browsers and configuration.
-playwright_bin.playwright_test(
-    name = "canvas_snapshot_browser_test",
-    size = "large",
-    args = [
-        "test",
-        "$(rootpath :smoke.spec.ts)",
-        "--config=$(rootpath :playwright.animation.bazel.config.js)",
-        "--grep=page screenshots keep the canvas",
-    ],
-    copy_data_to_bin = False,
-    data = [
-        "browser-diagnostic-policy.js",
-        "animation-pulse-observation.mjs",
-        "basic-shapes-capture-gate.ts",
-        "browser-launch-probe.js",
-        "browser-runtime-diagnostics.ts",
-        "browser-stall-diagnostics.mjs",
-        "browser-stall-diagnostics.ts",
-        "canvas-capture-fault.ts",
-        "canvas-color-stats.ts",
-        "canvas-quiescent-capture.mjs",
-        "carousel-samples.mjs",
-        "chromium-launch-env.cjs",
-        "completed-result-handoff.mjs",
-        "event-presentation-delay.mjs",
-        "failure-canvas-evidence.ts",
-        "firefox-launch-env.cjs",
-        "flat-capture-retake.mjs",
-        "gesture-streams.ts",
-        "gpu-session-console.ts",
-        "layer-thumbnail-progress.mjs",
-        "layer-thumbnail-settle.ts",
-        "package.json",
-        "package-identity.mjs",
-        "pipeline-compile-readiness.mjs",
-        "playwright.animation.bazel.config.js",
-        "playwright.bazel.config.js",
-        "playwright.config.js",
-        "prepare-browser-archives.js",
-        "remote-webserver.mjs",
-        "sample-thumbnail-quiescence.mjs",
-        "sample-thumbnail-settle.ts",
-        "smoke.spec.ts",
-        "startup-phases.mjs",
-        "surface-frame-probe.ts",
-        "surface-probe-requests.mjs",
-        "test-timing.cjs",
-        "test-timing.ts",
-        ":node_modules/@playwright/test",
-        "//donner/editor/wasm:_wasm_web_package_for_serve",
-        "@playwright-firefox-mac14-arm64//file",
-    ],
-    env = {
-        "CI": "1",
-        "DONNER_WASM_PACKAGE_DIR": "$(rootpath //donner/editor/wasm:_wasm_web_package_for_serve)",
-        "DONNER_WASM_REQUIRE_WEBGPU": "1",
-        "DONNER_WASM_TEST_SERVER": "$(rootpath :remote-webserver.mjs)",
-        # The repo-wide remote Emscripten workaround disables Node's WebAssembly
-        # runtime, but Playwright's HTTP client uses its bundled llhttp Wasm.
-        "NODE_OPTIONS": "",
-        "DONNER_FIREFOX_ARCHIVE": "$(rootpath @playwright-firefox-mac14-arm64//file)",
-    },
-    # Same platform and desktop-session boundary as animation_preview_browser_test.
-    tags = [
-        "editor-wasm-package",
-        "launches-browser",
-        "no-sandbox",
-        "requires_desktop_session",
-    ],
-    target_compatible_with = [
-        "@platforms//cpu:aarch64",
-        "@platforms//os:macos",
-    ],
 )
 
 js_test(

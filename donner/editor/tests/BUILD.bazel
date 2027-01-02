@@ -280,11 +280,11 @@ _EDITOR_SHELL_TEST_DEPS = [
     ":bitmap_golden_compare",
     ":compositor_debug_panel_test_access",
     ":imgui_popup_test_utils",
+    ":in_memory_clipboard",
     ":render_coordinator_test_access",
     "//donner/base:base_test_utils",
     "//donner/base:optional_test_utils",
     "//donner/base/encoding:base64",
-    "//donner/editor:clipboard_interface",
     "//donner/editor:editor_dock_layout",
     "//donner/editor:editor_shell",
     "//donner/editor:embedded_svg_icon",
@@ -319,7 +319,6 @@ donner_cc_library(
     hdrs = ["EditorShellTestFixture.h"],
     deps = _EDITOR_SHELL_TEST_DEPS + [
         ":preview_script_test_utils",
-        "//donner/svg/renderer/geode:test_gpu_wait_limit",
     ],
 )
 
@@ -337,7 +336,7 @@ donner_cc_test(
     visibility = ["//donner/editor/wasm/tests:__pkg__"],
     deps = [
         ":editor_shell_test_fixture",
-        "@com_google_gtest//:gtest_main",
+        "//donner/base:gtest_timeout_main",
     ] + _EDITOR_SHELL_TEST_DEPS + select({
         "@platforms//os:macos": [":session_native_cursor_test_cases"],
         "//conditions:default": [],
@@ -566,7 +565,7 @@ donner_cc_test(
     ),
     opens_gpu_device = True,
     # INVARIANT: Shard software-GPU cases so a single process stays within the target timeout.
-    shard_count = 4,
+    shard_count = 6,
     deps = [
         ":bitmap_golden_compare",
         ":compositor_debug_panel_test_access",
@@ -596,7 +595,6 @@ donner_cc_test(
         "//donner/svg/renderer:renderer_image_io",
         "//donner/svg/renderer/geode:geode_device",
         "//donner/svg/renderer/geode:shared_geode_test_device",
-        "//donner/svg/renderer/geode:test_gpu_wait_limit",
         "//donner/svg/renderer/tests:renderer_image_test_utils",
         "//donner/svg/renderer/tests:rgba_test_matchers",
         "@com_google_gtest//:gtest_main",
@@ -666,14 +664,15 @@ donner_cc_test(
         "GITHUB_ACTIONS",
     ],
     opens_gpu_device = True,
+    product_gpu_wait_limits = "Tests EditorWindow offscreen readback against kDefaultGpuWaitTimeout and resets SetWaitLimitForTesting.",
     deps = [
         "//donner/base:base_test_utils",
+        "//donner/base:gtest_timeout_main",
         "//donner/editor/gui:editor_window",
         "//donner/gpu:gpu_test_utils",
         "//donner/svg/renderer:renderer_interface",
         "//donner/svg/renderer/geode:geode_device",
         "//donner/svg/renderer/tests:rgba_test_matchers",
-        "@com_google_gtest//:gtest_main",
     ] + select({
         "@platforms//os:macos": ["//donner/gpu/metal:metal_device"],
         "//conditions:default": [],
@@ -1066,7 +1065,6 @@ _RENDER_WORKER_TEST_DEPS = [
     "//donner/svg/internal:rendering_diagnostics",
     "//donner/svg/internal:transient_transform",
     "//donner/svg/renderer",
-    "//donner/svg/renderer/geode:test_gpu_wait_limit",
     "//donner/svg/renderer/tests:mock_renderer_interface",
     "//donner/svg/renderer/tests:rgba_test_matchers",
     "//donner/svg/tests:parser_test_utils",
@@ -1245,7 +1243,6 @@ donner_cc_test(
         "//donner/svg",
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_image_io",
-        "//donner/svg/renderer/geode:test_gpu_wait_limit",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -1263,6 +1260,7 @@ donner_cc_test(
         "//:geode_splash.svg",
     ],
     defines = ["DONNER_RENDER_WORKER_WALLCLOCK_TESTS"],
+    opens_gpu_device = True,
     tags = [
         "manual",
         "perf",
@@ -1582,6 +1580,7 @@ donner_cc_test(
         "//donner/base:base_test_utils",
         "//donner/base:threading_config",
         "//donner/editor:editor_app",
+        "//donner/editor:geometry_resize_edit",
         "//donner/editor:select_tool",
         "//donner/svg",
         "@com_google_gtest//:gtest_main",
@@ -1925,7 +1924,6 @@ donner_cc_test(
         "//donner/editor/repro:repro_file",
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_interface",
-        "//donner/svg/renderer/geode:test_gpu_wait_limit",
         "//donner/svg/renderer/tests:renderer_image_test_utils",
     ],
 )
@@ -1978,7 +1976,6 @@ donner_cc_test(
         "//donner/svg",
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_image_io",
-        "//donner/svg/renderer/geode:test_gpu_wait_limit",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -1991,6 +1988,13 @@ donner_cc_test(
         "//donner/editor/gui:imgui_frame_starter",
         "@com_google_gtest//:gtest_main",
     ],
+)
+
+donner_cc_library(
+    name = "in_memory_clipboard",
+    testonly = 1,
+    hdrs = ["InMemoryClipboard.h"],
+    deps = ["//donner/editor:clipboard_interface"],
 )
 
 donner_cc_test(
@@ -2152,12 +2156,12 @@ donner_cc_test(
     variants = ["geode"],
     deps = [
         "//donner/base",
+        "//donner/base:gtest_timeout_main",
         "//donner/editor:editor_icons",
         "//donner/editor:embedded_svg_icon",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_tiny_skia",
-        "@com_google_gtest//:gtest_main",
     ] + select({
         "//donner/svg/renderer:renderer_backend_geode": [
             "//donner/svg/renderer/geode:geode_device",
@@ -2275,7 +2279,6 @@ donner_cc_test(
         "//donner/editor:layer_tree_model",
         "//donner/svg",
         "//donner/svg/renderer",
-        "//donner/svg/renderer/geode:test_gpu_wait_limit",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -2298,7 +2301,6 @@ donner_cc_test(
         "//donner/svg",
         "//donner/svg/parser",
         "//donner/svg/renderer",
-        "//donner/svg/renderer/geode:test_gpu_wait_limit",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -2309,6 +2311,18 @@ donner_cc_test(
     deps = [
         "//donner/base",
         "//donner/editor:element_dependents",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "geometry_resize_tests",
+    srcs = ["GeometryResize_tests.cc"],
+    deps = [
+        "//donner/base",
+        "//donner/editor:geometry_resize",
         "//donner/svg",
         "//donner/svg/parser",
         "@com_google_gtest//:gtest_main",

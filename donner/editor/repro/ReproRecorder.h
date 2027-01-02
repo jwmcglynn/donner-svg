@@ -20,6 +20,7 @@
 #include <filesystem>
 #include <functional>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 
@@ -40,6 +41,10 @@ struct FrameContext {
   /// When set, `ReproFrame::deltaMs` records this wall-clock delta and `ReproFrame::repeatDeltaMs`
   /// records the post-`NewFrame` clamped `ImGuiIO::DeltaTime` whenever the two differ.
   std::optional<double> wallClockDeltaSeconds;
+  /// Whether the editor window has the input focus in this frame. Changes are recorded as `focus`
+  /// events, and without a value none are recorded. ImGui cannot tell: `ImGuiIO::AppFocusLost` is
+  /// set only in the frame that loses the focus, and ImGui drops the event that brings it back.
+  std::optional<bool> windowFocused;
 };
 
 /// Options passed at construction. All fields populated from editor
@@ -88,7 +93,8 @@ public:
   /// Serialize the in-memory recording to the configured output path.
   /// Called from the editor's shutdown path (or invoked manually from
   /// a signal handler); safe to call more than once (subsequent calls
-  /// overwrite the file atomically).
+  /// overwrite the file atomically). Warns on `stderr` if the recording
+  /// is too long to be replayed to its end.
   ///
   /// Returns `true` on success.
   [[nodiscard]] bool flush();
@@ -98,18 +104,32 @@ public:
   [[nodiscard]] std::size_t frameCount() const { return file_.frames.size(); }
 
 private:
+  /// Append the presses and releases of keys in this frame. A key that is held when the window
+  /// loses the focus counts as released in that frame.
+  void appendKeyEvents(ReproFrame& frame);
+
+  /// Append a resize event if the window size differs from the one in the previous frame.
+  void appendResizeEvent(int width, int height, ReproFrame& frame);
+
+  /// Append a focus event if the window lost or got back the focus since the previous frame. The
+  /// first known state is only the start to compare with.
+  void appendFocusEvent(const FrameContext& context, ReproFrame& frame);
+
   ReproRecorderOptions options_;
   ReproFile file_;
   std::chrono::steady_clock::time_point startTime_;
   bool started_ = false;
+  /// The last position that ImGui had. ImGui has none after the window lost the focus.
+  double lastMouseX_ = kReproMouseBeforeFirstPosition;
+  double lastMouseY_ = kReproMouseBeforeFirstPosition;
   // Previous-frame state for diffing discrete events.
-  double prevMouseX_ = 0.0;
-  double prevMouseY_ = 0.0;
   int prevButtonMask_ = 0;
   int prevModifiers_ = 0;
   int prevWindowWidth_ = 0;
   int prevWindowHeight_ = 0;
-  bool prevWindowFocused_ = true;
+  std::optional<bool> prevWindowFocused_;
+  /// Keys, as `ImGuiKey` values, whose last recorded event is a press.
+  std::set<int> heldKeys_;
 };
 
 }  // namespace donner::editor::repro

@@ -215,11 +215,11 @@ public:
   /// Set the visibility of @p element by toggling its `display` presentation
   /// attribute. Hiding captures the element's current author `display` value
   /// (if any) before overwriting it with `display="none"`. Showing restores
-  /// that captured value when the element was not hidden with it (e.g.
-  /// `display="block"`, or `contents` on a group), so a hide/show round trip
-  /// does not clobber it; otherwise (no captured value, or the element was never hidden through
-  /// this toggle this session) it writes `display="inline"` (a definitively
-  /// visible value, observable through the computed-style visibility check).
+  /// that value unless it hides the element, as `contents` does for a shape. It
+  /// then removes the attribute, as it does when there was no value. Without an
+  /// earlier Hide, the current value counts. `style` and stylesheet rules win over
+  /// the attribute: Hide does nothing where they show the element, and Show
+  /// cannot show an element that they hide.
   /// Routes through `applyMutation` so the Layers panel eye button and
   /// context menu share one code path. Visibility toggles are intentionally
   /// NOT lock-gated. Each toggle records one undo entry that restores the
@@ -693,7 +693,8 @@ public:
 
   /// Find every geometry element whose painted shape intersects `documentRect`. Used by marquee
   /// selection. Returns elements in document order (root-to-leaf depth-first), so callers that care
-  /// about z-order can rely on a stable sequence.
+  /// about z-order can rely on a stable sequence. If the shapes near `documentRect` are too complex
+  /// for one query, it can also return elements that only come near it.
   [[nodiscard]] std::vector<svg::SVGGraphicsElement> hitTestRect(const Box2d& documentRect);
 
   /// Return every selectable geometry element in the document, in document order (root-to-leaf
@@ -702,6 +703,13 @@ public:
   /// nodes (`<defs>`, gradients, plain containers, XML text nodes) are excluded, so it matches what
   /// marquee selection treats as selectable. Empty when there is no document.
   [[nodiscard]] std::vector<svg::SVGElement> selectableElements();
+
+  /// Whether a resize scales the stroke with the element. Off by default: the stroke keeps its
+  /// width, where the geometry of the element allows it.
+  [[nodiscard]] bool scaleStrokes() const { return scaleStrokes_; }
+
+  /// Set \ref scaleStrokes. A resize that is going on keeps what it started with.
+  void setScaleStrokes(bool scaleStrokes) { scaleStrokes_ = scaleStrokes; }
 
   /// Access the underlying `UndoTimeline`. Tools record begin/commit
   /// transactions on it directly; `EditorApp::undo()` below is the
@@ -913,9 +921,9 @@ private:
 
   /// Per-session memory of the author `display` value an element carried
   /// immediately before `setElementVisible` hid it, so the matching Show
-  /// restores that value instead of clobbering it with `display="inline"`.
-  /// `std::nullopt` for the captured value means the element had no author
-  /// `display` attribute at all, or one that hid it. The entry is kept after Show, so a Show
+  /// restores that value instead of removing the attribute.
+  /// `std::nullopt` for the captured value means that the element had no
+  /// `display` attribute, or one that hides it. The entry is kept after Show, so a Show
   /// after an undone Show restores the same value. Because each entry owns an `SVGElement` handle,
   /// a frame that detaches or replaces its element prunes the entry (see
   /// \ref pruneHiddenElementDisplayCache), so a stale handle cannot retain
@@ -940,6 +948,7 @@ private:
   /// Edits that remove the drafts from \ref cleanSourceText_.
   std::vector<svg::source::SourceEdit> cleanEditsToSourceText_;
   bool isDirty_ = false;
+  bool scaleStrokes_ = false;
   std::string pasteError_;
   std::string fileWarning_;
   ActivePaintStyle activePaintStyle_;

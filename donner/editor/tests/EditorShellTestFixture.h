@@ -51,7 +51,6 @@
 #include "donner/editor/EmbeddedSvgIcon.h"
 #include "donner/editor/FillStrokeWidget.h"
 #include "donner/editor/ImGuiInternalIncludes.h"
-#include "donner/editor/InMemoryClipboard.h"
 #include "donner/editor/LayersPanel.h"
 #include "donner/editor/PresentedFrameComposer.h"
 #include "donner/editor/gui/EditorWindow.h"
@@ -63,6 +62,7 @@
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/editor/tests/CompositorDebugPanelTestAccess.h"
 #include "donner/editor/tests/ImGuiPopupTestUtils.h"
+#include "donner/editor/tests/InMemoryClipboard.h"
 #include "donner/editor/tests/PreviewScriptTestUtils.h"
 #include "donner/editor/tests/RenderCoordinatorTestAccess.h"
 #include "donner/svg/SVGGeometryElement.h"
@@ -214,6 +214,29 @@ public:
   static bool PreviewInputReady(const EditorShell& shell) {
     return shell.animationFramePresented() && !shell.animationResetPending_ &&
            !shell.renderCoordinator_.renderWorker().isBusy();
+  }
+  /// Raster pixels per document unit, or zero for an empty raster.
+  static Vector2d RasterScale(const Box2d& documentRect, const Vector2i& outputSizePx) {
+    const Vector2d size = documentRect.size();
+    return size.x > 0.0 && size.y > 0.0 ? Vector2d(outputSizePx.x / size.x, outputSizePx.y / size.y)
+                                        : Vector2d::Zero();
+  }
+  /// Raster pixels per document unit that the current viewport asks for.
+  static Vector2d ViewportRasterScale(const EditorShell& shell) {
+    const EditorRasterViewport raster = shell.viewportForReadback().rasterViewport();
+    return RasterScale(raster.documentRect, raster.outputSizePx);
+  }
+  /// Raster pixels per document unit of the picture on screen, or zero before the first one.
+  static Vector2d PresentedRasterScale(const EditorShell& shell) {
+    const auto frame = shell.renderCoordinator_.framePresentation();
+    return frame ? RasterScale(frame->rasterDocumentRect(), frame->rasterOutputSizePx())
+                 : Vector2d::Zero();
+  }
+  /// Whether the picture on screen was drawn for the current zoom, not scaled to it.
+  static bool PresentedAtViewportZoom(const EditorShell& shell) {
+    constexpr double kTolerance = 1e-3;
+    const Vector2d difference = PresentedRasterScale(shell) - ViewportRasterScale(shell);
+    return std::abs(difference.x) <= kTolerance && std::abs(difference.y) <= kTolerance;
   }
   static void SetPreviewStart(EditorShell& shell, double seconds) {
     shell.animationPreviewStartSeconds_ = seconds;
@@ -1422,7 +1445,12 @@ public:
                                      const Box2d& selectionBounds) {
     const std::array<Box2d, 1> bounds = {selectionBounds};
     return shell.selectTool_.tryStartRedragOnSelected(shell.app_, documentPoint, MouseModifiers{},
-                                                      bounds);
+                                                      SelectionBoxes{bounds, bounds});
+  }
+
+  /// Press the handle of the selection box at \p documentPoint.
+  static void PressSelectionHandle(EditorShell& shell, const Vector2d& documentPoint) {
+    shell.selectTool_.onMouseDown(shell.app_, documentPoint, MouseModifiers{});
   }
 
   static bool MoveSelectedShapeDrag(EditorShell& shell, const Vector2d& documentPoint) {
@@ -1704,6 +1732,7 @@ void ExpectPresentationSlot(gui::EditorWindow& window);
 svg::RendererBitmap CaptureShellFrame(gui::EditorWindow& window, EditorShell& shell,
                                       bool contentOnly = false);
 void RunIdleFramesToQuiescence(gui::EditorWindow& window, EditorShell& shell, int frames = 4);
+void SeekPausedPreviewAndWait(gui::EditorWindow& window, EditorShell& shell, double seconds);
 void RunFramesUntilDisplayedSelectionBounds(gui::EditorWindow& window, EditorShell& shell);
 std::uint64_t HoldRasterWhileLiveDocumentAdvances(gui::EditorWindow& window, EditorShell& shell);
 bool WaitForStyleSourceDecorations(EditorShell& shell);

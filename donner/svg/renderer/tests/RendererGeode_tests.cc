@@ -47,7 +47,9 @@
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGImageElement.h"
 #include "donner/svg/SVGMarkerElement.h"
+#include "donner/svg/SVGPathElement.h"
 #include "donner/svg/SVGPatternElement.h"
+#include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/filter/FilterGraph.h"
 #include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/parser/SVGParser.h"
@@ -2944,12 +2946,14 @@ TEST_F(RendererGeodeTest, AbandoningOneFramePreservesItsUnsubmittedSibling) {
       beginFrame(*parent);
     }
 
-    ASSERT_THAT(device->runtimeDevice().waitForSerial(siblingPending.serial, 2.0),
-                testing::IsTrue());
+    ASSERT_THAT(
+        device->runtimeDevice().waitForSerial(siblingPending.serial, gpu::kHangGuardSeconds),
+        testing::IsTrue());
     sibling.endFrame();
     const uint64_t siblingFrameSerial = device->runtimeDevice().lastSubmittedSerial();
     ASSERT_THAT(siblingFrameSerial, testing::Gt(siblingPending.serial));
-    ASSERT_THAT(device->runtimeDevice().waitForSerial(siblingFrameSerial, 2.0), testing::IsTrue());
+    ASSERT_THAT(device->runtimeDevice().waitForSerial(siblingFrameSerial, gpu::kHangGuardSeconds),
+                testing::IsTrue());
     const RendererBitmap pixels = sibling.takeSnapshot();
     ASSERT_THAT(pixels.dimensions, testing::Eq(Vector2i(kViewportSize, kViewportSize)));
     EXPECT_THAT(PixelAt(pixels, 32, 32), Rgba(0, 0, 255, 255));
@@ -9600,22 +9604,28 @@ TEST_F(RendererGeodeTest, RefusedStrokeEndsTheFrameLikeTinySkia) {
     std::string_view label;
     /// What the refused element draws before its stroke.
     std::string_view fill;
-    std::string_view element;
+    std::string element;
   };
+  // All of this line is in view, so the outline of its stroke has every dash.
+  std::string foldedLine = "M4 24";
+  for (int i = 0; i < 250; ++i) {
+    foldedLine += "H124H4";
+  }
   const std::array<StrokeCase, 6> cases = {{
       {"many_dashes", "",
-       R"svg(<path d="M-1000000 24H1000000" stroke="red" stroke-width="8" stroke-dasharray="0.05"/>)svg"},
+       R"svg(<path d="M-1000000 24H1000000" stroke="red" stroke-width="8" stroke-dasharray="0.1"/>)svg"},
       {"many_dashes_of_a_filled_shape",
-       R"svg(<rect x="40" y="8" width="32" height="32" fill="#20a020"/>)svg",
-       R"svg(<rect x="40" y="8" width="32" height="32" fill="#20a020" stroke="red" stroke-width="4" stroke-dasharray="0.00001"/>)svg"},
+       R"svg(<rect x="40" y="8" width="32" height="110000" fill="#20a020"/>)svg",
+       R"svg(<rect x="40" y="8" width="32" height="110000" fill="#20a020" stroke="red" stroke-width="4" stroke-dasharray="0.1"/>)svg"},
       {"many_dashes_by_path_length", "",
-       R"svg(<path d="M4 24H124" pathLength="1000000" stroke="red" stroke-width="8" stroke-dasharray="0.1"/>)svg"},
+       R"svg(<path d="M-1000000 24H1000000" pathLength="1000000" stroke="red" stroke-width="8" stroke-dasharray="0.1"/>)svg"},
       {"many_dashes_in_a_layer", "",
-       R"svg(<g opacity="0.5"><path d="M-1000000 24H1000000" stroke="red" stroke-width="8" stroke-dasharray="0.05"/></g>)svg"},
+       R"svg(<g opacity="0.5"><path d="M-1000000 24H1000000" stroke="red" stroke-width="8" stroke-dasharray="0.1"/></g>)svg"},
       {"dash_length_is_not_finite", "",
        R"svg(<path d="M-1e308 24H1e308" fill="none" stroke="red" stroke-width="8" stroke-dasharray="5"/>)svg"},
       {"many_outline_points", "",
-       R"svg(<path d="M0 24H60000" stroke="red" stroke-width="40" stroke-linecap="round" stroke-dasharray="1"/>)svg"},
+       R"svg(<path fill="none" stroke="red" stroke-width="40" stroke-linecap="round" stroke-dasharray="1" d=")svg" +
+           foldedLine + R"svg("/>)svg"},
   }};
   constexpr std::string_view kBefore = R"svg(<rect width="32" height="48" fill="#2020d0"/>)svg";
   constexpr std::string_view kAfter =
@@ -9813,14 +9823,23 @@ std::string LongDashTestDocument(std::string_view body) {
 
 /// A stroke draws the dashes in view, however many dashes the path has before and after them, and
 /// the frame goes on after it. Each reference is a short path whose dashes have the same positions
-/// in view. Dash edges are on whole pixels.
+/// in view. The CPU renderer draws the reference if all dash edges are on whole pixels. It covers
+/// the pixels of round edges differently, so Geode draws the reference for round dots.
 TEST_F(RendererGeodeTest, LongDashedStrokesDrawTheDashesInView) {
   struct LongDashCase {
     std::string_view label;
     std::string_view body;
     std::string_view reference;
+    bool roundEdges = false;
   };
-  const std::array<LongDashCase, 10> cases = {{
+  const std::array<LongDashCase, 12> cases = {{
+      {"more_dashes_than_one_band_holds",
+       R"svg(<path d="M-40000 50H40000" stroke-dasharray="1"/>)svg",
+       R"svg(<path d="M-20 50H120" stroke-dasharray="1"/>)svg"},
+      {"more_round_dots_than_one_band_holds",
+       R"svg(<path d="M-20000 50H20000" stroke-linecap="round" stroke-dasharray="0 4"/>)svg",
+       R"svg(<path d="M-20 50H120" stroke-linecap="round" stroke-dasharray="0 4"/>)svg",
+       /*roundEdges=*/true},
       {"dash_limit_in_view", R"svg(<path d="M-655310 50H100" stroke-dasharray="5"/>)svg",
        R"svg(<path d="M-20 50H100" stroke-dasharray="5"/>)svg"},
       {"dash_limit_before_the_view",
@@ -9866,8 +9885,17 @@ TEST_F(RendererGeodeTest, LongDashedStrokesDrawTheDashesInView) {
     RendererGeode renderer = createRenderer();
     renderer.draw(*document);
     EXPECT_THAT(renderer.deviceLost(), testing::IsFalse());
-    editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(),
-                                         RenderWithTinySkia(*referenceDocument),
+    RendererGeode referenceRenderer = createRenderer();
+    if (dashCase.roundEdges) {
+      referenceRenderer.draw(*referenceDocument);
+    }
+    const RendererBitmap reference = dashCase.roundEdges ? referenceRenderer.takeSnapshot()
+                                                         : RenderWithTinySkia(*referenceDocument);
+    if (dashCase.roundEdges) {
+      EXPECT_THAT(PixelAt(reference, 96, 100), RgbaEq(255, 0, 0, 255)) << "in a dot";
+      EXPECT_THAT(PixelAt(reference, 100, 100), IsTransparent()) << "between two dots";
+    }
+    editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), reference,
                                          "long_dashed_stroke_" + std::string(dashCase.label),
                                          editor::tests::PixelmatchIdentityParams());
   }
@@ -9918,6 +9946,691 @@ TEST_F(RendererGeodeTest, LongDashedStrokeOutlineFollowsTheView) {
   editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), first, "long_dash_far_pan",
                                        editor::tests::PixelmatchIdentityParams());
   EXPECT_EQ(flattensInView(Transform2d::Scale(0.1)), 1u) << "a view ten times as wide";
+}
+
+/// All copies of a path in view share one outline of its stroke, however many dashes it has, if the
+/// outline holds all of them. The copies are more than half a view apart.
+TEST_F(RendererGeodeTest, CopiesOfAManyDashedStrokeShareOneOutline) {
+  std::string source =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="50"><defs><path id="p" fill="none" stroke="red" stroke-dasharray="0.25" d="M1 1)svg";
+  for (int i = 0; i < 20; ++i) {
+    source += "h30v1h-30v1";
+  }
+  source += R"svg("/></defs><use href="#p"/><use href="#p" x="150"/></svg>)svg";
+  std::optional<SVGDocument> document;
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, document));
+  RendererGeode renderer = createRenderer();
+  for (const std::uint64_t expectedOutlines : {1u, 0u}) {
+    renderer.draw(*document);
+    EXPECT_FALSE(renderer.resourceStats().geometryBudgetRejected);
+    EXPECT_THAT(renderer.resourceStats().dashWorkUnits, testing::Gt(2 * 2048u))
+        << "Premise: an outline that does not hold all of these dashes depends on the view";
+    EXPECT_THAT(renderer.lastFrameTimings().counters.strokeOutlineFlattens,
+                testing::Eq(expectedOutlines));
+  }
+}
+
+/// Dashes of 0.07 pixels put more than 32768 edges in the one band of a line of 1200 pixels. Each
+/// pixel of the line is half covered, give or take one half of a dash, and the rect after it is
+/// drawn. A second frame draws from the retained outline.
+TEST_F(RendererGeodeTest, LineOfVeryFineDashesKeepsTheShapeAfterIt) {
+  for (const bool isVertical : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "isVertical=" << isVertical);
+    std::optional<SVGDocument> document;
+    ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(
+        isVertical ? R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="40" height="1200">
+        <path d="M10 0V1200" stroke="black" stroke-width="8" stroke-dasharray="0.07"/>
+        <rect x="24" width="8" height="1200" fill="green"/></svg>)svg"
+                   : R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="40">
+        <path d="M0 10H1200" stroke="black" stroke-width="8" stroke-dasharray="0.07"/>
+        <rect y="24" width="1200" height="8" fill="green"/></svg>)svg",
+        document));
+    const auto pixelAt = [&](const RendererBitmap& bitmap, int along, int across) {
+      return isVertical ? PixelAt(bitmap, across, along) : PixelAt(bitmap, along, across);
+    };
+    RendererGeode renderer = createRenderer();
+    for (const std::uint64_t expectedOutlines : {1u, 0u}) {
+      SCOPED_TRACE(testing::Message() << "expectedOutlines=" << expectedOutlines);
+      renderer.draw(*document);
+      const RendererBitmap bitmap = renderer.takeSnapshot();
+      EXPECT_THAT(renderer.resourceStats().geometryBudgetRejected, testing::IsFalse());
+      EXPECT_THAT(renderer.lastFrameTimings().counters.strokeOutlineFlattens,
+                  testing::Eq(expectedOutlines));
+      for (const int along : {1, 300, 599, 600, 899, 1198}) {
+        SCOPED_TRACE(along);
+        EXPECT_THAT(pixelAt(bitmap, along, 10)[3],
+                    testing::AllOf(testing::Ge(118), testing::Le(137)));
+        EXPECT_THAT(pixelAt(bitmap, along, 28), RgbaEq(0, 128, 0, 255));
+      }
+    }
+  }
+}
+
+/// Strokes of a 128 by 48 document that are divided into tiles if the path encoder takes few items.
+struct TiledStrokeCase {
+  std::string_view label;
+  std::string_view defs;
+  std::string_view stroke;
+};
+constexpr std::string_view kTiledStrokeBefore =
+    R"svg(<rect width="128" height="12" fill="#2020d0"/>)svg";
+constexpr std::string_view kTiledStrokeAfter =
+    R"svg(<rect x="96" width="8" height="48" fill="#d0d020"/>)svg";
+
+/// The tiles of a stroke paint each pixel once and as the whole outline does, with every paint and
+/// under every clip. They share no dash work: the frame is charged for the stroke once.
+TEST_F(RendererGeodeTest, TilesOfAStrokeLookLikeTheWholeStroke) {
+  constexpr std::array<TiledStrokeCase, 11> kCases = {{
+      {"translucent", "",
+       R"svg(<path d="M4 24H124" stroke="red" stroke-opacity="0.5" stroke-width="30"
+              stroke-dasharray="0.375 0.125"/>)svg"},
+      {"vertical", "",
+       R"svg(<path d="M50 2V46" stroke="red" stroke-opacity="0.5" stroke-width="80"
+              stroke-dasharray="0.3"/>)svg"},
+      {"many_lines", "",
+       R"svg(<path d="M4 8H124M4 18H124M4 28H124M4 38H124" stroke="red" stroke-opacity="0.5"
+              stroke-width="6" stroke-dasharray="0.3"/>)svg"},
+      {"curve", "",
+       R"svg(<path d="M4 40C30 -40 90 90 124 6" stroke="red" stroke-opacity="0.5" fill="none"
+              stroke-width="6" stroke-dasharray="0.3"/>)svg"},
+      {"rotated", "",
+       R"svg(<path d="M4 24H124" transform="rotate(20 64 24)" stroke="red" stroke-width="20"
+              stroke-dasharray="0.3"/>)svg"},
+      {"linear_gradient",
+       R"svg(<linearGradient id="g"><stop stop-color="red"/><stop offset="1" stop-color="lime"/>
+             </linearGradient>)svg",
+       R"svg(<path d="M4 20L124 28" stroke="url(#g)" stroke-width="20"
+              stroke-dasharray="0.3"/>)svg"},
+      {"radial_gradient",
+       R"svg(<radialGradient id="g"><stop stop-color="red"/><stop offset="1" stop-color="lime"/>
+             </radialGradient>)svg",
+       R"svg(<path d="M4 20L124 28" stroke="url(#g)" stroke-width="20"
+              stroke-dasharray="0.3"/>)svg"},
+      {"pattern",
+       R"svg(<pattern id="p" patternUnits="userSpaceOnUse" width="8" height="8">
+             <rect width="4" height="8" fill="red"/><rect x="4" width="4" height="8" fill="lime"/>
+             </pattern>)svg",
+       R"svg(<path d="M4 24H124" stroke="url(#p)" stroke-width="20"
+              stroke-dasharray="0.3"/>)svg"},
+      {"clip_path_and_layer",
+       R"svg(<clipPath id="c"><circle cx="64" cy="24" r="20"/></clipPath>)svg",
+       R"svg(<g clip-path="url(#c)" opacity="0.5"><path d="M4 24H124" stroke="red"
+              stroke-width="40" stroke-dasharray="0.3"/></g>)svg"},
+      {"clip_between_pixels",
+       R"svg(<clipPath id="c"><rect x="10.5" y="6.25" width="90.25" height="30.5"/></clipPath>)svg",
+       R"svg(<path d="M4 24H124" clip-path="url(#c)" stroke="red" stroke-width="40"
+              stroke-dasharray="0.3"/>)svg"},
+      {"mask",
+       R"svg(<mask id="m" maskUnits="userSpaceOnUse" width="128" height="48"><path d="M4 24H124"
+              stroke="white" stroke-width="30" stroke-dasharray="0.3"/></mask>)svg",
+       R"svg(<rect width="128" height="48" fill="red" mask="url(#m)"/>)svg"},
+  }};
+  for (const TiledStrokeCase& strokeCase : kCases) {
+    SCOPED_TRACE(strokeCase.label);
+    const std::string body = std::string(kTiledStrokeBefore) + std::string(strokeCase.stroke) +
+                             std::string(kTiledStrokeAfter);
+    std::optional<SVGDocument> document;
+    std::optional<SVGDocument> wholeDocument;
+    ASSERT_NO_FATAL_FAILURE(
+        ParseDocumentWithoutWarnings(GradientTestDocument(strokeCase.defs, body), document));
+    ASSERT_NO_FATAL_FAILURE(
+        ParseDocumentWithoutWarnings(GradientTestDocument(strokeCase.defs, body), wholeDocument));
+    RendererGeode whole = createRenderer();
+    whole.draw(*wholeDocument);
+    const RendererResourceStats wholeStats = whole.resourceStats();
+    RendererGeode renderer = createRenderer();
+    renderer.setPathEncoderItemLimitForTesting(wholeStats.geometryItems * 2 / 5);
+    for (int frame = 0; frame < 2; ++frame) {
+      SCOPED_TRACE(frame);
+      renderer.draw(*document);
+      const RendererResourceStats stats = renderer.resourceStats();
+      EXPECT_THAT(stats.geometryBudgetRejected, testing::IsFalse());
+      EXPECT_THAT(stats.geometryDraws, testing::Gt(wholeStats.geometryDraws + 1u))
+          << "Premise: the stroke is drawn in more than two tiles";
+      EXPECT_THAT(stats.dashWorkUnits, testing::Eq(wholeStats.dashWorkUnits));
+      EXPECT_THAT(stats.gradientStops, testing::Eq(wholeStats.gradientStops));
+      editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), whole.takeSnapshot(),
+                                           "tiled_stroke_" + std::string(strokeCase.label),
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+/// If a small tile of a stroke still has too many dashes, only this stroke is left out. The shapes
+/// before and after it are drawn, and a mask with such a stroke hides its content.
+TEST_F(RendererGeodeTest, StrokeThatTilesCannotHoldIsLeftOutAlone) {
+  constexpr std::array<TiledStrokeCase, 2> kCases = {{
+      {"shape", "",
+       R"svg(<path d="M4 24H124" stroke="red" stroke-width="30" stroke-dasharray="0.3"/>)svg"},
+      {"mask",
+       R"svg(<mask id="m" maskUnits="userSpaceOnUse" width="128" height="48">
+             <rect width="128" height="48" fill="white"/><path d="M4 24H124" stroke="black"
+              stroke-width="30" stroke-dasharray="0.3"/></mask>)svg",
+       R"svg(<rect width="128" height="48" fill="red" mask="url(#m)"/>)svg"},
+  }};
+  std::optional<SVGDocument> withoutStroke;
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(
+      GradientTestDocument("", std::string(kTiledStrokeBefore) + std::string(kTiledStrokeAfter)),
+      withoutStroke));
+  RendererGeode expected = createRenderer();
+  expected.draw(*withoutStroke);
+  const RendererBitmap expectedBitmap = expected.takeSnapshot();
+  for (const TiledStrokeCase& strokeCase : kCases) {
+    SCOPED_TRACE(strokeCase.label);
+    std::optional<SVGDocument> document;
+    ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(
+        GradientTestDocument(strokeCase.defs, std::string(kTiledStrokeBefore) +
+                                                  std::string(strokeCase.stroke) +
+                                                  std::string(kTiledStrokeAfter)),
+        document));
+    RendererGeode renderer = createRenderer();
+    renderer.setPathEncoderItemLimitForTesting(100u);
+    for (int frame = 0; frame < 2; ++frame) {
+      SCOPED_TRACE(frame);
+      renderer.draw(*document);
+      EXPECT_THAT(renderer.resourceStats().geometryBudgetRejected, testing::IsFalse());
+      EXPECT_THAT(renderer.lastFrameTimings().counters.strokeOutlinesRefused, testing::Eq(1u));
+      editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), expectedBitmap,
+                                           "left_out_stroke_" + std::string(strokeCase.label),
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+/// A stroke whose outline is divided into tiles encodes nothing on an unchanged second frame.
+TEST_F(RendererGeodeTest, TiledStrokeEncodesNothingOnUnchangedSecondFrame) {
+  std::optional<SVGDocument> document;
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="40">
+        <path d="M0 10H1200" fill="none" stroke="black" stroke-width="8"
+              stroke-dasharray="0.07"/></svg>)svg",
+      document));
+
+  RendererGeode renderer = createRenderer();
+  renderer.draw(*document);
+  const RendererBitmap firstFrame = renderer.takeSnapshot();
+  EXPECT_THAT(renderer.resourceStats().geometryBudgetRejected, testing::IsFalse());
+  EXPECT_THAT(renderer.lastFrameTimings().counters.strokeOutlineFlattens, testing::Eq(1u));
+  EXPECT_THAT(renderer.lastFrameTimings().counters.pathEncodes, testing::Gt(1u))
+      << "Premise: the first frame rejects the whole outline and encodes tiles";
+
+  renderer.draw(*document);
+  EXPECT_THAT(renderer.resourceStats().geometryBudgetRejected, testing::IsFalse());
+  EXPECT_THAT(renderer.lastFrameTimings().counters.strokeOutlineFlattens, testing::Eq(0u));
+  EXPECT_THAT(renderer.lastFrameTimings().counters.pathEncodes, testing::Eq(0u))
+      << "An unchanged second frame must reuse the cached tiles without re-encoding";
+  editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), firstFrame,
+                                       "tiled_stroke_unchanged_second_frame",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+/// Cached outline tiles are reused only when both the device transform and target size match.
+TEST_F(RendererGeodeTest, TiledStrokeReencodesWhenTransformOrTargetSizeChanges) {
+  // A document without a size takes the size of the canvas, at a scale of one.
+  constexpr std::string_view kSource = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+        <g id="g"><path id="p" d="M4 24H156" fill="none" stroke="red" stroke-opacity="0.5"
+             stroke-width="30" stroke-dasharray="0.375 0.125"/></g></svg>)svg";
+  std::optional<SVGDocument> document;
+  std::optional<SVGDocument> wholeDocument;
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(kSource, document));
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(kSource, wholeDocument));
+  document->setCanvasSize(128, 48);
+  wholeDocument->setCanvasSize(128, 48);
+
+  RendererGeode whole = createRenderer();
+  whole.draw(*wholeDocument);
+  const std::size_t itemLimit = whole.resourceStats().geometryItems * 2 / 5;
+
+  RendererGeode renderer = createRenderer();
+  renderer.setPathEncoderItemLimitForTesting(itemLimit);
+
+  const auto expectMatchingFrame = [&](std::string_view label, bool expectEncode) {
+    SCOPED_TRACE(label);
+    whole.draw(*wholeDocument);
+    renderer.draw(*document);
+    EXPECT_THAT(renderer.resourceStats().geometryBudgetRejected, testing::IsFalse());
+    if (expectEncode) {
+      EXPECT_THAT(renderer.lastFrameTimings().counters.pathEncodes, testing::Gt(0u));
+    } else {
+      EXPECT_THAT(renderer.lastFrameTimings().counters.pathEncodes, testing::Eq(0u));
+    }
+    editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), whole.takeSnapshot(),
+                                         "tiled_stroke_cache_" + std::string(label),
+                                         editor::tests::PixelmatchIdentityParams());
+  };
+
+  expectMatchingFrame("initial", /*expectEncode=*/true);
+  expectMatchingFrame("initial_reused", /*expectEncode=*/false);
+
+  document->querySelector("#g")->setAttribute("transform", "translate(20 0)");
+  wholeDocument->querySelector("#g")->setAttribute("transform", "translate(20 0)");
+  expectMatchingFrame("translated", /*expectEncode=*/true);
+  expectMatchingFrame("translated_reused", /*expectEncode=*/false);
+
+  document->setCanvasSize(160, 48);
+  wholeDocument->setCanvasSize(160, 48);
+  expectMatchingFrame("resized", /*expectEncode=*/true);
+  expectMatchingFrame("resized_reused", /*expectEncode=*/false);
+}
+
+/// Kept outline tiles count toward the document's cached geometry budget, are refused when the
+/// budget leaves room only for the stroke outline, and release their bytes when the path changes.
+TEST_F(RendererGeodeTest, TiledStrokeCacheCountsTowardDocumentGeometryBudget) {
+  const std::string source = GradientTestDocument(
+      "",
+      R"svg(<path id="p" d="M4 24H124" fill="none" stroke="red" stroke-opacity="0.5"
+             stroke-width="30" stroke-dasharray="0.375 0.125"/>)svg");
+  std::optional<SVGDocument> document;
+  std::optional<SVGDocument> tightDocument;
+  std::optional<SVGDocument> wholeDocument;
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, document));
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, tightDocument));
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, wholeDocument));
+
+  RendererGeode whole = createRenderer();
+  whole.draw(*wholeDocument);
+  const RendererBitmap wholeBitmap = whole.takeSnapshot();
+  const std::size_t itemLimit = whole.resourceStats().geometryItems * 2 / 5;
+
+  RendererGeode renderer = createRenderer();
+  renderer.setPathEncoderItemLimitForTesting(itemLimit);
+  renderer.draw(*document);
+  ASSERT_THAT(renderer.resourceStats().geometryBudgetRejected, testing::IsFalse());
+  ASSERT_THAT(renderer.lastFrameTimings().counters.pathEncodes, testing::Gt(1u));
+
+  const auto* budget =
+      document->registry().ctx().find<std::shared_ptr<geode::GeodeDocumentGeometryBudget>>();
+  ASSERT_THAT(budget, testing::NotNull());
+  const std::optional<SVGElement> pathElement = document->querySelector("#p");
+  ASSERT_THAT(pathElement, testing::Optional(testing::_));
+  const auto* cache = pathElement->unsafeEntityHandle().try_get<geode::GeodePathCacheComponent>();
+  ASSERT_THAT(cache, testing::NotNull());
+  std::size_t outlineBytes = 0;
+  for (const auto& variant : cache->strokeVariants) {
+    if (variant) {
+      ASSERT_THAT(variant->retainedBytes(), testing::Optional(testing::Gt(0u)));
+      outlineBytes += *variant->retainedBytes();
+    }
+  }
+  ASSERT_THAT(outlineBytes, testing::Gt(0u));
+  const std::uint64_t cachedWithTiles = (*budget)->cacheBytes();
+  EXPECT_THAT(cachedWithTiles, testing::Gt(outlineBytes))
+      << "Kept outline tiles must be charged to the document geometry cache budget";
+
+  // Lowering the document cache ceiling to the stroke outline alone refuses the tiles without
+  // breaking rendering; the second frame keeps the outline but re-encodes the tiles.
+  RendererGeode tightRenderer = createRenderer();
+  tightRenderer.setPathEncoderItemLimitForTesting(itemLimit);
+  tightRenderer.setGeometryBudgetForTesting(/*maximumDraws=*/4096u, /*maximumItems=*/1u << 20,
+                                            /*maximumFrameBytes=*/64u << 20,
+                                            /*maximumCacheBytes=*/outlineBytes,
+                                            /*maximumResidentBytes=*/64u << 20);
+  tightRenderer.draw(*tightDocument);
+  const auto* tightBudget =
+      tightDocument->registry().ctx().find<std::shared_ptr<geode::GeodeDocumentGeometryBudget>>();
+  ASSERT_THAT(tightBudget, testing::NotNull());
+  EXPECT_THAT((*tightBudget)->cacheBytes(), testing::Le(outlineBytes));
+  EXPECT_THAT((*tightBudget)->rejected(), testing::IsFalse())
+      << "Refusing outline tiles must not latch document geometry cache rejection";
+  editor::tests::CompareBitmapToBitmap(tightRenderer.takeSnapshot(), wholeBitmap,
+                                       "tiled_stroke_tight_budget_frame1",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  tightRenderer.draw(*tightDocument);
+  EXPECT_THAT(tightRenderer.lastFrameTimings().counters.strokeOutlineFlattens, testing::Eq(0u));
+  EXPECT_THAT(tightRenderer.lastFrameTimings().counters.pathEncodes, testing::Gt(0u))
+      << "Tiles refused by the cache limit must not be retained";
+  EXPECT_THAT((*tightBudget)->cacheBytes(), testing::Le(outlineBytes));
+  editor::tests::CompareBitmapToBitmap(tightRenderer.takeSnapshot(), wholeBitmap,
+                                       "tiled_stroke_tight_budget_frame2",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  // Changing the path releases the cached outline and its tiles from the document budget.
+  document->querySelector("#p")->setAttribute("d", "M4 24H10");
+  renderer.draw(*document);
+  EXPECT_THAT((*budget)->cacheBytes(), testing::Lt(cachedWithTiles))
+      << "Invalidating the path must release the cached tiles from the document budget";
+}
+
+/// Refusing outline tiles that do not fit or would leave less than half of the document cache
+/// limit free must not latch cache rejection or starve later paths: after adding a second stroked
+/// path, two frames later only the tiles are encoded again, `strokeOutlineFlattens` is zero, and
+/// `rejected()` stays false.
+TEST_F(RendererGeodeTest, RefusedOutlineTilesLeaveDocumentCacheOpenForLaterPaths) {
+  const std::string source = GradientTestDocument(
+      "",
+      R"svg(<path id="p" d="M4 24H124" fill="none" stroke="red" stroke-opacity="0.5"
+             stroke-width="30" stroke-dasharray="0.375 0.125"/>)svg");
+  const std::string secondPathSource = GradientTestDocument(
+      "", R"svg(<path id="p2" d="M4 8H40" fill="none" stroke="blue" stroke-width="4"/>)svg");
+  std::optional<SVGDocument> wholeDocument;
+  std::optional<SVGDocument> probeDocument;
+  std::optional<SVGDocument> secondDoc;
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, wholeDocument));
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, probeDocument));
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(secondPathSource, secondDoc));
+
+  RendererGeode whole = createRenderer();
+  whole.draw(*wholeDocument);
+  const std::size_t itemLimit = whole.resourceStats().geometryItems * 2 / 5;
+
+  RendererGeode probeRenderer = createRenderer();
+  probeRenderer.setPathEncoderItemLimitForTesting(itemLimit);
+  probeRenderer.draw(*probeDocument);
+  ASSERT_THAT(probeRenderer.resourceStats().geometryBudgetRejected, testing::IsFalse());
+  const std::size_t firstFrameEncodes = probeRenderer.lastFrameTimings().counters.pathEncodes;
+  ASSERT_THAT(firstFrameEncodes, testing::Gt(1u));
+  const std::size_t tileEncodes = firstFrameEncodes - 1u;
+
+  const auto* probeBudget =
+      probeDocument->registry().ctx().find<std::shared_ptr<geode::GeodeDocumentGeometryBudget>>();
+  ASSERT_THAT(probeBudget, testing::NotNull());
+  const std::optional<SVGElement> probePath = probeDocument->querySelector("#p");
+  ASSERT_THAT(probePath, testing::Optional(testing::_));
+  const auto* probeCache =
+      probePath->unsafeEntityHandle().try_get<geode::GeodePathCacheComponent>();
+  ASSERT_THAT(probeCache, testing::NotNull());
+  std::size_t outlineBytes = 0;
+  for (const auto& variant : probeCache->strokeVariants) {
+    if (variant) {
+      ASSERT_THAT(variant->retainedBytes(), testing::Optional(testing::Gt(0u)));
+      outlineBytes += *variant->retainedBytes();
+    }
+  }
+  ASSERT_THAT(outlineBytes, testing::Gt(0u));
+  const std::uint64_t cachedWithTiles = (*probeBudget)->cacheBytes();
+  ASSERT_THAT(cachedWithTiles, testing::Gt(outlineBytes));
+  const std::uint64_t tileBytes = cachedWithTiles - outlineBytes;
+
+  RendererGeode secondRenderer = createRenderer();
+  secondRenderer.draw(*secondDoc);
+  const auto* secondProbeBudget =
+      secondDoc->registry().ctx().find<std::shared_ptr<geode::GeodeDocumentGeometryBudget>>();
+  ASSERT_THAT(secondProbeBudget, testing::NotNull());
+  const std::uint64_t secondPathBytes = (*secondProbeBudget)->cacheBytes();
+  ASSERT_THAT(secondPathBytes, testing::Gt(0u));
+  ASSERT_THAT(tileBytes, testing::Gt(secondPathBytes))
+      << "Premise: the tiles exceed the cache room needed by the second path";
+
+  const std::array<std::pair<std::string_view, std::uint64_t>, 2> limits = {{
+      {"below_tiles", cachedWithTiles - 1u},
+      {"leaves_no_headroom", cachedWithTiles},
+  }};
+  for (const auto& [label, cacheLimit] : limits) {
+    SCOPED_TRACE(label);
+    std::optional<SVGDocument> document;
+    ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, document));
+
+    RendererGeode renderer = createRenderer();
+    renderer.setPathEncoderItemLimitForTesting(itemLimit);
+    renderer.setGeometryBudgetForTesting(/*maximumDraws=*/4096u, /*maximumItems=*/1u << 20,
+                                         /*maximumFrameBytes=*/64u << 20,
+                                         /*maximumCacheBytes=*/cacheLimit,
+                                         /*maximumResidentBytes=*/64u << 20);
+    renderer.draw(*document);
+    const auto* budget =
+        document->registry().ctx().find<std::shared_ptr<geode::GeodeDocumentGeometryBudget>>();
+    ASSERT_THAT(budget, testing::NotNull());
+    EXPECT_THAT((*budget)->cacheBytes(), testing::Eq(outlineBytes));
+    EXPECT_THAT((*budget)->rejected(), testing::IsFalse());
+
+    SVGPathElement secondPath = SVGPathElement::Create(*document);
+    secondPath.setD("M4 8H40");
+    ASSERT_THAT(secondPath.setAttribute("fill", "none").has_value(), testing::IsTrue());
+    ASSERT_THAT(secondPath.setAttribute("stroke", "blue").has_value(), testing::IsTrue());
+    ASSERT_THAT(secondPath.setAttribute("stroke-width", "4").has_value(), testing::IsTrue());
+    ASSERT_THAT(document->svgElement().appendChild(secondPath).has_value(), testing::IsTrue());
+
+    // First frame with the second path: flattens and caches the second path while re-encoding
+    // the refused tiles.
+    renderer.draw(*document);
+    EXPECT_THAT(renderer.lastFrameTimings().counters.strokeOutlineFlattens, testing::Eq(1u));
+    EXPECT_THAT(renderer.lastFrameTimings().counters.pathEncodes, testing::Eq(tileEncodes + 1u));
+    EXPECT_THAT((*budget)->rejected(), testing::IsFalse());
+
+    // Second frame with the second path: both outlines stay cached, so only the tiles encode
+    // again.
+    renderer.draw(*document);
+    EXPECT_THAT(renderer.lastFrameTimings().counters.strokeOutlineFlattens, testing::Eq(0u));
+    EXPECT_THAT(renderer.lastFrameTimings().counters.pathEncodes, testing::Eq(tileEncodes))
+        << "Only the refused tiles should re-encode; the added path must remain cached";
+    EXPECT_THAT((*budget)->rejected(), testing::IsFalse());
+  }
+}
+
+/// Outline tiles are kept only while at least half of the document family's cache share stays
+/// free, even when the document's own cache limit has room, and refusing them leaves both the
+/// document budget and the family open for other documents' caches.
+TEST_F(RendererGeodeTest, TiledStrokeCacheLeavesHalfOfDocumentFamilyShareFree) {
+  const std::string source = GradientTestDocument(
+      "",
+      R"svg(<path id="p" d="M4 24H124" fill="none" stroke="red" stroke-opacity="0.5"
+             stroke-width="30" stroke-dasharray="0.375 0.125"/>)svg");
+  std::optional<SVGDocument> wholeDocument;
+  std::optional<SVGDocument> probeDocument;
+  std::optional<SVGDocument> document;
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, wholeDocument));
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, probeDocument));
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, document));
+
+  RendererGeode whole = createRenderer();
+  whole.draw(*wholeDocument);
+  const std::size_t itemLimit = whole.resourceStats().geometryItems * 2 / 5;
+
+  RendererGeode probeRenderer = createRenderer();
+  probeRenderer.setPathEncoderItemLimitForTesting(itemLimit);
+  probeRenderer.draw(*probeDocument);
+  ASSERT_THAT(probeRenderer.resourceStats().geometryBudgetRejected, testing::IsFalse());
+  const std::size_t firstFrameEncodes = probeRenderer.lastFrameTimings().counters.pathEncodes;
+  ASSERT_THAT(firstFrameEncodes, testing::Gt(1u));
+  const std::size_t tileEncodes = firstFrameEncodes - 1u;
+
+  const auto* probeBudget =
+      probeDocument->registry().ctx().find<std::shared_ptr<geode::GeodeDocumentGeometryBudget>>();
+  ASSERT_THAT(probeBudget, testing::NotNull());
+  const std::optional<SVGElement> probePath = probeDocument->querySelector("#p");
+  ASSERT_THAT(probePath, testing::Optional(testing::_));
+  const auto* probeCache =
+      probePath->unsafeEntityHandle().try_get<geode::GeodePathCacheComponent>();
+  ASSERT_THAT(probeCache, testing::NotNull());
+  std::size_t outlineBytes = 0;
+  for (const auto& variant : probeCache->strokeVariants) {
+    if (variant) {
+      ASSERT_THAT(variant->retainedBytes(), testing::Optional(testing::Gt(0u)));
+      outlineBytes += *variant->retainedBytes();
+    }
+  }
+  ASSERT_THAT(outlineBytes, testing::Gt(0u));
+  const std::uint64_t cachedWithTiles = (*probeBudget)->cacheBytes();
+  ASSERT_THAT(cachedWithTiles, testing::Gt(outlineBytes));
+  const std::uint64_t tileBytes = cachedWithTiles - outlineBytes;
+  ASSERT_THAT(cachedWithTiles, testing::Gt(4096u));
+
+  // Give the family enough room for the path content, the stroke outline, and the tiles, while
+  // keeping the document's own cache limit at the default 64 MiB. Keeping the tiles would leave
+  // less than half of the family's share free, so they must be refused without latching.
+  components::DocumentResourceFamilyBudget::Limits familyLimits;
+  familyLimits.geometryBytes = static_cast<std::size_t>(cachedWithTiles) + 4096u;
+  auto family = std::make_shared<components::DocumentResourceFamilyBudget>(familyLimits);
+  document->registry().ctx().get<components::DocumentResourceFamilyContext>().budget = family;
+
+  RendererGeode renderer = createRenderer();
+  renderer.setPathEncoderItemLimitForTesting(itemLimit);
+  renderer.draw(*document);
+
+  const auto* budget =
+      document->registry().ctx().find<std::shared_ptr<geode::GeodeDocumentGeometryBudget>>();
+  ASSERT_THAT(budget, testing::NotNull());
+  EXPECT_THAT((*budget)->cacheBytes(), testing::Eq(outlineBytes));
+  EXPECT_THAT((*budget)->rejected(), testing::IsFalse());
+  EXPECT_THAT(family->securityStats().rejected, testing::IsFalse());
+
+  // Second frame: the stroke outline stays cached while the refused tiles re-encode.
+  renderer.draw(*document);
+  EXPECT_THAT(renderer.lastFrameTimings().counters.strokeOutlineFlattens, testing::Eq(0u));
+  EXPECT_THAT(renderer.lastFrameTimings().counters.pathEncodes, testing::Eq(tileEncodes));
+  EXPECT_THAT((*budget)->rejected(), testing::IsFalse());
+
+  // Another document in the same family can still reserve cache bytes from the room kept free.
+  geode::GeodeDocumentGeometryBudget siblingBudget(family);
+  EXPECT_THAT(siblingBudget.replaceCacheBytes(/*previous=*/0u, tileBytes), testing::IsTrue());
+  EXPECT_THAT(siblingBudget.rejected(), testing::IsFalse());
+}
+
+/// Replacing a stroke variant that holds cached outline tiles near the document cache limit must
+/// release or account for those tiles before charging the replacement outline, so an exchange that
+/// frees bytes succeeds without latching document cache rejection.
+TEST_F(RendererGeodeTest, ReplacingTiledStrokeVariantNearBudgetLimitReleasesOldTilesFirst) {
+  const std::string source = GradientTestDocument(
+      "",
+      R"svg(<path id="p" d="M4 24H124" fill="none" stroke="red" stroke-opacity="0.5"
+             stroke-width="30" stroke-dasharray="0.375 0.125"/>)svg");
+  std::optional<SVGDocument> wholeDocument;
+  std::optional<SVGDocument> document;
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, wholeDocument));
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, document));
+
+  RendererGeode whole = createRenderer();
+  whole.draw(*wholeDocument);
+  const std::size_t itemLimit = whole.resourceStats().geometryItems * 2 / 5;
+
+  RendererGeode renderer = createRenderer();
+  renderer.setPathEncoderItemLimitForTesting(itemLimit);
+  renderer.draw(*document);
+
+  const auto* budget =
+      document->registry().ctx().find<std::shared_ptr<geode::GeodeDocumentGeometryBudget>>();
+  ASSERT_THAT(budget, testing::NotNull());
+  std::optional<SVGElement> pathElement = document->querySelector("#p");
+  ASSERT_THAT(pathElement, testing::Optional(testing::_));
+  const auto* cache = pathElement->unsafeEntityHandle().try_get<geode::GeodePathCacheComponent>();
+  ASSERT_THAT(cache, testing::NotNull());
+  ASSERT_THAT(cache->strokeVariants[0], testing::NotNull());
+  ASSERT_THAT(cache->strokeVariants[0]->tileVariants[0], testing::NotNull());
+  const std::optional<std::size_t> oldTileBytes =
+      cache->strokeVariants[0]->tileVariants[0]->retainedBytes();
+  ASSERT_THAT(oldTileBytes, testing::Optional(testing::Gt(2048u)))
+      << "Premise: the evicted stroke variant holds cached tiles larger than the new dash key";
+
+  // Fill the remaining stroke variant slots so slot 0 (which holds the cached tiles) becomes the
+  // least recently used entry to replace next.
+  for (std::size_t i = 1; i < geode::GeodePathCacheComponent::kStrokeVariantCount; ++i) {
+    ASSERT_THAT(pathElement->setAttribute("stroke-dasharray", std::to_string(10u + i)).has_value(),
+                testing::IsTrue());
+    renderer.draw(*document);
+  }
+  ASSERT_THAT((*budget)->rejected(), testing::IsFalse());
+  ASSERT_THAT(cache->strokeVariants[0], testing::NotNull());
+  ASSERT_THAT(cache->strokeVariants[0]->tileVariants[0], testing::NotNull());
+
+  // Pin the document cache limit to the bytes currently charged (including slot 0's cached tiles).
+  // A replacement stroke with a longer repeated dash array has a slightly larger outline charge
+  // than slot 0's outline alone, but much smaller than slot 0's outline plus its cached tiles.
+  const std::uint64_t cacheLimit = (*budget)->cacheBytes();
+  renderer.setGeometryBudgetForTesting(/*maximumDraws=*/4096u, /*maximumItems=*/1u << 20,
+                                       /*maximumFrameBytes=*/64u << 20,
+                                       /*maximumCacheBytes=*/cacheLimit,
+                                       /*maximumResidentBytes=*/64u << 20);
+
+  std::string repeatedDashArray;
+  for (int i = 0; i < 64; ++i) {
+    if (i > 0) {
+      repeatedDashArray += ' ';
+    }
+    repeatedDashArray += "0.375 0.125";
+  }
+  ASSERT_THAT(pathElement->setAttribute("stroke-dasharray", repeatedDashArray).has_value(),
+              testing::IsTrue());
+
+  renderer.draw(*document);
+  EXPECT_THAT((*budget)->rejected(), testing::IsFalse())
+      << "Replacing a stroke variant whose cached tiles free more bytes than the new outline "
+         "adds must not refuse the outline or latch cache rejection";
+  EXPECT_THAT((*budget)->cacheBytes(), testing::Lt(cacheLimit))
+      << "Releasing the replaced variant's tiles must reduce charged cache bytes";
+
+  // An unchanged follow-up frame must reuse the cached replacement outline without re-flattening.
+  renderer.draw(*document);
+  EXPECT_THAT(renderer.lastFrameTimings().counters.strokeOutlineFlattens, testing::Eq(0u));
+  EXPECT_THAT((*budget)->rejected(), testing::IsFalse());
+}
+
+/// Drawing one tiled stroke at three different transforms in the same frame must keep the entries
+/// already used by that frame instead of evicting the first on the third draw and re-encoding all
+/// three transforms on every subsequent frame.
+TEST_F(RendererGeodeTest, TiledStrokeAtThreeTransformsInOneFrameDoesNotThrash) {
+  const std::string singleSource =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="120">
+        <defs>
+          <path id="p" d="M4 16H124" fill="none" stroke="red" stroke-opacity="0.5"
+                stroke-width="20" stroke-dasharray="0.375 0.125"/>
+        </defs>
+        <use href="#p"/>
+      </svg>)svg";
+  const std::string threeUseSource =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="120">
+        <defs>
+          <path id="p" d="M4 16H124" fill="none" stroke="red" stroke-opacity="0.5"
+                stroke-width="20" stroke-dasharray="0.375 0.125"/>
+        </defs>
+        <use id="u1" href="#p"/>
+        <use id="u2" href="#p" transform="translate(8 36)"/>
+        <use id="u3" href="#p" transform="translate(16 72)"/>
+      </svg>)svg";
+  std::optional<SVGDocument> wholeDocument;
+  std::optional<SVGDocument> singleDocument;
+  std::optional<SVGDocument> document;
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(singleSource, wholeDocument));
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(singleSource, singleDocument));
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(threeUseSource, document));
+
+  RendererGeode whole = createRenderer();
+  whole.draw(*wholeDocument);
+  const std::size_t itemLimit = whole.resourceStats().geometryItems * 2 / 5;
+
+  RendererGeode singleRenderer = createRenderer();
+  singleRenderer.setPathEncoderItemLimitForTesting(itemLimit);
+  singleRenderer.draw(*singleDocument);
+  ASSERT_THAT(singleRenderer.resourceStats().geometryBudgetRejected, testing::IsFalse());
+  const std::size_t singleFirstEncodes = singleRenderer.lastFrameTimings().counters.pathEncodes;
+  ASSERT_THAT(singleFirstEncodes, testing::Gt(1u));
+  const std::size_t tileEncodesPerUse = singleFirstEncodes - 1u;
+
+  RendererGeode renderer = createRenderer();
+  renderer.setPathEncoderItemLimitForTesting(itemLimit);
+
+  // Frame 1: flattens the shared stroke outline once and encodes tiles for all three transforms.
+  renderer.draw(*document);
+  const RendererBitmap firstFrame = renderer.takeSnapshot();
+  ASSERT_THAT(renderer.resourceStats().geometryBudgetRejected, testing::IsFalse());
+  EXPECT_THAT(renderer.lastFrameTimings().counters.strokeOutlineFlattens, testing::Eq(1u));
+  EXPECT_THAT(renderer.lastFrameTimings().counters.pathEncodes,
+              testing::Eq(1u + 3u * tileEncodesPerUse));
+
+  // Frames 2 and 3: the first two transforms stay cached, so only the third transform re-encodes.
+  for (int frame = 2; frame <= 3; ++frame) {
+    SCOPED_TRACE(frame);
+    renderer.draw(*document);
+    EXPECT_THAT(renderer.resourceStats().geometryBudgetRejected, testing::IsFalse());
+    EXPECT_THAT(renderer.lastFrameTimings().counters.strokeOutlineFlattens, testing::Eq(0u));
+    EXPECT_THAT(renderer.lastFrameTimings().counters.pathEncodes, testing::Eq(tileEncodesPerUse))
+        << "Two of the three transforms must hit cached outline tiles in warm frame " << frame;
+    editor::tests::CompareBitmapToBitmap(
+        renderer.takeSnapshot(), firstFrame,
+        "tiled_stroke_three_transforms_frame_" + std::to_string(frame),
+        editor::tests::PixelmatchIdentityParams());
+  }
+
+  // Once the first two transforms stop drawing, a later frame can replace a prior-frame slot and
+  // cache the third transform.
+  document->querySelector("#u1")->remove();
+  document->querySelector("#u2")->remove();
+  renderer.draw(*document);
+  EXPECT_THAT(renderer.lastFrameTimings().counters.pathEncodes, testing::Eq(tileEncodesPerUse));
+
+  renderer.draw(*document);
+  EXPECT_THAT(renderer.lastFrameTimings().counters.pathEncodes, testing::Eq(0u))
+      << "The third transform must be cached once prior-frame entries are no longer in use";
 }
 
 /// A draw the frame's geometry budget refuses keeps the draws before it too: a solid rect, then a

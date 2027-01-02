@@ -136,6 +136,8 @@ class LintChangesTest(unittest.TestCase):
         self.assertNotIn(docs, checks["Check design document provenance"])
         self.assertNotIn(docs, checks["Check design document index"])
         self.assertIn("Check GPU scheduling policy", checks)
+        self.assertEqual(dict(lint.commands(["build_defs/check_gpu_wait_limits.py"], self.base)).get(
+            "Check GPU wait limits"), [sys.executable, "build_defs/check_gpu_wait_limits.py"])
         self.assertIn("Check text tier macro policy", checks)
         self.assertIn("Check tracked files against changed privacy rules", checks)
 

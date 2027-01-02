@@ -26,6 +26,7 @@
 #include "donner/base/Path.h"
 #include "donner/base/Transform.h"
 #include "donner/svg/renderer/geode/GeodeFillVariants.h"
+#include "donner/svg/renderer/geode/GeodeOutlineTiles.h"
 #include "donner/svg/renderer/geode/GeodePathEncoder.h"
 #include "donner/svg/renderer/geode/GeodeResourceBudget.h"
 
@@ -126,7 +127,8 @@ struct GeodePathCacheComponent {
     /// Cached `Path::strokeToFill` output.
     Path strokedPath;
 
-    /// Cached encode of `strokedPath`, produced with `strokeFillRule`.
+    /// Cached encode of `strokedPath`, produced with `strokeFillRule`. If the encoder's limits
+    /// rejected the outline, `tileVariants` caches divided parts of `strokedPath`.
     EncodedPath strokedEncode;
 
     /// Fill rule of the cached stroke geometry. `strokeToFill` produces consistently wound
@@ -150,6 +152,69 @@ struct GeodePathCacheComponent {
     std::uint64_t lastUseFrame = 0;
     /// `GeodeDevice::deviceId()` of the device whose generation `lastUseFrame` is.
     std::uint64_t lastUseDeviceId = 0;
+
+    /// Cached \ref DivideOutline output for one device transform, target size, and encoder limit
+    /// set, kept on a stroke variant whose whole-outline encode was rejected.
+    struct CachedOutlineTiles {
+      /// Transform from the outline's local space to target pixels that \ref tiles was built for.
+      Transform2d deviceFromOutline;
+      /// Target size in pixels that \ref tiles was built for.
+      Vector2d targetSize;
+      /// Path encoder limits that \ref tiles was built with.
+      GeodePathEncoder::Limits encoderLimits;
+      /// Cached division result, including `complete` and `rejectedPoints` for frame budgeting.
+      OutlineTiles tiles;
+      /// Live retained-byte charge for this cached tile set.
+      GeodeGeometryCacheReservation reservation;
+      /// Value of `tileUseClock` when this entry last served a draw; picks the entry to replace.
+      std::uint64_t lastUse = 0;
+      /// Frame generation of the last draw this entry served, on the device `lastUseDeviceId`.
+      /// While a frame of that device at or before this generation is open, the entry is not
+      /// replaced, so drawing more than `kTileVariantCount` transforms in one frame does not
+      /// evict entries that frame already used.
+      std::uint64_t lastUseFrame = 0;
+      /// `GeodeDevice::deviceId()` of the device whose generation `lastUseFrame` is.
+      std::uint64_t lastUseDeviceId = 0;
+
+      /// True when this entry holds the tiles a draw with the given parameters would build.
+      bool matches(const Transform2d& drawDeviceFromOutline, const Vector2d& drawTargetSize,
+                   const GeodePathEncoder::Limits& drawLimits) const {
+        return deviceFromOutline == drawDeviceFromOutline && targetSize.x == drawTargetSize.x &&
+               targetSize.y == drawTargetSize.y && encoderLimits == drawLimits;
+      }
+
+      /// Bytes this entry retains: the entry itself plus all tile outlines and encodes, or nullopt
+      /// on overflow.
+      [[nodiscard]] std::optional<std::size_t> retainedBytes() const {
+        const std::optional<std::size_t> tileBytes = tiles.retainedBytes();
+        if (!tileBytes.has_value() ||
+            *tileBytes > std::numeric_limits<std::size_t>::max() - sizeof(CachedOutlineTiles)) {
+          return std::nullopt;
+        }
+        return *tileBytes + sizeof(CachedOutlineTiles);
+      }
+    };
+
+    /// Most cached tile sets one stroke variant keeps across device transforms and target sizes.
+    static constexpr std::size_t kTileVariantCount = kGeodeFillVariantCount;
+
+    /// Cached tile sets for a rejected whole-outline encode, allocated lazily so ordinary strokes
+    /// pay only null pointers.
+    std::array<std::unique_ptr<CachedOutlineTiles>, kTileVariantCount> tileVariants;
+    /// Monotonic use counter for `CachedOutlineTiles::lastUse`.
+    std::uint64_t tileUseClock = 0;
+
+    /// Cached tile entry matching the given draw parameters, or null when none does.
+    CachedOutlineTiles* tileVariantFor(const Transform2d& drawDeviceFromOutline,
+                                       const Vector2d& drawTargetSize,
+                                       const GeodePathEncoder::Limits& drawLimits) const {
+      for (const std::unique_ptr<CachedOutlineTiles>& entry : tileVariants) {
+        if (entry && entry->matches(drawDeviceFromOutline, drawTargetSize, drawLimits)) {
+          return entry.get();
+        }
+      }
+      return nullptr;
+    }
 
     /// True when this variant holds the outline a draw with the given key would build.
     ///
