@@ -1,0 +1,14 @@
+load("//build_defs:rules.bzl", "donner_cc_library")
+
+donner_cc_library(
+    name = "gltf_types",
+    hdrs = [
+        "GltfError.h",
+        "GltfLimits.h",
+        "GltfTypes.h",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//donner/base",
+    ],
+)
