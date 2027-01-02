@@ -1248,10 +1248,14 @@ std::string_view CanonicalStylePropertyName(std::string_view attribute) {
   return attribute;
 }
 
-bool SerializeSpecialStyleProperty(const PropertyRegistry& properties, std::string_view attribute,
-                                   const AnimationValueContext& context,
-                                   AnimationResourceBudget& budget,
-                                   std::optional<std::string>& result) {
+/// Writes the value of a shorthand or of another property that is not one stored value. Not inlined
+/// into \ref StyleValue, because browsers limit the size of one WebAssembly function.
+/// @return Whether \p attribute is such a property.
+[[gnu::noinline]] bool SerializeSpecialStyleProperty(const PropertyRegistry& properties,
+                                                     std::string_view attribute,
+                                                     const AnimationValueContext& context,
+                                                     AnimationResourceBudget& budget,
+                                                     std::optional<std::string>& result) {
   if (attribute == "mask") {
     result = SerializeMaskShorthand(properties, context, &budget);
     return true;
