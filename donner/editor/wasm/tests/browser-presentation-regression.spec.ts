@@ -51,12 +51,17 @@ import {
   boundFailureDiagnostic,
   type CanvasCaptureEvidence,
   captureWithCanvasAccount,
+  collectSplashStepFrameFailureReport,
   completedFrameMatchesCamera,
   diagnoseCanvasAfterState,
   diagnosePostFailureGpuReadback,
   diagnosePresentedCanvas,
+  type DragProgress,
+  formatSplashStepFrameFailureSummary,
+  readDragProgress,
   type ScoredCanvasProbe,
   scoredFrameIsStable,
+  type SplashStepFrameRead,
   type SurfaceFrameSnapshot,
 } from "./presentation-evidence";
 import {
@@ -3067,39 +3072,13 @@ async function countPointerMoves(page: Page): Promise<void> {
 }
 
 /**
- * The input that the page has received and the frames that the editor has drawn, read together.
- *
- * `renderedFrames` also counts a frame that the editor held back until an earlier GPU submission
- * completes; such a frame adds one to `coalescedFrames`, and to `heldDragDeferrals` in a drag. The
- * editor publishes the last three values when it next looks at its submissions, so they can trail
- * `renderedFrames` by a frame.
- */
-function readDragProgress(page: Page) {
-  return page.evaluate(() => {
-    const queue = window.__donnerPresentationQueueStats;
-    return {
-      pageMs: performance.now(),
-      pointerMoves: window.__donnerPointerMoves?.count ?? null,
-      lastPointerMoveAtMs: window.__donnerPointerMoves?.lastAtMs ?? null,
-      renderedFrames: window.__donnerMainLoopRenderedFrames || 0,
-      lastFrameAtMs: window.__donnerFrameLoopStats?.lastFrameAtMs ?? null,
-      heldDragDeferrals: queue?.heldDragSubmissionDeferrals ?? null,
-      coalescedFrames: queue?.coalescedFrames ?? null,
-      framesInFlight: queue?.framesInFlight ?? null,
-    };
-  });
-}
-
-type DragProgress = Awaited<ReturnType<typeof readDragProgress>>;
-
-/**
  * Wait for a frame newer than \p before, the progress read before the step's pointer move.
  *
- * On failure, logs `splash-step-frame-missing`. Its records tell the possible causes apart:
- * - no new pointer move: the page did not receive the move;
- * - a new pointer move and no new frame: the editor did not run a frame for it;
- * - a last read that has no `answeredMs`, or one after the timeout: the page did not answer in time,
- *   so the wait says nothing about the editor, and `afterFailure` shows what the editor did.
+ * On failure, logs `splash-step-frame-missing` and attaches the summary to the thrown error:
+ * - whether the page received the pointer move (count and time);
+ * - the reason for the last deferral;
+ * - unfinished GPU submissions and the age of the oldest;
+ * - the frame-loop and deferral counters before the step and at the failure.
  */
 async function waitForSplashStepFrame(
   page: Page,
@@ -3108,12 +3087,12 @@ async function waitForSplashStepFrame(
 ): Promise<DragProgress> {
   const waitStartedAtMs = performance.now();
   const sinceWaitStart = () => Math.round(performance.now() - waitStartedAtMs);
-  const reads: Array<{ sentMs: number; answeredMs?: number; progress?: DragProgress }> = [];
+  const reads: SplashStepFrameRead[] = [];
   let latest = before;
   try {
     await expect
       .poll(async () => {
-        const read: (typeof reads)[number] = { sentMs: sinceWaitStart() };
+        const read: SplashStepFrameRead = { sentMs: sinceWaitStart() };
         reads.push(read);
         latest = await readDragProgress(page);
         read.progress = latest;
@@ -3126,21 +3105,17 @@ async function waitForSplashStepFrame(
       })
       .toBeGreaterThan(before.renderedFrames);
   } catch (error) {
-    const readCount = reads.length;
-    const lastReads = reads.slice(-8);
-    const afterFailure = await boundFailureDiagnostic(readDragProgress(page));
-    console.log(`splash-step-frame-missing ${
-      JSON.stringify({
-        step,
-        before,
-        firstRead: reads[0],
-        readCount,
-        lastReads,
-        afterFailure,
-        afterFailureMs: sinceWaitStart(),
-      })
-    }`);
-    throw error;
+    const report = await collectSplashStepFrameFailureReport(page, {
+      step,
+      before,
+      reads,
+      sinceWaitStart,
+    });
+    console.log(`splash-step-frame-missing ${JSON.stringify(report)}`);
+    const originalMessage = error instanceof Error ? error.message : String(error);
+    throw new Error(`${originalMessage}\n${formatSplashStepFrameFailureSummary(report)}`, {
+      cause: error,
+    });
   }
   return latest;
 }
