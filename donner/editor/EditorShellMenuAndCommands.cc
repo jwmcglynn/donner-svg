@@ -1154,6 +1154,7 @@ void EditorShell::resetPreviewPointer() {
   previewPressedDoubleClick_ = false;
   previewPressedPoint_.reset();
   previewPointerOverflow_ = false;
+  previewCursor_ = {};
 }
 
 namespace {
@@ -1182,28 +1183,52 @@ void EditorShell::capturePreviewPointer(bool canvasHovered, bool spaceHeld, bool
   previewPointerInput_ = {
       .point = eligible ? std::make_optional(Vector2d(position.x, position.y)) : std::nullopt,
       .documentPoint = std::nullopt,
+      .documentGeneration = app_.document().documentGeneration(),
       .pressed = ImGui::IsMouseClicked(ImGuiMouseButton_Left),
       .released = ImGui::IsMouseReleased(ImGuiMouseButton_Left),
       .doubleClick = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left),
       .keys = HeldKeys(),
   };
-  const auto frame = renderCoordinator_.framePresentation();
-  if (frame && previewPointerInput_.point) {
-    if (auto hit = frame->pointerEventTargetAt(*previewPointerInput_.point)) {
-      previewPointerInput_.target = std::move(hit->element);
-      previewPointerInput_.instancePath = std::move(hit->instancePath);
-    }
-    previewPointerInput_.documentPoint =
-        frame->viewport().screenToDocument(*previewPointerInput_.point);
-    previewPointerInput_.documentGeneration = frame->identity().documentGeneration;
-  } else {
-    previewPointerInput_.documentGeneration = app_.document().documentGeneration();
+  if (previewPointerInput_.point) {
+    locatePreviewPointer(previewPointerInput_);
   }
   if (ImGui::GetIO().AppFocusLost) {
     previewPointerEdges_.clear();
     previewPointerOverflow_ = true;
   }
   queuePreviewPointerEdge();
+}
+
+void EditorShell::PreviewPointerInput::resolveTarget(const FramePresentation& frame) {
+  if (auto hit = frame.pointerEventTargetAtDocumentPoint(*documentPoint)) {
+    target = std::move(hit->element);
+    instancePath = std::move(hit->instancePath);
+  }
+  awaitsFirstFrame = false;
+}
+
+void EditorShell::locatePreviewPointer(PreviewPointerInput& input) const {
+  const auto frame = renderCoordinator_.framePresentation();
+  const ViewportState& viewport = frame ? frame->viewport() : interactionController_.viewport();
+  input.documentPoint = viewport.screenToDocument(*input.point);
+  // INVARIANT: The elements of a frame from before Preview are not those of the copy that runs
+  // scripts, but both have the same coordinates.
+  input.awaitsFirstFrame = !frame || !frame->hasPointerTargets() ||
+                           frame->identity().documentGeneration != input.documentGeneration;
+  if (!input.awaitsFirstFrame) {
+    input.resolveTarget(*frame);
+  }
+}
+
+void EditorShell::resolveEarlyPreviewPointers() {
+  const auto frame = renderCoordinator_.framePresentation();
+  const auto resolve = [&frame](PreviewPointerInput& input) {
+    if (input.awaitsFirstFrame) {
+      input.resolveTarget(*frame);
+    }
+  };
+  std::ranges::for_each(previewPointerEdges_, resolve);
+  resolve(previewPointerInput_);
 }
 
 void EditorShell::queuePreviewPointerEdge() {
@@ -1355,6 +1380,28 @@ bool EditorShell::canApplyPreviewPointerInput() const {
          animationPreviewDocumentGeneration_ == app_.document().documentGeneration();
 }
 
+void EditorShell::updatePreviewCursor() {
+  // INVARIANT: The query waits for the document. Skip the frame if another thread has it, or this
+  // thread stops until that one is done.
+  if (!previewPointerInput_.documentPoint || !canApplyPreviewPointerInput() ||
+      previewPointerInput_.documentGeneration != app_.document().documentGeneration() ||
+      !app_.document().presentedDocument().tryWriteAccess()) {
+    return;
+  }
+  const PreviewCursor::Query query{
+      .documentPoint = *previewPointerInput_.documentPoint,
+      .frameVersion = app_.document().currentFrameVersion(),
+      .deviceScaleFactor = RotateCursorSet::DocumentCursorScale(window_.contentScale().x),
+  };
+  SetImGuiOsCursorManagementEnabled(
+      !previewCursor_.update(app_.document().presentedDocument(), query, rotateCursorSet_));
+}
+
+bool EditorShell::keepsCanvasCursor(bool showPanCursor) const {
+  return showPanCursor ||
+         (previewPointerInput_.point.has_value() && rotateCursorSet_.showsDocumentCursor());
+}
+
 bool EditorShell::hasPreviewPointerChanges() const {
   return !previewPointerEdges_.empty() || previewPointerOverflow_ ||
          previewPointerInput_.target != previewHoveredElement_ ||
@@ -1363,7 +1410,11 @@ bool EditorShell::hasPreviewPointerChanges() const {
 }
 
 void EditorShell::applyPreviewPointerInput(double nowSeconds) {
-  if (!canApplyPreviewPointerInput() || !hasPreviewPointerChanges()) {
+  if (!canApplyPreviewPointerInput()) {
+    return;
+  }
+  resolveEarlyPreviewPointers();
+  if (!hasPreviewPointerChanges()) {
     return;
   }
   const auto seconds = animationPreviewTimeAt(nowSeconds);

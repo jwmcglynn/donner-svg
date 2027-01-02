@@ -6,9 +6,11 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include "donner/editor/EditorCursor.h"
+#include "donner/editor/PreviewCursor.h"
 #include "donner/editor/SelectionTransformHandles.h"
 
 struct GLFWcursor;
@@ -116,11 +118,11 @@ struct CursorHotspot {
 [[nodiscard]] std::optional<RotateCursorImage> RenderPenCursorImage(
     PenCursorHint hint, std::shared_ptr<geode::GeodeDevice> geodeDevice);
 
-/// RAII owner for the editor's custom cursors.
-class RotateCursorSet {
+/// RAII owner for the editor's custom cursors and for the cursor of a document in Preview.
+class RotateCursorSet final : public DocumentCursorHost {
 public:
   RotateCursorSet() = default;
-  ~RotateCursorSet();
+  ~RotateCursorSet() override;
 
   RotateCursorSet(const RotateCursorSet&) = delete;
   RotateCursorSet& operator=(const RotateCursorSet&) = delete;
@@ -191,8 +193,31 @@ public:
   ///   and for every other cursor, which the shell applies through its dedicated setter.
   [[nodiscard]] bool setCursor(EditorCursor cursor);
 
-  /// Cursor artwork currently applied to the live editor window.
-  [[nodiscard]] std::optional<EditorCursorVariant> activeCursor() const { return activeCursor_; }
+  [[nodiscard]] bool showDocumentCursor(const svg::ResolvedCursor& cursor) override;
+
+  [[nodiscard]] bool showsDocumentCursor() const override {
+    return std::holds_alternative<ActiveDocumentCursor>(activeCursor_);
+  }
+
+  /**
+   * Pixels that the image of a document's cursor can use for each CSS pixel. A browser draws it in
+   * the resolution of the display, and GLFW draws one pixel for each CSS pixel.
+   *
+   * @param contentScale Pixels of the display for each CSS pixel.
+   */
+  [[nodiscard]] static double DocumentCursorScale([[maybe_unused]] double contentScale) {
+#ifdef __EMSCRIPTEN__
+    return contentScale;
+#else
+    return 1.0;
+#endif
+  }
+
+  /// Cursor artwork of the editor that the window shows, if it shows any.
+  [[nodiscard]] std::optional<EditorCursorVariant> activeCursor() const {
+    const auto* const active = std::get_if<EditorCursorVariant>(&activeCursor_);
+    return active != nullptr ? std::make_optional(*active) : std::nullopt;
+  }
 
   /// Restore GLFW's default cursor if a custom cursor is active.
   void clearIfActive();
@@ -201,7 +226,15 @@ public:
   [[nodiscard]] bool valid() const { return valid_; }
 
 private:
+  /// The window shows the cursor of a document.
+  struct ActiveDocumentCursor {};
+
   void destroy();
+
+#ifndef __EMSCRIPTEN__
+  /// Show \p cursor in the window, or the default arrow if it is null.
+  void setNativeCursor(GLFWcursor* cursor, bool hidden = false);
+#endif
 
   /// Apply a cursor that has one fixed orientation: the browser cursor registered for \p cursor,
   /// or \p nativeCursor in a native window.
@@ -220,8 +253,9 @@ private:
   GLFWcursor* pathModifyCursor_ = nullptr;
   GLFWcursor* textCursor_ = nullptr;
   GLFWcursor* crosshairCursor_ = nullptr;
+  GLFWcursor* documentCursor_ = nullptr;
 #endif
-  std::optional<EditorCursorVariant> activeCursor_;
+  std::variant<std::monostate, EditorCursorVariant, ActiveDocumentCursor> activeCursor_;
   bool valid_ = false;
 };
 

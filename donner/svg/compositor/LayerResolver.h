@@ -13,6 +13,9 @@ namespace donner::svg::compositor {
  * are still collected into the candidate list (for stats) but their
  * contribution to the weight sum is zeroed - so an entity whose only hint
  * is from a disabled source ends up at layer 0 (root).
+ *
+ * Mandatory and Explicit hints cannot be disabled: they represent SVG semantics
+ * and the explicit escape-hatch API, not optional optimizations.
  */
 struct ResolveOptions {
   bool enableInteractionHints = true;       ///< Include interaction-driven hint weights.
@@ -28,8 +31,6 @@ struct ResolveOptions {
   /// Optional complexity-bucket ancestors of this selected target are suspended while it owns a
   /// separate interaction tile. Mandatory, explicit, and animated ancestors remain assigned.
   Entity selectedInteractionDescendant = entt::null;
-  // Mandatory and Explicit are always honored - they represent SVG semantics
-  // and the explicit escape-hatch API, not optional optimizations.
 };
 
 /// Stats produced by `LayerResolver::resolve()`. Tests inspect these.
@@ -38,10 +39,9 @@ struct LayerResolverStats {
   uint32_t candidatesEvaluated = 0;
   /// Number of entities that received a non-zero `ComputedLayerAssignmentComponent` this pass.
   uint32_t layersAssigned = 0;
-  /// Count of non-mandatory candidates that lost their slot to the budget cap.
-  /// Mandatory candidates that exceed the budget are not counted here (they
-  /// always take precedence); each such eviction logs to stderr and increments
-  /// this counter too so tests can catch over-budget mandatory sets.
+  /// Count of candidates that lost their slot to the budget cap. Mandatory
+  /// candidates take precedence, but they count here too if they exceed the
+  /// budget, and each one also logs to stderr.
   uint32_t budgetExhaustions = 0;
 };
 

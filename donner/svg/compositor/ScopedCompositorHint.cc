@@ -21,11 +21,9 @@ ScopedCompositorHint::ScopedCompositorHint(Registry& registry, Entity entity, Hi
 
 ScopedCompositorHint::~ScopedCompositorHint() {
   if (registry_ == nullptr) {
-    // Moved-from; inert.
     return;
   }
   if (!registry_->valid(entity_)) {
-    // Entity destroyed before us; nothing to do.
     return;
   }
   auto* component = registry_->try_get<CompositorHintComponent>(entity_);
@@ -52,7 +50,6 @@ ScopedCompositorHint& ScopedCompositorHint::operator=(ScopedCompositorHint&& oth
   if (this == &other) {
     return *this;
   }
-  // Release our current entry first.
   if (registry_ != nullptr && registry_->valid(entity_)) {
     if (auto* component = registry_->try_get<CompositorHintComponent>(entity_)) {
       component->removeFirstMatching(source_, weight_);

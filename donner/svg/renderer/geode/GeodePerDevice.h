@@ -51,8 +51,8 @@ class GeodePerDevice {
 public:
   GeodePerDevice() = default;
   ~GeodePerDevice() = default;
-  // Declared, not left implicit: a vector of move-only entries still reports itself copyable, and
-  // the registry copies a component that reports itself copyable.
+  // INVARIANT: Delete these explicitly. A vector of move-only entries still reports that it can be
+  // copied, and the registry copies a component that reports so.
   GeodePerDevice(const GeodePerDevice&) = delete;
   GeodePerDevice& operator=(const GeodePerDevice&) = delete;
 

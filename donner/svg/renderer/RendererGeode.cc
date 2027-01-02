@@ -344,6 +344,8 @@ struct PreparedColrLayer {
   Path path;
   std::optional<css::RGBA> color;
   double foregroundAlpha = 1.0;
+  std::optional<InlineGradient> gradient;  ///< Fills the layer instead of \ref color.
+  Transform2d localFromGradient;           ///< Transform of \ref gradient.
 };
 
 using PreparedSvgGlyphRun = std::vector<std::shared_ptr<const PreparedOpenTypeSvgGlyph>>;
@@ -386,6 +388,9 @@ std::optional<RendererTextMaterializationBudget::Cost> GlyphPredecodeCost(
 bool ReserveGeodeColrPredecode(const FontManager& fontManager, const TextEngine& textEngine,
                                const TextRun& run, FontHandle font, const ColrGlyphLayer& layer,
                                RendererTextMaterializationBudget& budget, bool& hasComplexity) {
+  if (layer.gradient && !budget.reserveGradientStops(layer.gradient->stops.size())) {
+    return false;
+  }
   const auto complexity = textEngine.colrLayerComplexity(font, layer, run.fontVariationSettings);
   hasComplexity = complexity.has_value();
   if (hasComplexity) {
@@ -449,7 +454,12 @@ std::optional<std::vector<PreparedColrLayer>> PrepareGeodeColrLayers(
       rejected = true;
       return std::nullopt;
     }
-    built.push_back(PreparedColrLayer{std::move(layerPath), layer.color, layer.foregroundAlpha});
+    const Transform2d localFromGradient =
+        textEngine.colrLayerPixelFromGradient(
+            face.font, layer, glyphScale, glyph.allowSyntheticOblique, run.fontVariationSettings) *
+        localFromGlyph;
+    built.push_back(PreparedColrLayer{std::move(layerPath), layer.color, layer.foregroundAlpha,
+                                      layer.gradient, localFromGradient});
   }
   return built;
 }
@@ -1218,6 +1228,16 @@ bool IsGradientLost(const GradientStopCharge& charge, const ResolvedGradientPain
           !FitsGradientShader(*paint.linearParams(), geometryBounds)) ||
          (paint.radialParams() != nullptr &&
           !FitsGradientShader(*paint.radialParams(), geometryBounds));
+}
+
+/// Sets the transform from the space of the path to the space of the gradient in \p paint.
+void SetGradientFromPath(ResolvedGradientPaint& paint, const Transform2d& gradientFromPath) {
+  if (paint.linear) {
+    paint.linear->gradientFromPath = gradientFromPath;
+  }
+  if (paint.radial && paint.radial->gradient) {
+    paint.radial->gradient->gradientFromPath = gradientFromPath;
+  }
 }
 
 struct RendererGeodeTextureKey {
@@ -7022,14 +7042,32 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return localFromDevice.transformBox(Box2d(-margin, size + margin));
   }
 
-  /// Area to build the dashes of a stroke for, or nullopt for all of them. Only a stroke with more
-  /// dashes than one outline may hold depends on the view. It gets the dashes around the view too,
-  /// so a small pan reuses the outline.
+  /// Most dashes of a stroke that is built without regard to the view, so that one band of the
+  /// encoded path can hold all of them: on a straight line, a dash has at most 16 curves in a band,
+  /// unless it is wider than 100 and has round caps. This does not keep the outline below the limit
+  /// on all encoded items, which can refuse an outline with fewer dashes.
+  static constexpr std::size_t kMaximumDashesOutOfView =
+      geode::GeodePathEncoder::Limits{}.maximumCurvesPerBand / 16;
+  static_assert(kMaximumDashesOutOfView <= Path::kMaximumDashesPerSubpath);
+
+  /// Area to build the dashes of a stroke for, or nullopt for all of them. Only a stroke with so
+  /// many dashes that they could be too many for one outline, or for one band of the encoded path,
+  /// depends on the view. It gets the dashes around the view too, so a small pan reuses the
+  /// outline. If these are all of its dashes, the outline does not depend on the view, and every
+  /// `<use>` of the path shares it.
+  /// @param geometry Path to stroke.
   /// @param dashWorkUnits Result of \ref EstimateDashWorkUnits for the stroke.
-  [[nodiscard]] std::optional<Box2d> dashBoundsFor(std::size_t dashWorkUnits) const {
+  [[nodiscard]] std::optional<Box2d> dashBoundsFor(const Path& geometry,
+                                                   std::size_t dashWorkUnits) const {
     constexpr double kPanPadding = 0.5;
-    return dashWorkUnits > Path::kMaximumDashesPerSubpath ? localTargetBounds(kPanPadding)
-                                                          : std::nullopt;
+    if (dashWorkUnits <= kMaximumDashesOutOfView) {
+      return std::nullopt;
+    }
+    const std::optional<Box2d> area = localTargetBounds(kPanPadding);
+    const Box2d bounds = geometry.bounds();
+    const bool holdsAllDashes =
+        area.has_value() && area->contains(bounds.topLeft) && area->contains(bounds.bottomRight);
+    return holdsAllDashes ? std::nullopt : area;
   }
 
   /// Whether draws go to the coverage of an open mask, directly or through a layer in it.
@@ -8057,6 +8095,36 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return true;
   }
 
+  /// Draw a layer of a color glyph that a gradient fills.
+  /// @param layer Layer with a gradient.
+  /// @param foregroundFill Color of the text, if it is one color.
+  /// @param foregroundHasSpanOpacity Whether \p foregroundFill includes \p opacity.
+  /// @param opacity Opacity of the text, between 0 and 1.
+  void drawColrGradientLayer(const PreparedColrLayer& layer,
+                             std::optional<css::RGBA> foregroundFill, bool foregroundHasSpanOpacity,
+                             double opacity) {
+    if (IsSingular(layer.localFromGradient) ||
+        leaveOutPathPastFloat(layer.path, deviceFromLocalTransform)) {
+      return;
+    }
+    if (foregroundFill && !foregroundHasSpanOpacity) {
+      foregroundFill->a = static_cast<uint8_t>(std::lround(foregroundFill->a * opacity));
+    }
+    ResolvedGradientPaint resolved;
+    GradientStopCharge charge = gradientStopCharge();
+    const InlineGradient gradient =
+        ResolveColrGradientColors(*layer.gradient, foregroundFill, opacity);
+    resolveInlineGradient(gradient, layer.path, 1.0f, gradientStopScratch, charge, resolved);
+    SetGradientFromPath(resolved, layer.localFromGradient.inverse());
+    if (!resolved.refused && IsGradientLost(charge, resolved, layer.path.bounds())) {
+      if (CanLeaveMark(gradient, css::RGBA(), 1.0) && isVisibleOnTarget(&layer.path)) {
+        cssMaskWorkBudget->recordRefusal();
+      }
+      return;
+    }
+    (void)drawResolvedGradient(resolved, layer.path, FillRule::NonZero, nullptr, nullptr, nullptr);
+  }
+
   void drawColrGlyphLayers(std::span<const PreparedColrLayer> layers,
                            const std::optional<css::RGBA>& foregroundFill,
                            bool foregroundHasSpanOpacity, double opacity) {
@@ -8067,6 +8135,10 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     flushPendingBatch();
     syncTransform();
     for (const PreparedColrLayer& layer : layers) {
+      if (layer.gradient) {
+        drawColrGradientLayer(layer, foregroundFill, foregroundHasSpanOpacity, clampedOpacity);
+        continue;
+      }
       std::optional<css::RGBA> resolved = layer.color;
       if (resolved) {
         resolved->a =
@@ -10260,7 +10332,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       if (!dashWorkUnits.has_value()) {
         return result;
       }
-      const std::optional<Box2d> dashBounds = dashBoundsFor(*dashWorkUnits);
+      const std::optional<Box2d> dashBounds = dashBoundsFor(geometry, *dashWorkUnits);
       bool leftOutDashes = false;
       Path stroked =
           buildStrokeOutline(geometry, strokeStyle, flattenTolerance, dashBounds, &leftOutDashes);
@@ -10300,8 +10372,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     if (!dashWorkUnits.has_value()) {
       return result;
     }
-    strokeScratchPath =
-        buildStrokeOutline(geometry, strokeStyle, flattenTolerance, dashBoundsFor(*dashWorkUnits));
+    strokeScratchPath = buildStrokeOutline(geometry, strokeStyle, flattenTolerance,
+                                           dashBoundsFor(geometry, *dashWorkUnits));
     if (strokeScratchPath.empty()) {
       return result;
     }
@@ -13076,10 +13148,10 @@ struct GeodeEffectiveRunPaint {
 
 GeodeEffectiveRunPaint ResolveGeodeEffectiveRunPaint(
     bool drawAsShadowCoverage, const components::ResolvedPaintServer& fillServer,
-    css::RGBA currentColor, double spanOpacity, css::RGBA spanFill, bool fillIsGradient,
-    bool usePatternFill, bool defaultFillLeavesMark, std::optional<css::RGBA> strokeColor,
-    std::optional<StrokeStyle> strokeStyle, bool strokeIsGradient, bool usePatternStroke,
-    bool defaultStrokeLeavesMark) {
+    css::RGBA currentColor, double spanOpacity, double dashCoverage, css::RGBA spanFill,
+    bool fillIsGradient, bool usePatternFill, bool defaultFillLeavesMark,
+    std::optional<css::RGBA> strokeColor, std::optional<StrokeStyle> strokeStyle,
+    bool strokeIsGradient, bool usePatternStroke, bool defaultStrokeLeavesMark) {
   GeodeEffectiveRunPaint out{
       .spanFill = spanFill,
       .hasFill = spanFill.a != 0,
@@ -13097,17 +13169,20 @@ GeodeEffectiveRunPaint ResolveGeodeEffectiveRunPaint(
         out.strokeColor.has_value() || out.strokeIsGradient || out.usePatternStroke;
     return out;
   }
-  const css::RGBA coverage =
-      css::Color(css::RGBA::RGB(0, 0, 0)).resolve(currentColor, NarrowToFloat(spanOpacity));
-  out.spanFill =
-      std::holds_alternative<PaintServer::None>(fillServer) ? css::RGBA(0, 0, 0, 0) : coverage;
+  const auto coverage = [&](double opacity) {
+    return css::Color(css::RGBA::RGB(0, 0, 0)).resolve(currentColor, NarrowToFloat(opacity));
+  };
+  out.spanFill = std::holds_alternative<PaintServer::None>(fillServer) ? css::RGBA(0, 0, 0, 0)
+                                                                       : coverage(spanOpacity);
   out.hasFill = out.spanFill.a != 0;
   out.fillIsGradient = false;
   out.usePatternFill = false;
   out.fillLeavesMark = out.hasFill;
   out.strokeIsGradient = false;
   out.usePatternStroke = false;
-  out.strokeColor = out.strokeStyle.has_value() ? std::optional<css::RGBA>(coverage) : std::nullopt;
+  out.strokeColor = out.strokeStyle.has_value()
+                        ? std::optional<css::RGBA>(coverage(spanOpacity * dashCoverage))
+                        : std::nullopt;
   out.strokeLeavesMark = out.strokeColor.has_value();
   out.hasStrokePaint = out.strokeColor.has_value() || out.strokeIsGradient || out.usePatternStroke;
   return out;
@@ -13368,6 +13443,7 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
     std::optional<StrokeStyle> strokeStyle;
     const components::ResolvedPaintServer* strokeServer = &impl_->paint.stroke;
     double strokeOpacity = impl_->paint.strokeOpacity;
+    double dashCoverage = 1.0;
     bool spanOverridesStroke = false;
     {
       StrokeParams runStrokeParams = params.strokeParams;
@@ -13378,18 +13454,21 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
         const auto& span = text.spans[runIndex];
         runStrokeParams.strokeWidth = span.strokeWidth;
         runStrokeParams.lineCap = span.strokeLinecap;
-        runStrokeParams.lineJoin = span.strokeLinejoin;
-        runStrokeParams.miterLimit = span.strokeMiterLimit;
-        const std::span<const double> spanDash = span.strokeDashLengths();
-        runStrokeParams.dashArray.assign(spanDash.begin(), spanDash.end());
+        const DrawnDashes dashes = ReplaceFineDashes(
+            span.strokeDashLengths(), span.strokeWidth, span.strokeLinecap,
+            {span.strokeLinejoin, span.strokeMiterLimit}, impl_->deviceFromLocalTransform);
+        dashCoverage = dashes.coverage;
+        runStrokeParams.lineJoin = dashes.corners.join;
+        runStrokeParams.miterLimit = dashes.corners.miterLimit;
+        runStrokeParams.dashArray.assign(dashes.lengths.begin(), dashes.lengths.end());
         runStrokeParams.dashOffset = span.strokeDashOffset;
         runHasStroke = !std::holds_alternative<PaintServer::None>(span.resolvedStroke);
         if (runHasStroke) {
           spanOverridesStroke = true;
           strokeServer = &span.resolvedStroke;
-          strokeOpacity = span.strokeOpacity * span.opacity;
-          color = TextSolidPaint(span.resolvedStroke, span.strokeOpacity * span.opacity,
-                                 currentColor, strokeTile != nullptr);
+          strokeOpacity = span.strokeOpacity * dashCoverage * span.opacity;
+          color = TextSolidPaint(span.resolvedStroke, strokeOpacity, currentColor,
+                                 strokeTile != nullptr);
         }
       }
       if (runHasStroke && runStrokeParams.strokeWidth > 0.0) {
@@ -13453,7 +13532,7 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
     const PreparedColrGlyphRun& colrGlyphs = colorGlyphs->colr;
     PreparedBitmapGlyphRun& bitmapGlyphs = colorGlyphs->bitmap;
     const GeodeEffectiveRunPaint effectivePaint = ResolveGeodeEffectiveRunPaint(
-        params.drawAsShadowCoverage, fillServer, currentColor, spanOpacity, spanFill,
+        params.drawAsShadowCoverage, fillServer, currentColor, spanOpacity, dashCoverage, spanFill,
         fillIsGradient, usePatternFill, TextRunFillCanLeaveMark(impl_->paint, text, runIndex),
         strokeColor, strokeStyle, strokeIsGradient, usePatternStroke,
         TextRunStrokeCanLeaveMark(impl_->paint, text, runIndex));

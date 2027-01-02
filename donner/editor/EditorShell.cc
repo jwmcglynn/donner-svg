@@ -2466,9 +2466,9 @@ void EditorShell::renderRenderPane(ImGuiWindowFlags paneFlags) {
   const bool penToolActive = activeTool_ == ToolId::Pen;
   const bool textToolActive = activeTool_ == ToolId::Text;
   const bool eyedropperToolActive = activeTool_ == ToolId::Eyedropper;
-  const SelectionTransformHandleIntent hoverTransformIntent =
-      updateRenderPaneToolCursor(rotateCursorLocked, toolEligible, showPanCursor, selectToolActive,
-                                 penToolActive, textToolActive, pointerHitTestPixelsPerDocUnit);
+  const SelectionTransformHandleIntent hoverTransformIntent = updateRenderPaneToolCursor(
+      rotateCursorLocked, toolEligible, keepsCanvasCursor(showPanCursor), selectToolActive,
+      penToolActive, textToolActive, pointerHitTestPixelsPerDocUnit);
   applyToolHoverCursor(rotateCursorLocked, toolEligible, pointerHitTestPixelsPerDocUnit);
   setEyedropperCursorIfEligible(toolEligible);
   // INVARIANT: Consume the double-click before buffering it so committing an open path cannot
@@ -3814,6 +3814,9 @@ void EditorShell::snapshotReproFrame() {
       .viewBoxH = vp.documentViewBox.size().y,
   };
   frameContext.wallClockDeltaSeconds = window_.lastWallClockDeltaSeconds();
+  if (GLFWwindow* const handle = window_.rawHandle()) {
+    frameContext.windowFocused = glfwGetWindowAttrib(handle, GLFW_FOCUSED) == GLFW_TRUE;
+  }
   reproRecorder_->snapshotFrame(frameContext);
 }
 #endif
@@ -4398,6 +4401,7 @@ void EditorShell::runFrameEndOfFrameTasks(EditorFrameKind frameKind) {
   updateVisiblePreviewTasks();
   adoptCatalogFontResources();
   const double animationNow = AnimationPreviewClockSeconds();
+  updatePreviewCursor();
   applyPreviewPointerInput(animationNow);
   if (const auto url = std::exchange(pendingPreviewWebUrl_, std::nullopt)) {
     std::ignore = LaunchPreviewWebUrl(*url);

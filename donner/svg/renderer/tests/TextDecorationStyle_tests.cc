@@ -122,6 +122,51 @@ TEST(TextDecorationStyle, LinesOfErrorsAreWavyUnderlines) {
   }
 }
 
+/// A scene with a green rectangle in a mask of a white rectangle and \p text. The gradient `t0` has
+/// \p templates templates.
+std::string SceneWithMaskOfText(std::string_view text, int templates) {
+  std::string gradients;
+  for (int i = 0; i <= templates; ++i) {
+    gradients += "<linearGradient id='t" + std::to_string(i) + "'" +
+                 (i < templates ? " href='#t" + std::to_string(i + 1) + "'" : std::string()) +
+                 "><stop stop-color='white'/></linearGradient>";
+  }
+  return gradients +
+         "<mask id='m' maskUnits='userSpaceOnUse' x='0' y='0' width='100' height='100'>"
+         "<rect width='100' height='100' fill='white'/>" +
+         std::string(text) + "</mask><rect width='100' height='100' fill='green' mask='url(#m)'/>";
+}
+
+/// The line of an error has its own color in a mask, too. If the element that declares the line
+/// names a gradient that lost a template to a limit, the mask lacks something and hides its
+/// content, although the line does not show the gradient.
+TEST(TextDecorationStyle, LinesOfErrorsInAMask) {
+  struct Case {
+    std::string_view line;
+    std::string_view color;
+  };
+  const auto text = [](std::string_view attributes) {
+    return "<text x='10' y='40' font-size='20'><tspan " + std::string(attributes) +
+           "><tspan fill='white'>XX</tspan></tspan></text>";
+  };
+  for (const Case& c : {Case{"spelling-error", "red"}, Case{"grammar-error", "green"}}) {
+    SCOPED_TRACE(c.line);
+    const std::string textWithError =
+        text("fill='url(#t0)' style='text-decoration-line:" + std::string(c.line) + "'");
+    editor::tests::CompareBitmapToBitmap(
+        RenderDecorationScene(SceneWithMaskOfText(textWithError, /*templates=*/1)),
+        RenderDecorationScene(SceneWithMaskOfText(
+            text("style='text-decoration:underline wavy " + std::string(c.color) + "'"),
+            /*templates=*/0)),
+        "mask_with_" + std::string(c.line), editor::tests::PixelmatchIdentityParams());
+    // A gradient can use 64 templates.
+    editor::tests::CompareBitmapToBitmap(
+        RenderDecorationScene(SceneWithMaskOfText(textWithError, /*templates=*/70)),
+        RenderDecorationScene(""), "mask_with_refused_gradient_and_" + std::string(c.line),
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 /// `sideways-*` text is horizontal text turned by a quarter turn, with its decorations.
 TEST(TextDecorationStyle, SidewaysWritingModesTurnHorizontalDecorations) {
   struct Case {

@@ -241,10 +241,24 @@ public:
   }
 
   /// Resolve a screen point for preview dispatch, including instantiated descendants.
+  /// @param point Screen position in logical pixels.
   std::optional<svg::DonnerController::PointerTarget> pointerEventTargetAt(
       const Vector2d& point) const {
+    return pointerEventTargetAtDocumentPoint(viewport_.screenToDocument(point));
+  }
+
+  /// Resolve a point in the document for preview dispatch, as \ref pointerEventTargetAt does.
+  /// @param documentPoint Position in the document.
+  std::optional<svg::DonnerController::PointerTarget> pointerEventTargetAtDocumentPoint(
+      const Vector2d& documentPoint) const {
     const auto snapshot = rasterCapture_ ? rasterCapture_->pointerTargets() : nullptr;
-    return snapshot ? snapshot->pointerTargetAt(viewport_.screenToDocument(point)) : std::nullopt;
+    return snapshot ? snapshot->pointerTargetAt(documentPoint) : std::nullopt;
+  }
+
+  /// Whether this frame can resolve pointer targets. Only frames that were rendered for Preview
+  /// can.
+  [[nodiscard]] bool hasPointerTargets() const {
+    return rasterCapture_ != nullptr && rasterCapture_->pointerTargets() != nullptr;
   }
 
 private:
