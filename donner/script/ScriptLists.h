@@ -16,6 +16,7 @@
 namespace donner::script {
 
 class ScriptList;
+class ScriptListItems;
 
 /// Attributes that scripts see as a list.
 enum class ListAttribute : std::uint8_t { X, Y, Dx, Dy, Rotate };
@@ -31,12 +32,15 @@ inline constexpr std::size_t kListItemKindCount = 2;
 
 /// An item that a script got from a list. A JavaScript object points to it.
 struct ScriptListItem {
-  Lengthd value;  ///< The value. A number is a length without a unit.
+  /// The value. A number is a length without a unit. Change it with \ref
+  /// ScriptListItems::setValue, which counts its memory.
+  Lengthd value;
   /// The list, or null if the item is detached. Then it belongs to no element, and a change of it
   /// does not change the document.
   ScriptList* list = nullptr;
   std::size_t index = 0;              ///< Index in \ref list.
   JSValue listObject = JS_UNDEFINED;  ///< Object of \ref list, which keeps it alive. Owned.
+  ScriptListItems* items = nullptr;   ///< Counts the memory of \ref value.
 };
 
 /// The JavaScript objects of the items of all lists.
@@ -64,7 +68,17 @@ public:
    * @param item The item. The object takes ownership of its `listObject`.
    * @return The object, which the caller owns, or an exception.
    */
-  JSValue create(JSContext* context, ListItemKind kind, ScriptListItem item) const;
+  JSValue create(JSContext* context, ListItemKind kind, ScriptListItem item);
+
+  /**
+   * Change the value of an item. Reaches \ref ScriptErrorType::MemoryLimit if the math functions
+   * of all items take too much memory.
+   *
+   * @param context Context of the engine.
+   * @param item Item of an object.
+   * @param value New value.
+   */
+  void setValue(JSContext* context, ScriptListItem& item, const Lengthd& value);
 
   /// Get the item of an object, or null if \p value is something else.
   ScriptListItem* find(JSValueConst value, ListItemKind kind) const {
@@ -78,6 +92,7 @@ private:
   static void Mark(JSRuntime* runtime, JSValueConst value, JS_MarkFunc* mark);
 
   std::array<JSClassID, kListItemKindCount> classes_ = {};
+  std::size_t mathBytes_ = 0;  ///< Memory of the math functions in the values of all items.
 };
 
 /**
@@ -137,8 +152,7 @@ public:
    * @param index Index of the item.
    * @return The object, which the caller owns, `null` if there is no such item, or an exception.
    */
-  JSValue item(JSContext* context, const ScriptListItems& items, JSValueConst self,
-               std::size_t index);
+  JSValue item(JSContext* context, ScriptListItems& items, JSValueConst self, std::size_t index);
 
   /// Free the references to the objects when the object of this list is freed.
   void finalize(JSRuntime* runtime);

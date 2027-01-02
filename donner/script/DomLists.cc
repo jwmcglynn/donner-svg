@@ -138,7 +138,7 @@ std::optional<svg::SVGElement> ElementOfItem(DomCall& call, const ScriptListItem
 JSValue WriteListItem(DomCall& call, ScriptListItem& item, const Lengthd& value) {
   std::optional<svg::SVGElement> element = ElementOfItem(call, item);
   if (!element) {
-    item.value = value;
+    item.items->setValue(call.context(), item, value);
     return JS_UNDEFINED;
   }
   // INVARIANT: The list knows the same text as the item, so it has a value at this index.

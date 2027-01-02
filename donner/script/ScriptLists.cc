@@ -3,6 +3,8 @@
 #include <utility>
 
 #include "donner/base/VectorUtils.h"
+#include "donner/script/DomObjects.h"
+#include "donner/script/ScriptEngine.h"
 #include "donner/svg/parser/TextPositionListParser.h"
 
 namespace donner::script {
@@ -24,6 +26,11 @@ std::vector<Lengthd> ParseList(ListAttribute attribute, std::string_view text) {
   return result;
 }
 
+/// Memory of a value outside of its item.
+std::size_t MathBytes(const Lengthd& value) {
+  return value.mathExpr ? value.mathExpr->allocatedBytes() : 0;
+}
+
 }  // namespace
 
 bool ScriptListItems::start(JSContext* context) {
@@ -43,22 +50,37 @@ bool ScriptListItems::start(JSContext* context) {
   return true;
 }
 
-JSValue ScriptListItems::create(JSContext* context, ListItemKind kind, ScriptListItem item) const {
+JSValue ScriptListItems::create(JSContext* context, ListItemKind kind, ScriptListItem item) {
   const JSValue object = JS_NewObjectClass(context, classOf(kind));
   if (JS_IsException(object)) {
     JS_FreeValue(context, item.listObject);
     return object;
   }
-  // INVARIANT: The memory limit does not count the item itself, but each one has an object, which
-  // counts.
-  JS_SetOpaque(object, new ScriptListItem(std::move(item)));
+  // INVARIANT: The memory limit of the engine does not count the item itself, but each one has an
+  // object, which counts. A math function can be much larger than that, so setValue() counts it.
+  const Lengthd value = std::exchange(item.value, Lengthd());
+  item.items = this;
+  auto* const created = new ScriptListItem(std::move(item));
+  JS_SetOpaque(object, created);
+  setValue(context, *created, value);
   return object;
+}
+
+void ScriptListItems::setValue(JSContext* context, ScriptListItem& item, const Lengthd& value) {
+  mathBytes_ -= MathBytes(item.value);
+  item.value = value;
+  mathBytes_ += MathBytes(item.value);
+  ScriptEngine& engine = DomObjects::Of(context).engine();
+  if (mathBytes_ > engine.limits().memoryBytes) {
+    engine.reachLimit(ScriptErrorType::MemoryLimit);
+  }
 }
 
 void ScriptListItems::Finalize(JSRuntime* runtime, JSValueConst value) {
   JSClassID classId = 0;
   if (auto* const item = static_cast<ScriptListItem*>(JS_GetAnyOpaque(value, &classId))) {
     JS_FreeValueRT(runtime, item->listObject);
+    item->items->mathBytes_ -= MathBytes(item->value);
     delete item;
   }
 }
@@ -98,11 +120,12 @@ void ScriptList::synchronize(JSContext* context, const svg::SVGElement& element)
   }
   ReleaseSpareCapacity(items_);
   for (std::size_t i = 0; i < items_.size(); ++i) {
-    items_[i].item->value = values[i];
+    ScriptListItem& item = *items_[i].item;
+    item.items->setValue(context, item, values[i]);
   }
 }
 
-JSValue ScriptList::item(JSContext* context, const ScriptListItems& items, JSValueConst self,
+JSValue ScriptList::item(JSContext* context, ScriptListItems& items, JSValueConst self,
                          std::size_t index) {
   if (index >= size_) {
     return JS_NULL;
