@@ -1,4 +1,4 @@
-load("//build_defs:rules.bzl", "donner_cc_library", "donner_cc_test")
+load("//build_defs:rules.bzl", "donner_cc_binary", "donner_cc_library", "donner_cc_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -122,6 +122,42 @@ donner_cc_library(
     ],
 )
 
+donner_cc_library(
+    name = "engine_editor_app",
+    srcs = [
+        "DemoProject.cc",
+        "EngineEditorApp.cc",
+        "ImGuiSoftwareRasterizer.cc",
+    ],
+    hdrs = [
+        "DemoProject.h",
+        "EngineEditorApp.h",
+        "ImGuiSoftwareRasterizer.h",
+    ],
+    deps = [
+        ":editor_model",
+        ":editor_panels",
+        ":embedded_svg_editor",
+        ":play_mode",
+        ":scene_viewport",
+        ":tile_painter",
+        "//donner/editor:editor_theme",
+        "//donner/editor:imgui_headers",
+        "//donner/svg/renderer:renderer_image_io",
+        "@imgui",
+    ],
+)
+
+donner_cc_binary(
+    name = "engine_editor",
+    srcs = [
+        "engine_editor_main.cc",
+    ],
+    deps = [
+        ":engine_editor_app",
+    ],
+)
+
 donner_cc_test(
     name = "editor_model_tests",
     srcs = [
@@ -190,6 +226,17 @@ donner_cc_test(
     ],
     deps = [
         ":play_mode",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "engine_editor_app_tests",
+    srcs = [
+        "tests/EngineEditorApp_tests.cc",
+    ],
+    deps = [
+        ":engine_editor_app",
         "@com_google_gtest//:gtest_main",
     ],
 )
