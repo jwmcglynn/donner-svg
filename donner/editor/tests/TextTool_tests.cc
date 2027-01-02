@@ -2160,5 +2160,62 @@ TEST_F(TextToolTest, VerticalCaretMovesClampAtFirstAndLastLine) {
   EXPECT_EQ(tool.caretIndex(), 1u) << "Down on the last line must not move the caret.";
 }
 
+TEST_F(TextToolTest, CaretHasOwnPositionBeforeAndAfterHebrewMaqaf) {
+  doubleClickAt(Vector2d(100.0, 50.0));
+  tool.insertCodepoint(app, U'\u05D0');
+  tool.insertCodepoint(app, U'\u05BE');
+  tool.insertCodepoint(app, U'\u05D1');
+  ASSERT_TRUE(tool.isEditing());
+  ASSERT_THAT(tool.sessionContent(), Eq(U"\u05D0\u05BE\u05D1"));
+  ASSERT_THAT(tool.caretIndex(), Eq(3u));
+
+  svg::SVGTextElement element = text();
+  ASSERT_THAT(element.getNumberOfChars(), Eq(3));
+  const Vector2d alefStart = ValueOrTestFailure(element.getStartPositionOfChar(0));
+  const Vector2d alefEnd = ValueOrTestFailure(element.getEndPositionOfChar(0));
+  const Vector2d maqafStart = ValueOrTestFailure(element.getStartPositionOfChar(1));
+  const Vector2d maqafEnd = ValueOrTestFailure(element.getEndPositionOfChar(1));
+  const Vector2d betEnd = ValueOrTestFailure(element.getEndPositionOfChar(2));
+  ASSERT_THAT(alefStart.x, testing::Gt(betEnd.x));
+
+  const auto caretXAt = [&]() -> double {
+    const std::optional<TextTool::EditingChrome> chrome = tool.editingChrome(app);
+    EXPECT_TRUE(chrome.has_value());
+    return chrome.has_value() ? chrome->caretTopDoc.x : 0.0;
+  };
+
+  // Caret index 3: behind bet.
+  const double behindBetX = caretXAt();
+  EXPECT_NEAR(behindBetX, betEnd.x, 1e-6);
+
+  // Caret index 2: behind the maqaf (between maqaf and bet).
+  tool.moveCaret(app, TextTool::CaretMove::Left);
+  ASSERT_THAT(tool.caretIndex(), Eq(2u));
+  const double behindMaqafX = caretXAt();
+  EXPECT_NEAR(behindMaqafX, maqafEnd.x, 1e-6);
+
+  // Caret index 1: in front of the maqaf (between alef and maqaf).
+  tool.moveCaret(app, TextTool::CaretMove::Left);
+  ASSERT_THAT(tool.caretIndex(), Eq(1u));
+  const double beforeMaqafX = caretXAt();
+  EXPECT_NEAR(beforeMaqafX, alefEnd.x, 1e-6);
+  EXPECT_NEAR(beforeMaqafX, maqafStart.x, 1e-6);
+
+  EXPECT_THAT(beforeMaqafX, testing::Gt(behindMaqafX));
+  EXPECT_THAT(beforeMaqafX, testing::Lt(alefStart.x));
+  EXPECT_THAT(behindMaqafX, testing::Gt(behindBetX));
+
+  // Clicking on the boundary before the maqaf places the caret at index 1, and clicking on the
+  // boundary behind the maqaf places it at index 2.
+  const double clickY = alefStart.y - 5.0;
+  clickAt(Vector2d(beforeMaqafX, clickY));
+  EXPECT_THAT(tool.caretIndex(), Eq(1u));
+  EXPECT_NEAR(caretXAt(), beforeMaqafX, 1e-6);
+
+  clickAt(Vector2d(behindMaqafX, clickY));
+  EXPECT_THAT(tool.caretIndex(), Eq(2u));
+  EXPECT_NEAR(caretXAt(), behindMaqafX, 1e-6);
+}
+
 }  // namespace
 }  // namespace donner::editor
