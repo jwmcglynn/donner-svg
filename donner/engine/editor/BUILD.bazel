@@ -1,0 +1,36 @@
+load("//build_defs:rules.bzl", "donner_cc_library", "donner_cc_test")
+
+package(default_visibility = ["//visibility:public"])
+
+donner_cc_library(
+    name = "editor_model",
+    srcs = [
+        "EditorCommand.cc",
+        "EditorModel.cc",
+        "EditorProject.cc",
+        "EditorSceneSerializer.cc",
+    ],
+    hdrs = [
+        "EditorCommand.h",
+        "EditorModel.h",
+        "EditorProject.h",
+        "EditorSceneSerializer.h",
+        "EditorTypes.h",
+    ],
+    deps = [
+        "//donner/base",
+        "//donner/base/json",
+        "//donner/engine/core",
+    ],
+)
+
+donner_cc_test(
+    name = "editor_model_tests",
+    srcs = [
+        "tests/EditorModel_tests.cc",
+    ],
+    deps = [
+        ":editor_model",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
