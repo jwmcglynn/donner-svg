@@ -10166,14 +10166,16 @@ TEST_F(RendererGeodeTest, TiledStrokeEncodesNothingOnUnchangedSecondFrame) {
 
 /// Cached outline tiles are reused only when both the device transform and target size match.
 TEST_F(RendererGeodeTest, TiledStrokeReencodesWhenTransformOrTargetSizeChanges) {
-  const std::string source = GradientTestDocument(
-      "",
-      R"svg(<g id="g"><path id="p" d="M4 24H156" fill="none" stroke="red" stroke-opacity="0.5"
-             stroke-width="30" stroke-dasharray="0.375 0.125"/></g>)svg");
+  // A document without a size takes the size of the canvas, at a scale of one.
+  constexpr std::string_view kSource = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+        <g id="g"><path id="p" d="M4 24H156" fill="none" stroke="red" stroke-opacity="0.5"
+             stroke-width="30" stroke-dasharray="0.375 0.125"/></g></svg>)svg";
   std::optional<SVGDocument> document;
   std::optional<SVGDocument> wholeDocument;
-  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, document));
-  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, wholeDocument));
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(kSource, document));
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(kSource, wholeDocument));
+  document->setCanvasSize(128, 48);
+  wholeDocument->setCanvasSize(128, 48);
 
   RendererGeode whole = createRenderer();
   whole.draw(*wholeDocument);
