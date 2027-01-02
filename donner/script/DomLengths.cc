@@ -315,9 +315,11 @@ JSValue NewValueSpecifiedUnits(DomCall& call) {
 }
 
 JSValue ConvertToSpecifiedUnits(DomCall& call) {
-  std::optional<ThisLength> length = GetThisWritableLength(call);
-  const std::optional<Unit> unit = length ? UnitArgument(call) : std::nullopt;
-  if (!unit) {
+  const std::optional<Unit> unit = GetThisWritableLength(call) ? UnitArgument(call) : std::nullopt;
+  // INVARIANT: Get the length again after the argument. Reading the argument can run a script that
+  // takes an item out of its list, and then the item has no element any more.
+  std::optional<ThisLength> length = unit ? GetThisWritableLength(call) : std::nullopt;
+  if (!length) {
     return JS_EXCEPTION;
   }
   const Expected<Lengthd, DomError> value = ToUnit(call, *length, *unit);
