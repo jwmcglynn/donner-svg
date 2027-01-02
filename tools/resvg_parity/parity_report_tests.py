@@ -945,69 +945,10 @@ class ParityReportTests(unittest.TestCase):
                 f"{prefix}/stale.png: a {readme} row outside {section} names it with a SHA-256",
                 f"{prefix}/unlisted.png: no row in the {readme} {section} table names it with "
                 "its SHA-256 " + digest("unlisted.png"),
-                f"{prefix}/wrong_digest.png: the {readme} {section} row does not carry its "
-                "current SHA-256 " + digest("wrong_digest.png"),
+                f"{prefix}/wrong_digest.png: {readme} {section} row expects SHA-256 "
+                f"{stale_digest}, actual {digest('wrong_digest.png')}",
             ],
         )
-
-    def test_update_golden_digests_rewrites_listed_rows_only(self) -> None:
-        golden_root = self.fixture.root / parity_report.GOLDEN_ROOT
-        (golden_root / "geode").mkdir(parents=True)
-        files = {
-            "listed.png": b"new bytes",
-            "geode/listed.png": b"geode bytes",
-            "unlisted.png": b"do not add",
-        }
-        for name, data in files.items():
-            (golden_root / name).write_bytes(data)
-
-        def digest(name: str) -> str:
-            return hashlib.sha256(files[name]).hexdigest()
-
-        old_digest = hashlib.sha256(b"old bytes").hexdigest()
-        readme_path = golden_root / "README.md"
-        before = (
-            "## Notes\n\nKeep this section untouched.\n\n"
-            f"{parity_report.GOLDEN_DIGEST_HEADING}\n\n"
-            "| Golden | SHA-256 | Provenance |\n"
-            "| --- | --- | --- |\n"
-            f"| `listed.png` | `{old_digest}` | Notes |\n"
-            f"| `geode/listed.png` | `{digest('geode/listed.png')}` | Notes |\n\n"
-            "## Trailing\n\nStill here.\n"
-        )
-        expected = before.replace(old_digest, digest("listed.png"))
-        readme_path.write_text(before, encoding="utf-8")
-
-        exit_code = parity_report.main(
-            ["--repo-root", str(self.fixture.root), "--update-golden-digests"]
-        )
-        self.assertEqual(exit_code, 0)
-        self.assertEqual(readme_path.read_text(encoding="utf-8"), expected)
-
-        missing_readme = (
-            f"{parity_report.GOLDEN_DIGEST_HEADING}\n\n"
-            "| Golden | SHA-256 | Provenance |\n| --- | --- | --- |\n"
-            f"| `missing.png` | `{old_digest}` | Notes |\n"
-        )
-        with self.assertRaisesRegex(parity_report.ParityReportError, "missing"):
-            parity_report.update_golden_digests(missing_readme, self.fixture.root)
-
-        dup_readme = (
-            f"{parity_report.GOLDEN_DIGEST_HEADING}\n\n"
-            "| Golden | SHA-256 | Provenance |\n| --- | --- | --- |\n"
-            f"| `listed.png` | `{old_digest}` | Notes |\n"
-            f"| `listed.png` | `{old_digest}` | Notes |\n"
-        )
-        with self.assertRaisesRegex(parity_report.ParityReportError, "duplicate"):
-            parity_report.update_golden_digests(dup_readme, self.fixture.root)
-
-        escape_readme = (
-            f"{parity_report.GOLDEN_DIGEST_HEADING}\n\n"
-            "| Golden | SHA-256 | Provenance |\n| --- | --- | --- |\n"
-            f"| `../escape.png` | `{old_digest}` | Notes |\n"
-        )
-        with self.assertRaisesRegex(parity_report.ParityReportError, "normalized"):
-            parity_report.update_golden_digests(escape_readme, self.fixture.root)
 
     def test_golden_readme_needs_one_digest_section(self) -> None:
         golden_root = self.fixture.root / parity_report.GOLDEN_ROOT

@@ -2061,10 +2061,8 @@ Every golden that `donner/svg/renderer/tests/resvg_test_suite.cc` compares again
 with the SHA-256 of the committed file and the section that records its provenance. This table is
 the only place in this README where a registered golden's SHA-256 may appear;
 `//tools/resvg_parity:parity_report_tests` fails when a registered golden is missing, has more than
-one row here, carries a different digest, or repeats its digest outside this table. After
-replacing a listed golden on purpose, refresh the digests with
-`python3 tools/resvg_parity/parity_report.py --update-golden-digests` (it does not add rows for
-new goldens).
+one row here, carries a different digest, or repeats its digest outside this table. Update the row
+in the same change that regenerates or adds a golden.
 
 A golden's file name starts with the renderer that produced it: `donner-` for a Donner rendering,
 `resvg-` for a resvg rendering, `firefox-` for a Firefox rendering; goldens only the Geode

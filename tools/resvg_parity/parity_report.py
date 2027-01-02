@@ -2131,22 +2131,15 @@ def referenced_goldens(report: dict[str, object]) -> list[str]:
     return sorted(paths)
 
 
-def _golden_digest_section_bounds(lines: list[str]) -> tuple[int, int]:
-    """Return the start and end line indices of the body of the golden digest section."""
+def _golden_table_rows(readme: str) -> tuple[list[str], list[str], list[str]]:
+    """Return digest-table rows, all lines outside that section, and table rows outside it."""
 
+    lines = readme.splitlines()
     if lines.count(GOLDEN_DIGEST_HEADING) != 1:
         raise ParityReportError(f"{GOLDEN_README} needs one {GOLDEN_DIGEST_HEADING!r} section")
     start = lines.index(GOLDEN_DIGEST_HEADING) + 1
     end = next((index for index in range(start, len(lines)) if lines[index].startswith("## ")),
                len(lines))
-    return start, end
-
-
-def _golden_table_rows(readme: str) -> tuple[list[str], list[str], list[str]]:
-    """Return digest-table rows, all lines outside that section, and table rows outside it."""
-
-    lines = readme.splitlines()
-    start, end = _golden_digest_section_bounds(lines)
     digest_rows = [line for line in lines[start:end] if line.lstrip().startswith("|")]
     outside_lines = lines[:start - 1] + lines[end:]
     outside_table_rows = [line for line in outside_lines if line.lstrip().startswith("|")]
@@ -2177,9 +2170,11 @@ def _golden_digest_violation(
     if len(matching_rows) > 1:
         return (f"{golden}: has {len(matching_rows)} rows in the {GOLDEN_README} "
                 f"{GOLDEN_DIGEST_HEADING!r} table; keep one")
-    if digest not in _SHA256.findall(matching_rows[0]):
-        return (f"{golden}: the {GOLDEN_README} {GOLDEN_DIGEST_HEADING!r} row does not carry its "
-                f"current SHA-256 {digest}")
+    row_digests = _SHA256.findall(matching_rows[0])
+    if digest not in row_digests:
+        expected = ", ".join(row_digests) if row_digests else "none"
+        return (f"{golden}: {GOLDEN_README} {GOLDEN_DIGEST_HEADING!r} row expects SHA-256 "
+                f"{expected}, actual {digest}")
     if digest in outside_shas:
         return (f"{golden}: its SHA-256 {digest} also appears outside the {GOLDEN_README} "
                 f"{GOLDEN_DIGEST_HEADING!r} table")
@@ -2187,52 +2182,6 @@ def _golden_digest_violation(
         return (f"{golden}: a {GOLDEN_README} row outside {GOLDEN_DIGEST_HEADING!r} names it "
                 "with a SHA-256")
     return None
-
-
-def update_golden_digests(readme: str, repo_root: Path) -> str:
-    """Rewrite the SHA-256 cell of each row already listed in the digest table from disk.
-
-    Does not add rows for unlisted files, because a new golden needs a provenance section.
-    """
-
-    lines = readme.splitlines(keepends=True)
-    plain_lines = [line.rstrip("\r\n") for line in lines]
-    start, end = _golden_digest_section_bounds(plain_lines)
-    seen: set[str] = set()
-    updated = list(lines)
-    for index in range(start, end):
-        line = plain_lines[index]
-        if not line.lstrip().startswith("|"):
-            continue
-        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-        if len(cells) < 2:
-            continue
-        name_match = re.fullmatch(r"`([^`]+\.png)`", cells[0])
-        sha_match = re.fullmatch(r"`([0-9a-f]{64})`", cells[1])
-        if name_match is None or sha_match is None:
-            continue
-        rel_str = name_match.group(1)
-        rel_path = Path(rel_str)
-        if ".." in rel_path.parts or "." in rel_path.parts or rel_path.is_absolute():
-            raise ParityReportError(
-                f"{GOLDEN_README}: {rel_str!r} is not a normalized path relative to {GOLDEN_ROOT}"
-            )
-        if rel_str in seen:
-            raise ParityReportError(
-                f"{GOLDEN_README}: duplicate row for {rel_str!r} in {GOLDEN_DIGEST_HEADING!r}"
-            )
-        seen.add(rel_str)
-        file_path = repo_root / GOLDEN_ROOT / rel_path
-        try:
-            new_digest = hashlib.sha256(file_path.read_bytes()).hexdigest()
-        except OSError as error:
-            raise ParityReportError(
-                f"{GOLDEN_ROOT / rel_path}: listed golden file is missing"
-            ) from error
-        old_digest = sha_match.group(1)
-        if new_digest != old_digest:
-            updated[index] = updated[index].replace(old_digest, new_digest, 1)
-    return "".join(updated)
 
 
 def quantized_goldens_from_readme(readme: str) -> frozenset[str]:
@@ -3318,9 +3267,6 @@ def _argument_parser() -> argparse.ArgumentParser:
                      help="check that the feature-gap document inventory matches the source")
     doc.add_argument("--inventory-markdown", action="store_true",
                      help="print the generated feature-gap inventory block")
-    doc.add_argument("--update-golden-digests", action="store_true",
-                     help="rewrite the SHA-256 of each row already listed in the golden README "
-                     "digest table from its file on disk")
     parser.add_argument(
         "--execution", action="append", default=[], metavar="REVISION:LANE=PATH",
         help="import caller-attested GoogleTest statuses for one normal corpus lane",
@@ -3331,10 +3277,6 @@ def _argument_parser() -> argparse.ArgumentParser:
 def _validate_cli(args: argparse.Namespace) -> None:
     if args.revision is not None and not re.fullmatch(r"[0-9a-f]{40}", args.revision):
         raise ParityReportError("--revision requires a full lowercase Git commit SHA")
-    if args.update_golden_digests and (
-        args.head_to_head or args.revision or args.execution or args.output
-    ):
-        raise ParityReportError("--update-golden-digests cannot be combined with report options")
     if args.head_to_head and (args.revision or args.execution or args.check_doc or args.inventory_markdown):
         raise ParityReportError("inventory and execution options require the per-case report")
     if args.inventory_markdown and args.output:
@@ -3376,25 +3318,11 @@ def _check_feature_gap_doc(repo_root: Path, report: dict[str, object]) -> None:
     check_inventory_doc(report, text)
 
 
-def _update_golden_digests_file(repo_root: Path) -> None:
-    readme_path = repo_root / GOLDEN_README
-    try:
-        readme = readme_path.read_text(encoding="utf-8")
-    except OSError as error:
-        raise ParityReportError(f"cannot read golden README: {error}") from error
-    updated = update_golden_digests(readme, repo_root)
-    if updated != readme:
-        readme_path.write_text(updated, encoding="utf-8")
-
-
 def main(argv: Sequence[str] | None = None, stdout: TextIO = sys.stdout) -> int:
     args = _argument_parser().parse_args(argv)
     try:
         _validate_cli(args)
         repo_root = args.repo_root.resolve()
-        if args.update_golden_digests:
-            _update_golden_digests_file(repo_root)
-            return 0
         report = _report_from_cli(args, repo_root)
         if args.check_doc:
             _check_feature_gap_doc(repo_root, report)
