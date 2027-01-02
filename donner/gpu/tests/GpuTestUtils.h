@@ -14,9 +14,16 @@
 #include <string>
 #include <utility>
 
+#include "donner/base/tests/StallGuard.h"
 #include "donner/gpu/GpuResult.h"
 
 namespace donner::gpu {
+
+/// How long a test waits for the GPU to finish its work, in seconds as the devices take it. Only a
+/// hang takes this long, see \ref donner::tests::kHangGuard. Tests of the wait itself have their
+/// own limits.
+inline constexpr double kHangGuardSeconds =
+    std::chrono::duration<double>(donner::tests::kHangGuard).count();
 
 /**
  * Matches a \ref Result that contains a value (no error). On mismatch prints the contained
