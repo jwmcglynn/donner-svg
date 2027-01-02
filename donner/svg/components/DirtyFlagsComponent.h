@@ -265,6 +265,8 @@ struct RenderTreeState {
     uint64_t boundsVisits = 0;
     /// Elements visited to find out whether an id or a style sheet was lost to a limit.
     uint64_t lostValueVisits = 0;
+    /// Times the content of an element was measured for the reference box of its transform.
+    uint64_t transformReferenceBoxes = 0;
   };
 
   /// Work counters for this document.
