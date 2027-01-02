@@ -10475,6 +10475,162 @@ TEST_F(RendererGeodeTest, TiledStrokeCacheLeavesHalfOfDocumentFamilyShareFree) {
   EXPECT_THAT(siblingBudget.rejected(), testing::IsFalse());
 }
 
+/// Replacing a stroke variant that holds cached outline tiles near the document cache limit must
+/// release or account for those tiles before charging the replacement outline, so an exchange that
+/// frees bytes succeeds without latching document cache rejection.
+TEST_F(RendererGeodeTest, ReplacingTiledStrokeVariantNearBudgetLimitReleasesOldTilesFirst) {
+  const std::string source = GradientTestDocument(
+      "",
+      R"svg(<path id="p" d="M4 24H124" fill="none" stroke="red" stroke-opacity="0.5"
+             stroke-width="30" stroke-dasharray="0.375 0.125"/>)svg");
+  std::optional<SVGDocument> wholeDocument;
+  std::optional<SVGDocument> document;
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, wholeDocument));
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, document));
+
+  RendererGeode whole = createRenderer();
+  whole.draw(*wholeDocument);
+  const std::size_t itemLimit = whole.resourceStats().geometryItems * 2 / 5;
+
+  RendererGeode renderer = createRenderer();
+  renderer.setPathEncoderItemLimitForTesting(itemLimit);
+  renderer.draw(*document);
+
+  const auto* budget =
+      document->registry().ctx().find<std::shared_ptr<geode::GeodeDocumentGeometryBudget>>();
+  ASSERT_THAT(budget, testing::NotNull());
+  std::optional<SVGElement> pathElement = document->querySelector("#p");
+  ASSERT_THAT(pathElement, testing::Optional(testing::_));
+  const auto* cache = pathElement->unsafeEntityHandle().try_get<geode::GeodePathCacheComponent>();
+  ASSERT_THAT(cache, testing::NotNull());
+  ASSERT_THAT(cache->strokeVariants[0], testing::NotNull());
+  ASSERT_THAT(cache->strokeVariants[0]->tileVariants[0], testing::NotNull());
+  const std::optional<std::size_t> oldTileBytes =
+      cache->strokeVariants[0]->tileVariants[0]->retainedBytes();
+  ASSERT_THAT(oldTileBytes, testing::Optional(testing::Gt(2048u)))
+      << "Premise: the evicted stroke variant holds cached tiles larger than the new dash key";
+
+  // Fill the remaining stroke variant slots so slot 0 (which holds the cached tiles) becomes the
+  // least recently used entry to replace next.
+  for (std::size_t i = 1; i < geode::GeodePathCacheComponent::kStrokeVariantCount; ++i) {
+    ASSERT_THAT(pathElement->setAttribute("stroke-dasharray", std::to_string(10u + i)).has_value(),
+                testing::IsTrue());
+    renderer.draw(*document);
+  }
+  ASSERT_THAT((*budget)->rejected(), testing::IsFalse());
+  ASSERT_THAT(cache->strokeVariants[0], testing::NotNull());
+  ASSERT_THAT(cache->strokeVariants[0]->tileVariants[0], testing::NotNull());
+
+  // Pin the document cache limit to the bytes currently charged (including slot 0's cached tiles).
+  // A replacement stroke with a longer repeated dash array has a slightly larger outline charge
+  // than slot 0's outline alone, but much smaller than slot 0's outline plus its cached tiles.
+  const std::uint64_t cacheLimit = (*budget)->cacheBytes();
+  renderer.setGeometryBudgetForTesting(/*maximumDraws=*/4096u, /*maximumItems=*/1u << 20,
+                                       /*maximumFrameBytes=*/64u << 20,
+                                       /*maximumCacheBytes=*/cacheLimit,
+                                       /*maximumResidentBytes=*/64u << 20);
+
+  std::string repeatedDashArray;
+  for (int i = 0; i < 64; ++i) {
+    if (i > 0) {
+      repeatedDashArray += ' ';
+    }
+    repeatedDashArray += "0.375 0.125";
+  }
+  ASSERT_THAT(pathElement->setAttribute("stroke-dasharray", repeatedDashArray).has_value(),
+              testing::IsTrue());
+
+  renderer.draw(*document);
+  EXPECT_THAT((*budget)->rejected(), testing::IsFalse())
+      << "Replacing a stroke variant whose cached tiles free more bytes than the new outline "
+         "adds must not refuse the outline or latch cache rejection";
+  EXPECT_THAT((*budget)->cacheBytes(), testing::Lt(cacheLimit))
+      << "Releasing the replaced variant's tiles must reduce charged cache bytes";
+
+  // An unchanged follow-up frame must reuse the cached replacement outline without re-flattening.
+  renderer.draw(*document);
+  EXPECT_THAT(renderer.lastFrameTimings().counters.strokeOutlineFlattens, testing::Eq(0u));
+  EXPECT_THAT((*budget)->rejected(), testing::IsFalse());
+}
+
+/// Drawing one tiled stroke at three different transforms in the same frame must keep the entries
+/// already used by that frame instead of evicting the first on the third draw and re-encoding all
+/// three transforms on every subsequent frame.
+TEST_F(RendererGeodeTest, TiledStrokeAtThreeTransformsInOneFrameDoesNotThrash) {
+  const std::string singleSource =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="120">
+        <defs>
+          <path id="p" d="M4 16H124" fill="none" stroke="red" stroke-opacity="0.5"
+                stroke-width="20" stroke-dasharray="0.375 0.125"/>
+        </defs>
+        <use href="#p"/>
+      </svg>)svg";
+  const std::string threeUseSource =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="120">
+        <defs>
+          <path id="p" d="M4 16H124" fill="none" stroke="red" stroke-opacity="0.5"
+                stroke-width="20" stroke-dasharray="0.375 0.125"/>
+        </defs>
+        <use id="u1" href="#p"/>
+        <use id="u2" href="#p" transform="translate(8 36)"/>
+        <use id="u3" href="#p" transform="translate(16 72)"/>
+      </svg>)svg";
+  std::optional<SVGDocument> wholeDocument;
+  std::optional<SVGDocument> singleDocument;
+  std::optional<SVGDocument> document;
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(singleSource, wholeDocument));
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(singleSource, singleDocument));
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(threeUseSource, document));
+
+  RendererGeode whole = createRenderer();
+  whole.draw(*wholeDocument);
+  const std::size_t itemLimit = whole.resourceStats().geometryItems * 2 / 5;
+
+  RendererGeode singleRenderer = createRenderer();
+  singleRenderer.setPathEncoderItemLimitForTesting(itemLimit);
+  singleRenderer.draw(*singleDocument);
+  ASSERT_THAT(singleRenderer.resourceStats().geometryBudgetRejected, testing::IsFalse());
+  const std::size_t singleFirstEncodes = singleRenderer.lastFrameTimings().counters.pathEncodes;
+  ASSERT_THAT(singleFirstEncodes, testing::Gt(1u));
+  const std::size_t tileEncodesPerUse = singleFirstEncodes - 1u;
+
+  RendererGeode renderer = createRenderer();
+  renderer.setPathEncoderItemLimitForTesting(itemLimit);
+
+  // Frame 1: flattens the shared stroke outline once and encodes tiles for all three transforms.
+  renderer.draw(*document);
+  const RendererBitmap firstFrame = renderer.takeSnapshot();
+  ASSERT_THAT(renderer.resourceStats().geometryBudgetRejected, testing::IsFalse());
+  EXPECT_THAT(renderer.lastFrameTimings().counters.strokeOutlineFlattens, testing::Eq(1u));
+  EXPECT_THAT(renderer.lastFrameTimings().counters.pathEncodes,
+              testing::Eq(1u + 3u * tileEncodesPerUse));
+
+  // Frames 2 and 3: the first two transforms stay cached, so only the third transform re-encodes.
+  for (int frame = 2; frame <= 3; ++frame) {
+    SCOPED_TRACE(frame);
+    renderer.draw(*document);
+    EXPECT_THAT(renderer.resourceStats().geometryBudgetRejected, testing::IsFalse());
+    EXPECT_THAT(renderer.lastFrameTimings().counters.strokeOutlineFlattens, testing::Eq(0u));
+    EXPECT_THAT(renderer.lastFrameTimings().counters.pathEncodes, testing::Eq(tileEncodesPerUse))
+        << "Two of the three transforms must hit cached outline tiles in warm frame " << frame;
+    editor::tests::CompareBitmapToBitmap(
+        renderer.takeSnapshot(), firstFrame,
+        "tiled_stroke_three_transforms_frame_" + std::to_string(frame),
+        editor::tests::PixelmatchIdentityParams());
+  }
+
+  // Once the first two transforms stop drawing, a later frame can replace a prior-frame slot and
+  // cache the third transform.
+  document->querySelector("#u1")->remove();
+  document->querySelector("#u2")->remove();
+  renderer.draw(*document);
+  EXPECT_THAT(renderer.lastFrameTimings().counters.pathEncodes, testing::Eq(tileEncodesPerUse));
+
+  renderer.draw(*document);
+  EXPECT_THAT(renderer.lastFrameTimings().counters.pathEncodes, testing::Eq(0u))
+      << "The third transform must be cached once prior-frame entries are no longer in use";
+}
+
 /// A draw the frame's geometry budget refuses keeps the draws before it too: a solid rect, then a
 /// path with more encoded items than the lowered frame limit leaves, then another rect. The frame
 /// must equal the unbounded rendering of the first rect alone.
