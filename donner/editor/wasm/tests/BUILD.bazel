@@ -509,6 +509,7 @@ filegroup(
 editor_browser_test(
     name = "chromium_editor_smoke_test",
     project = "chromium-default",
+    shards = 3,
     sources = [":editor_browser_smoke_sources"],
     specs = ["smoke.spec.ts"],
 )
@@ -1057,6 +1058,7 @@ js_test(
         "BUILD.bazel",
         "editor_browser_test.bzl",
         ":node_modules/@playwright/test",
+        ":node_modules/pngjs",
         "//:.github/workflows/editor_wasm.yml",
         "//:.github/workflows/perf.yml",
         "//:MODULE.bazel",

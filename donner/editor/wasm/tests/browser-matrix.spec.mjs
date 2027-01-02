@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import {
   cpSync,
   existsSync,
@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 const require = createRequire(import.meta.url);
 const testDirectory = path.dirname(fileURLToPath(import.meta.url));
@@ -358,6 +359,78 @@ test("editor graph browser projects retain the committed overlay snapshot names"
     const golden = "browser-presentation-regression.spec.ts-snapshots/basic-shapes-compositor-tile-overlay"
       + suffix + "-darwin.png";
     assert.ok(inputs.includes('"' + golden + '"'), golden);
+  }
+});
+
+// Bazel starts a target with `shards` once for each part; Playwright then picks the part's cases.
+test("the parts of a divided browser target run each case exactly once", async () => {
+  const build = readFileSync(path.join(testDirectory, "BUILD.bazel"), "utf8");
+  const divided = [...build.matchAll(/editor_browser_test\(\n([\s\S]*?)\n\)/g)]
+    .map(([, body]) => body)
+    .filter((body) => /^ {4}shards = /m.test(body))
+    .map((body) => ({
+      name: /name = "([^"]+)"/.exec(body)[1],
+      project: /project = "([^"]+)"/.exec(body)[1],
+      shards: Number(/^ {4}shards = (\d+),/m.exec(body)[1]),
+      specs: [.../specs = \[([^\]]+)\]/.exec(body)[1].matchAll(/"([^"]+)"/g)].map(([, file]) => file),
+    }));
+  assert.deepEqual(divided.map(({ name }) => name), ["chromium_editor_smoke_test"]);
+  const rule = readFileSync(path.join(testDirectory, "editor_browser_test.bzl"), "utf8");
+  assert.match(rule, /shard_count = None if hosted else shards,/);
+
+  const playwright = path.join(
+    path.dirname(require.resolve("@playwright/test/package.json")),
+    "cli.js",
+  );
+  const scratch = mkdtempSync(path.join(process.env.TEST_TMPDIR || tmpdir(), "parts-"));
+  for (const { name, project, shards, specs } of divided) {
+    const cases = async (part) => {
+      const status = path.join(scratch, `${name}-${part}`);
+      const { stdout: listing } = await promisify(execFile)(
+        process.execPath,
+        [
+          playwright,
+          "test",
+          ...specs,
+          "--config=playwright.editor-ci.config.js",
+          "--list",
+          "--reporter=list",
+        ],
+        {
+          cwd: testDirectory,
+          env: {
+            ...process.env,
+            DONNER_EDITOR_BROWSER_PROJECT: project,
+            DONNER_WASM_TEST_SERVER: path.join(testDirectory, "remote-webserver.mjs"),
+            DONNER_WASM_PACKAGE_DIR: testDirectory,
+            TEST_TMPDIR: scratch,
+            // Playwright keeps its compile cache here, without a lock. Processes that share it can
+            // miss a source map and then report lines of the compiled file.
+            TMPDIR: mkdtempSync(path.join(scratch, "tmp-")),
+            TEST_TOTAL_SHARDS: part === undefined ? "" : String(shards),
+            TEST_SHARD_INDEX: part === undefined ? "" : String(part),
+            TEST_SHARD_STATUS_FILE: part === undefined ? "" : status,
+          },
+          encoding: "utf8",
+        },
+      );
+      // Bazel fails a divided target that does not say it knows about its parts.
+      assert.equal(existsSync(status), part !== undefined, `${name} part ${part} status file`);
+      const line = /^ +(?:\[[^\]]+\] › )?(\S+\.spec\.ts:\d+:\d+ › .+)$/gm;
+      return [...listing.matchAll(line)].map(([, title]) => title);
+    };
+    const [whole, ...parts] = await Promise.all([
+      cases(undefined),
+      ...Array.from({ length: shards }, (_, part) => cases(part)),
+    ]);
+    assert.ok(whole.length >= shards, `${name} lists its cases`);
+    assert.deepEqual(parts.flat(), whole, `${name}: every case is in exactly one part, in order`);
+    const sizes = parts.map((part) => part.length);
+    assert.ok(Math.max(...sizes) - Math.min(...sizes) <= 1, `${name}: parts of ${sizes} cases`);
+    // The timed animation cases leave the cost of a browser's first boot to an earlier case.
+    for (const [first] of parts) {
+      assert.doesNotMatch(first, /animation preview plays (?!on the browser's first boot)/);
+    }
   }
 });
 
