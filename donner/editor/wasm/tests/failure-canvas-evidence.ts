@@ -217,7 +217,7 @@ function onPageClock(value: unknown, origin: number): unknown {
 }
 
 /** Worker answers with their epoch timestamps moved onto the page clock starting at `origin`. */
-function workersOnPageClock(workers: unknown[], origin: number): unknown[] {
+export function workersOnPageClock(workers: unknown[], origin: number): unknown[] {
   return workers.map((worker) =>
     Object.fromEntries(
       Object.entries(worker as Record<string, unknown>).map(([key, value]) => [
@@ -238,7 +238,7 @@ function workersOnPageClock(workers: unknown[], origin: number): unknown[] {
 const kGpuStallMs = 5_000;
 
 /** A submission the browser had not reported finished when its worker answered. */
-interface UnfinishedSubmission {
+export interface UnfinishedSubmission {
   /** The logical device's handle; each device numbers its submissions on its own. */
   device: number;
   serial: number;
@@ -249,7 +249,7 @@ interface UnfinishedSubmission {
 }
 
 /** The browser's progress through submitted GPU work, from one worker's queue timeline. */
-interface GpuProgress {
+export interface GpuProgress {
   answeredAt: number;
   /**
    * Null when every submission in the timeline finished. A healthy editor that is drawing has one
@@ -284,7 +284,7 @@ const roundedMs = (value: number) => Math.round(value * 10) / 10;
  * @param workers The workers' answers, all on one clock.
  * @param deviceLost Whether the page reported a device loss.
  */
-function gpuProgressOf(workers: unknown[], deviceLost: boolean): GpuProgress[] {
+export function gpuProgressOf(workers: unknown[], deviceLost: boolean): GpuProgress[] {
   const progress: GpuProgress[] = [];
   for (const worker of workers as Record<string, unknown>[]) {
     const { answeredAt, gpuTimeline } = worker;
@@ -374,7 +374,10 @@ function startupStepOf(state: Record<string, unknown>): string {
  * What each worker of the page publishes about the browser GPU bridge, read on demand. Times are
  * epoch milliseconds; every read is bounded by `stepMs`.
  */
-async function readWorkerGpuState(page: EvidencePage, stepMs: number): Promise<unknown[]> {
+export async function readWorkerGpuState(
+  page: Pick<EvidencePage, "workers">,
+  stepMs: number,
+): Promise<unknown[]> {
   return Promise.all(
     page.workers().map((worker) => {
       const askedAt = Date.now();

@@ -263,20 +263,20 @@ void Install() {
         const f64 = base >> 3;
 
         const publishViewport = function() {
-          HEAP32[i32 + 0] = Math.max(1, Math.floor(window.innerWidth));
-          HEAP32[i32 + 1] = Math.max(1, Math.floor(window.innerHeight));
+          Atomics.store(HEAP32, i32 + 0, Math.max(1, Math.floor(window.innerWidth)));
+          Atomics.store(HEAP32, i32 + 1, Math.max(1, Math.floor(window.innerHeight)));
           HEAPF64[f64 + 2] = window.devicePixelRatio || 1.0;
-          HEAP32[i32 + 2] = 1;
+          Atomics.store(HEAP32, i32 + 2, 1);
         };
         publishViewport();
         window.addEventListener('resize', publishViewport, {passive : true});
 
         const requestFrame = function() {
-          HEAP32[i32 + 2] = 1;
+          Atomics.store(HEAP32, i32 + 2, 1);
         };
-        // Capture at window scope: worker canvases and transient DOM overlays
-        // can be the event target even though GLFW routes the interaction to
-        // the editor canvas.
+        // INVARIANT: Capture at window scope because worker canvases and transient DOM overlays
+        // can be the event target even though GLFW routes the interaction to the editor canvas;
+        // otherwise input over overlays never wakes the app frame loop.
         for (const eventName of([
                'mousedown',
                'mouseup',
@@ -306,71 +306,71 @@ void Install() {
         document.addEventListener('visibilitychange', requestFrame,
                                   {capture : true, passive : true});
 
-        // The page and the browser suites still poke `__donnerEditorFrameRequested`
-        // to force a frame. The app thread cannot see that property, so pump it
-        // into the mirror from the main thread's own animation frame.
+        // INVARIANT: Pump `__donnerEditorFrameRequested` into the mirror on main-thread rAF
+        // because the app thread cannot read `window` properties, so page and test frame
+        // requests would otherwise be dropped.
         window['__donnerEditorFrameRequested'] = true;
         const pump = function() {
           if (window['__donnerEditorFrameRequested']) {
             window['__donnerEditorFrameRequested'] = false;
-            HEAP32[i32 + 2] = 1;
+            Atomics.store(HEAP32, i32 + 2, 1);
           }
           requestAnimationFrame(pump);
         };
         requestAnimationFrame(pump);
 
-        // Wheel zoom-modifier shadow. macOS drops the keyup when Cmd is held
-        // across a focus change, so clear on blur and on tab hide.
+        // INVARIANT: Mirror the wheel zoom modifier and clear it on blur and tab hide because
+        // macOS drops the keyup when Cmd is held across a focus change, which would otherwise
+        // leave zoom stuck active.
         const canvas = document.getElementById('canvas');
         const setModifier = function(event) {
-          HEAP32[i32 + 3] = (event.ctrlKey || event.metaKey) ? 1 : 0;
+          Atomics.store(HEAP32, i32 + 3, (event.ctrlKey || event.metaKey) ? 1 : 0);
         };
         const clearModifier = function() {
-          HEAP32[i32 + 3] = 0;
+          Atomics.store(HEAP32, i32 + 3, 0);
         };
         if (canvas) {
           canvas.addEventListener('wheel', setModifier, {capture : true, passive : true});
-          // preventDefault mirror. The app consumes every wheel over the
-          // canvas (pan and zoom), and a ctrl+wheel left to the browser
-          // triggers page zoom. The real consumer runs on the app pthread and
-          // cannot veto the default in time, so the page mirrors the decision
-          // the app always makes for canvas wheels. Non-passive on purpose.
+          // INVARIANT: Call preventDefault in a non-passive main-thread wheel listener because the
+          // app consumes every wheel over the canvas on the app pthread and cannot veto in time;
+          // without this, ctrl+wheel triggers browser page zoom.
           canvas.addEventListener('wheel', function(event) { event.preventDefault(); },
                                   {passive : false});
         }
         window.addEventListener('blur', clearModifier);
         document.addEventListener('visibilitychange', clearModifier);
 
-        // Event round-trip probe: capture phase, so this runs before any
-        // Emscripten proxying of the same event.
+        // INVARIANT: Capture mousedown before Emscripten proxies it so the timestamp marks
+        // browser delivery rather than post-proxy arrival; write mouseDownEpochMs before
+        // publishing mouseDownSeq.
         window.addEventListener('mousedown',
                                 function() {
                                   HEAPF64[f64 + 3] = performance.timeOrigin + performance.now();
-                                  HEAP32[i32 + 8] = (HEAP32[i32 + 8] | 0) + 1;
+                                  Atomics.store(HEAP32, i32 + 8,
+                                                (Atomics.load(HEAP32, i32 + 8) | 0) + 1);
                                 },
                                 {capture : true, passive : true});
 
-        // The ordinary diagnostic flag seeds one capture. The failure-only
-        // test flag configures readback support but requests no GPU work until
-        // the already-scored screenshot has been retained.
+        // INVARIANT: Seed a readback request only for `wgpuReadbackStats`; `wgpuReadbackOnFailure`
+        // must arm readback support without issuing GPU readback work before a scored failure.
         const readbackParams = new URLSearchParams(window.location.search);
         const seededReadback = readbackParams.has('wgpuReadbackStats');
         const readbackEnabled =
             seededReadback || readbackParams.has('wgpuReadbackOnFailure');
         const initialReadbackRequest = seededReadback ? 1 : 0;
-        HEAP32[i32 + 11] = readbackEnabled ? 1 : 0;
+        Atomics.store(HEAP32, i32 + 11, readbackEnabled ? 1 : 0);
         if (readbackEnabled) {
           window['__donnerWgpuReadbackRequested'] = initialReadbackRequest;
           window['__donnerWgpuReadbackCompleted'] = 0;
           window['__donnerWgpuReadbackCaptureStarts'] = 0;
           window['__donnerWgpuReadbackCaptureCompletions'] = 0;
           window['__donnerWgpuReadbackCaptureFailures'] = 0;
-          HEAP32[i32 + 9] = initialReadbackRequest;
+          Atomics.store(HEAP32, i32 + 9, initialReadbackRequest);
           window['__donnerRequestWgpuReadback'] = function() {
             const request = Number(window['__donnerWgpuReadbackRequested'] || 0) + 1;
             window['__donnerWgpuReadbackRequested'] = request;
-            HEAP32[i32 + 9] = request;
-            HEAP32[i32 + 2] = 1;
+            Atomics.store(HEAP32, i32 + 9, request);
+            Atomics.store(HEAP32, i32 + 2, 1);
             window['__donnerEditorFrameRequested'] = true;
             return request;
           };

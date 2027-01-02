@@ -1,5 +1,12 @@
 import type { Page } from "@playwright/test";
 import { boundBrowserDiagnostic } from "./browser-runtime-diagnostics";
+import {
+  type GpuProgress,
+  gpuProgressOf,
+  readWorkerGpuState,
+  type UnfinishedSubmission,
+  workersOnPageClock,
+} from "./failure-canvas-evidence";
 import { scaledMs } from "./test-timing";
 
 // Evidence and diagnosis helpers of browser-presentation-regression.spec.ts that take their page
@@ -388,4 +395,420 @@ export function completedFrameMatchesCamera(state: CompletedZoomState): boolean 
   // Canvas-size commits change scene revision while retained tiles still cover the new camera.
   return state.queue.captureId > 0 && state.queue.deviceLost !== true
     && Math.abs(state.queue.viewportZoom - state.viewport.zoom) < 0.001;
+}
+
+export interface DragFrameAdmissionStats {
+  scheduledAttempts: number;
+  eventAttempts: number;
+  scheduledIdle: number;
+  eventIdle: number;
+  scheduledRendered: number;
+  eventRendered: number;
+  blockedByFrame: number;
+  blockedByGpu: number;
+  eventDeferrals: number;
+}
+
+export interface TimelineDeferralEntry {
+  atMs: number;
+  admission: number;
+  framesInFlight: number;
+  oldestSerial: number;
+}
+
+export interface DragProgress {
+  pageTimeOrigin: number;
+  pageMs: number;
+  pointerMoves: number | null;
+  lastPointerMoveAtMs: number | null;
+  renderedFrames: number;
+  callbacks: number | null;
+  lastFrameAtMs: number | null;
+  heldDragDeferrals: number | null;
+  coalescedFrames: number | null;
+  framesInFlight: number | null;
+  submissionLimit: number | null;
+  admission: number | null;
+  deviceLost: boolean | null;
+  timeoutSerial: number | null;
+  timeoutAgeMs: number | null;
+  oldestSerial: number | null;
+  submittedSerial: number | null;
+  deviceCompletedSerial: number | null;
+  lastPresentationTimelineAtMs: number | null;
+  lastNonReadyTimelineAdmission: TimelineDeferralEntry | null;
+  frameAdmission: DragFrameAdmissionStats | null;
+}
+
+export interface SplashStepFrameRead {
+  sentMs: number;
+  answeredMs?: number;
+  progress?: DragProgress;
+}
+
+export interface PointerEventSummary {
+  received: boolean | null;
+  countBefore: number | null;
+  countAtFailure: number | null;
+  lastAtMsBefore: number | null;
+  lastAtMsAtFailure: number | null;
+}
+
+export interface UnfinishedGpuSubmissionsSummary {
+  pendingSubmissions: number | null;
+  oldestAgeMs: number | null;
+  oldestSerial: number | null;
+  oldestDevice: number | null;
+  unfinishedBeforeTimeline: number | null;
+  sinceLastCompletionMs: number | null;
+  stalled: boolean | null;
+}
+
+export interface DragStepCounters {
+  renderedFrames: number;
+  callbacks: number | null;
+  heldDragSubmissionDeferrals: number | null;
+  coalescedFrames: number | null;
+}
+
+export interface SplashStepFrameFailureReport {
+  step: number;
+  state: string;
+  pointerEvent: PointerEventSummary;
+  lastDeferralReason: string;
+  unfinishedGpuSubmissions: UnfinishedGpuSubmissionsSummary;
+  counters: {
+    before: DragStepCounters;
+    atFailure: DragStepCounters | null;
+  };
+  before: DragProgress;
+  firstRead: SplashStepFrameRead | undefined;
+  readCount: number;
+  lastReads: SplashStepFrameRead[];
+  afterFailure: DragProgress | null;
+  afterFailureMs: number;
+  gpuProgress: GpuProgress[];
+}
+
+/**
+ * Read the page's existing pointer-delivery, frame-loop and presentation-queue state together.
+ *
+ * `renderedFrames` also counts a frame that the editor held back until an earlier GPU submission
+ * completes; such a frame adds one to `coalescedFrames`, and to `heldDragDeferrals` in a drag.
+ */
+export function readDragProgress(page: Pick<Page, "evaluate">): Promise<DragProgress> {
+  return page.evaluate(() => {
+    const w = window as unknown as Record<string, unknown>;
+    const obj = (key: string): Record<string, unknown> => {
+      const value = w[key];
+      return typeof value === "object" && value !== null ? value as Record<string, unknown> : {};
+    };
+    const num = (source: Record<string, unknown>, key: string): number | null => {
+      const value = source[key];
+      return typeof value === "number" ? value : null;
+    };
+    const findLastTimelineAtMs = (entries: unknown): number | null => {
+      if (!Array.isArray(entries) || entries.length === 0) return null;
+      const last = entries[entries.length - 1];
+      return Array.isArray(last) && typeof last[0] === "number" ? last[0] : null;
+    };
+    const findLastNonReady = (entries: unknown): TimelineDeferralEntry | null => {
+      if (!Array.isArray(entries)) return null;
+      for (let index = entries.length - 1; index >= 0; --index) {
+        const entry = entries[index];
+        if (Array.isArray(entry) && typeof entry[1] === "number" && entry[1] !== 0) {
+          return {
+            atMs: entry[0],
+            admission: entry[1],
+            framesInFlight: entry[2],
+            oldestSerial: entry[5],
+          };
+        }
+      }
+      return null;
+    };
+    const moves = obj("__donnerPointerMoves");
+    const loop = obj("__donnerFrameLoopStats");
+    const queue = obj("__donnerPresentationQueueStats");
+    const admissionStats = w.__donnerFrameAdmissionStats as DragFrameAdmissionStats | undefined;
+    return {
+      pageTimeOrigin: performance.timeOrigin,
+      pageMs: performance.now(),
+      pointerMoves: num(moves, "count"),
+      lastPointerMoveAtMs: num(moves, "lastAtMs"),
+      renderedFrames: Number(w.__donnerMainLoopRenderedFrames || 0),
+      callbacks: num(loop, "callbacks"),
+      lastFrameAtMs: num(loop, "lastFrameAtMs"),
+      heldDragDeferrals: num(queue, "heldDragSubmissionDeferrals"),
+      coalescedFrames: num(queue, "coalescedFrames"),
+      framesInFlight: num(queue, "framesInFlight"),
+      submissionLimit: num(queue, "submissionLimit"),
+      admission: num(queue, "admission"),
+      deviceLost: typeof queue.deviceLost === "boolean" ? queue.deviceLost : null,
+      timeoutSerial: num(queue, "timeoutSerial"),
+      timeoutAgeMs: num(queue, "timeoutAgeMs"),
+      oldestSerial: num(queue, "oldestSerial"),
+      submittedSerial: num(queue, "submittedSerial"),
+      deviceCompletedSerial: num(queue, "deviceCompletedSerial"),
+      lastPresentationTimelineAtMs: findLastTimelineAtMs(w.__donnerPresentationTimeline),
+      lastNonReadyTimelineAdmission: findLastNonReady(w.__donnerPresentationTimeline),
+      frameAdmission: admissionStats ?? null,
+    };
+  });
+}
+
+function counterGrew(before: number | null, after: number | null): boolean {
+  return before !== null && after !== null && after > before;
+}
+
+function admissionDeferralReason(
+  admission: number | null,
+  heldDragLimit: boolean,
+  prior: boolean,
+): string | null {
+  const prefix = prior ? "prior-" : "";
+  if (admission === 2) return `${prefix}submission-timed-out`;
+  if (admission === 1) {
+    return heldDragLimit ? `${prefix}held-drag-submission-limit` : `${prefix}submission-limit`;
+  }
+  return null;
+}
+
+function frameAdmissionDeferralReason(
+  before: DragFrameAdmissionStats | null,
+  after: DragFrameAdmissionStats | null,
+): string | null {
+  if (before === null || after === null) return null;
+  if (after.blockedByFrame > before.blockedByFrame) return "frame-callback-blocked-by-frame";
+  if (after.blockedByGpu > before.blockedByGpu) return "frame-callback-blocked-by-gpu";
+  if (after.eventDeferrals > before.eventDeferrals) return "event-frame-deferred";
+  return null;
+}
+
+function priorDeferralReason(after: DragProgress): string {
+  const heldDragEver = (after.heldDragDeferrals ?? 0) > 0;
+  const timelineReason = admissionDeferralReason(
+    after.lastNonReadyTimelineAdmission?.admission ?? null,
+    heldDragEver,
+    true,
+  );
+  if (timelineReason !== null) return timelineReason;
+  if (heldDragEver) return "prior-held-drag-submission-limit";
+  if ((after.coalescedFrames ?? 0) > 0) return "prior-submission-limit";
+  return "none";
+}
+
+/** Classify why presentation or frame admission was last deferred, from published counters. */
+export function lastDeferralReason(before: DragProgress, after: DragProgress | null): string {
+  if (after === null) return "unavailable";
+  if (after.deviceLost === true) return "device-lost";
+  const heldDragGrew = counterGrew(before.heldDragDeferrals, after.heldDragDeferrals);
+  const currentAdmission = admissionDeferralReason(
+    after.admission,
+    after.submissionLimit === 1 || heldDragGrew,
+    false,
+  );
+  if (currentAdmission !== null) return currentAdmission;
+  const callbackReason = frameAdmissionDeferralReason(before.frameAdmission, after.frameAdmission);
+  if (callbackReason !== null) return callbackReason;
+  if (heldDragGrew) return "held-drag-submission-limit";
+  if (counterGrew(before.coalescedFrames, after.coalescedFrames)) return "submission-limit";
+  return priorDeferralReason(after);
+}
+
+function addOptionalCount(total: number | null, value: number | null): number | null {
+  if (value === null) return total;
+  return (total ?? 0) + value;
+}
+
+function pickOlderSubmission(
+  current: UnfinishedSubmission | null,
+  candidate: UnfinishedSubmission | null,
+): UnfinishedSubmission | null {
+  if (candidate === null) return current;
+  return current === null || candidate.ageMs > current.ageMs ? candidate : current;
+}
+
+function minOptionalMs(current: number | null, candidate: number | null): number | null {
+  if (candidate === null) return current;
+  return current === null || candidate < current ? candidate : current;
+}
+
+function mergeStalled(current: boolean | null, candidate: boolean | null): boolean | null {
+  if (candidate === null) return current;
+  return current === true || candidate;
+}
+
+/** Summarize unfinished GPU submissions and the oldest submission age across reporting workers. */
+export function summarizeUnfinishedGpuSubmissions(
+  progress: GpuProgress[],
+): UnfinishedGpuSubmissionsSummary {
+  let pendingSubmissions: number | null = null;
+  let unfinishedBeforeTimeline: number | null = null;
+  let oldest: UnfinishedSubmission | null = null;
+  let sinceLastCompletionMs: number | null = null;
+  let stalled: boolean | null = null;
+  for (const entry of progress) {
+    pendingSubmissions = addOptionalCount(pendingSubmissions, entry.pendingSubmissions);
+    unfinishedBeforeTimeline = addOptionalCount(
+      unfinishedBeforeTimeline,
+      entry.unfinishedBeforeTimeline,
+    );
+    oldest = pickOlderSubmission(oldest, entry.oldestUnfinishedSubmission);
+    sinceLastCompletionMs = minOptionalMs(sinceLastCompletionMs, entry.sinceLastCompletionMs);
+    stalled = mergeStalled(stalled, entry.stalled);
+  }
+  return {
+    pendingSubmissions,
+    oldestAgeMs: oldest?.ageMs ?? null,
+    oldestSerial: oldest?.serial ?? null,
+    oldestDevice: oldest?.device ?? null,
+    unfinishedBeforeTimeline,
+    sinceLastCompletionMs,
+    stalled,
+  };
+}
+
+function pointerEventSummary(
+  before: DragProgress,
+  after: DragProgress | null,
+): PointerEventSummary {
+  const countBefore = before.pointerMoves;
+  const countAtFailure = after?.pointerMoves ?? null;
+  const received = countBefore !== null && countAtFailure !== null
+    ? countAtFailure > countBefore
+    : null;
+  return {
+    received,
+    countBefore,
+    countAtFailure,
+    lastAtMsBefore: before.lastPointerMoveAtMs,
+    lastAtMsAtFailure: after?.lastPointerMoveAtMs ?? null,
+  };
+}
+
+function dragStepCountersOf(progress: DragProgress): DragStepCounters {
+  return {
+    renderedFrames: progress.renderedFrames,
+    callbacks: progress.callbacks,
+    heldDragSubmissionDeferrals: progress.heldDragDeferrals,
+    coalescedFrames: progress.coalescedFrames,
+  };
+}
+
+function classifyGpuOrLoopState(
+  before: DragProgress,
+  afterFailure: DragProgress,
+  pointerEvent: PointerEventSummary,
+  gpu: UnfinishedGpuSubmissionsSummary,
+): string {
+  if (afterFailure.deviceLost === true) return "gpu-device-lost";
+  if (gpu.stalled === true || afterFailure.admission === 2) return "gpu-completion-stalled";
+  const pendingSubmissions = gpu.pendingSubmissions ?? afterFailure.framesInFlight ?? 0;
+  const deferredByGpu = pendingSubmissions > 0
+    && (afterFailure.admission === 1
+      || counterGrew(before.coalescedFrames, afterFailure.coalescedFrames));
+  if (deferredByGpu) return "gpu-submission-deferred";
+  if (
+    before.lastPresentationTimelineAtMs !== null
+    && afterFailure.lastPresentationTimelineAtMs !== null
+    && afterFailure.lastPresentationTimelineAtMs <= before.lastPresentationTimelineAtMs
+  ) {
+    return "frame-loop-not-ticking";
+  }
+  return pointerEvent.received === true ? "pointer-received-no-frame" : "unknown";
+}
+
+function classifyDragFrameMissingState(
+  before: DragProgress,
+  afterFailure: DragProgress | null,
+  reads: SplashStepFrameRead[],
+  pointerEvent: PointerEventSummary,
+  gpu: UnfinishedGpuSubmissionsSummary,
+): string {
+  const lastRead = reads.at(-1);
+  if (afterFailure === null || (lastRead !== undefined && lastRead.answeredMs === undefined)) {
+    return "page-unresponsive";
+  }
+  if (pointerEvent.received === false) return "pointer-move-not-received";
+  if (afterFailure.renderedFrames > before.renderedFrames) return "frames-resumed-after-timeout";
+  return classifyGpuOrLoopState(before, afterFailure, pointerEvent, gpu);
+}
+
+/** Build the structured failure diagnosis for a drag step whose frame counter did not advance. */
+export function diagnoseSplashStepFrameMissing(input: {
+  step: number;
+  before: DragProgress;
+  reads: SplashStepFrameRead[];
+  afterFailure: DragProgress | null;
+  afterFailureMs: number;
+  gpuProgress: GpuProgress[];
+}): SplashStepFrameFailureReport {
+  const pointerEvent = pointerEventSummary(input.before, input.afterFailure);
+  const unfinishedGpuSubmissions = summarizeUnfinishedGpuSubmissions(input.gpuProgress);
+  return {
+    step: input.step,
+    state: classifyDragFrameMissingState(
+      input.before,
+      input.afterFailure,
+      input.reads,
+      pointerEvent,
+      unfinishedGpuSubmissions,
+    ),
+    pointerEvent,
+    lastDeferralReason: lastDeferralReason(input.before, input.afterFailure),
+    unfinishedGpuSubmissions,
+    counters: {
+      before: dragStepCountersOf(input.before),
+      atFailure: input.afterFailure === null ? null : dragStepCountersOf(input.afterFailure),
+    },
+    before: input.before,
+    firstRead: input.reads[0],
+    readCount: input.reads.length,
+    lastReads: input.reads.slice(-8),
+    afterFailure: input.afterFailure,
+    afterFailureMs: input.afterFailureMs,
+    gpuProgress: input.gpuProgress,
+  };
+}
+
+/** Read page and worker GPU state after a drag-frame wait times out, bounded by `stepMs`. */
+export async function collectSplashStepFrameFailureReport(
+  page: Pick<Page, "evaluate" | "workers">,
+  options: {
+    step: number;
+    before: DragProgress;
+    reads: SplashStepFrameRead[];
+    sinceWaitStart?: () => number;
+    stepMs?: number;
+  },
+): Promise<SplashStepFrameFailureReport> {
+  const stepMs = options.stepMs ?? scaledMs(2_000);
+  const workersPromise = readWorkerGpuState(page, stepMs);
+  const afterFailure = await boundFailureDiagnostic(readDragProgress(page), stepMs);
+  const workers = await workersPromise;
+  const pageTimeOrigin = afterFailure?.pageTimeOrigin ?? options.before.pageTimeOrigin;
+  const alignedWorkers = Number.isFinite(pageTimeOrigin)
+    ? workersOnPageClock(workers, pageTimeOrigin)
+    : workers;
+  const gpuProgress = gpuProgressOf(alignedWorkers, afterFailure?.deviceLost === true);
+  return diagnoseSplashStepFrameMissing({
+    step: options.step,
+    before: options.before,
+    reads: options.reads,
+    afterFailure,
+    afterFailureMs: options.sinceWaitStart ? options.sinceWaitStart() : 0,
+    gpuProgress,
+  });
+}
+
+/** Format the key diagnosis fields into one line for the thrown assertion error. */
+export function formatSplashStepFrameFailureSummary(
+  report: SplashStepFrameFailureReport,
+): string {
+  return `drag-frame-diagnosis: state=${report.state} `
+    + `pointerEvent=${JSON.stringify(report.pointerEvent)} `
+    + `lastDeferralReason=${report.lastDeferralReason} `
+    + `unfinishedGpuSubmissions=${JSON.stringify(report.unfinishedGpuSubmissions)} `
+    + `counters=${JSON.stringify(report.counters)}`;
 }

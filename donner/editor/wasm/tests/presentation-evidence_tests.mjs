@@ -30,6 +30,7 @@ const {
   armFailureCanvasEvidence,
   captureFailureCanvasEvidence,
   captureWithCanvasAccount,
+  collectSplashStepFrameFailureReport,
   compareOverlayBitmap,
   comparePngBuffers,
   completedFrameMatchesCamera,
@@ -37,14 +38,18 @@ const {
   boundFailureDiagnostic,
   diagnoseCanvasAfterState,
   diagnosePostFailureGpuReadback,
+  formatSplashStepFrameFailureSummary,
   hasPresentedBasicShapesHostFrame,
   installFailureCanvasEvidence,
   kFailureEvidenceBudgetMs,
   kFailureEvidenceStepMs,
   kUnavailableCanvasAccount,
+  lastDeferralReason,
+  readDragProgress,
   readEditorPixelBoundsFromPng,
   readEditorResizePixelBounds,
   scoredFrameIsStable,
+  summarizeUnfinishedGpuSubmissions,
   timeSampleOpen,
 } = require(path.resolve(process.env.DONNER_PRESENTATION_EVIDENCE));
 // The bundle loads this same module, so the timeout it recognizes is the one thrown here.
@@ -1126,3 +1131,610 @@ test("cropLocalCssPng crops clip-local CSS regions independently of viewport ori
     /outside the captured screenshot/,
   );
 });
+
+function dragProgressForTest(overrides = {}) {
+  return {
+    pageTimeOrigin: kPageOrigin,
+    pageMs: 2_000,
+    pointerMoves: 2,
+    lastPointerMoveAtMs: 1_000,
+    renderedFrames: 209,
+    callbacks: 265,
+    lastFrameAtMs: 1_900,
+    heldDragDeferrals: 13,
+    coalescedFrames: 13,
+    framesInFlight: 0,
+    submissionLimit: 1,
+    admission: 0,
+    deviceLost: false,
+    timeoutSerial: 0,
+    timeoutAgeMs: 0,
+    oldestSerial: 0,
+    submittedSerial: 42,
+    deviceCompletedSerial: 42,
+    lastPresentationTimelineAtMs: 1_900,
+    lastNonReadyTimelineAdmission: null,
+    frameAdmission: {
+      scheduledAttempts: 300,
+      eventAttempts: 4,
+      scheduledIdle: 91,
+      eventIdle: 0,
+      scheduledRendered: 205,
+      eventRendered: 4,
+      blockedByFrame: 0,
+      blockedByGpu: 0,
+      eventDeferrals: 0,
+    },
+    ...overrides,
+  };
+}
+
+test(
+  "readDragProgress reads existing pointer, frame-loop, deferral and timeline state",
+  async () => {
+    const win = {
+      __donnerPointerMoves: { count: 4, lastAtMs: 1200.5 },
+      __donnerMainLoopRenderedFrames: 209,
+      __donnerFrameLoopStats: { callbacks: 265, lastFrameAtMs: 1180 },
+      __donnerPresentationQueueStats: {
+        heldDragSubmissionDeferrals: 13,
+        coalescedFrames: 13,
+        framesInFlight: 1,
+        submissionLimit: 1,
+        admission: 1,
+        deviceLost: false,
+        timeoutSerial: 0,
+        timeoutAgeMs: 0,
+        oldestSerial: 42,
+        submittedSerial: 42,
+        deviceCompletedSerial: 41,
+      },
+      __donnerPresentationTimeline: [
+        [1000, 0, 0, 40, 40, 0],
+        [1100, 1, 1, 41, 42, 42],
+        [1180, 0, 0, 42, 42, 0],
+      ],
+      __donnerFrameAdmissionStats: {
+        scheduledAttempts: 300,
+        eventAttempts: 4,
+        scheduledIdle: 91,
+        eventIdle: 0,
+        scheduledRendered: 205,
+        eventRendered: 4,
+        blockedByFrame: 0,
+        blockedByGpu: 0,
+        eventDeferrals: 0,
+      },
+    };
+    // A browser sends a copy of the result, so the copy has the prototypes of the test.
+    const evaluateIn = (scope, nowMs) => ({
+      evaluate: (fn) =>
+        Promise.resolve(
+          structuredClone(
+            vm.runInNewContext(`(${fn.toString()})()`, {
+              window: scope,
+              performance: { timeOrigin: kPageOrigin, now: () => nowMs },
+            }),
+          ),
+        ),
+    });
+
+    assert.deepEqual(await readDragProgress(evaluateIn(win, 1250)), {
+      pageTimeOrigin: kPageOrigin,
+      pageMs: 1250,
+      pointerMoves: 4,
+      lastPointerMoveAtMs: 1200.5,
+      renderedFrames: 209,
+      callbacks: 265,
+      lastFrameAtMs: 1180,
+      heldDragDeferrals: 13,
+      coalescedFrames: 13,
+      framesInFlight: 1,
+      submissionLimit: 1,
+      admission: 1,
+      deviceLost: false,
+      timeoutSerial: 0,
+      timeoutAgeMs: 0,
+      oldestSerial: 42,
+      submittedSerial: 42,
+      deviceCompletedSerial: 41,
+      lastPresentationTimelineAtMs: 1180,
+      lastNonReadyTimelineAdmission: {
+        atMs: 1100,
+        admission: 1,
+        framesInFlight: 1,
+        oldestSerial: 42,
+      },
+      frameAdmission: win.__donnerFrameAdmissionStats,
+    });
+
+    const empty = await readDragProgress(evaluateIn({}, 50));
+    assert.equal(empty.renderedFrames, 0);
+    assert.equal(empty.pointerMoves, null);
+    assert.equal(empty.callbacks, null);
+    assert.equal(empty.heldDragDeferrals, null);
+    assert.equal(empty.lastPresentationTimelineAtMs, null);
+    assert.equal(empty.lastNonReadyTimelineAdmission, null);
+    assert.equal(empty.frameAdmission, null);
+  },
+);
+
+test("lastDeferralReason names the cause of the latest deferral from read-only stats", () => {
+  const base = dragProgressForTest({ heldDragDeferrals: 0, coalescedFrames: 0 });
+  assert.equal(lastDeferralReason(base, null), "unavailable");
+  assert.equal(lastDeferralReason(base, dragProgressForTest({ deviceLost: true })), "device-lost");
+  assert.equal(
+    lastDeferralReason(base, dragProgressForTest({ admission: 2 })),
+    "submission-timed-out",
+  );
+  assert.equal(
+    lastDeferralReason(base, dragProgressForTest({ admission: 1, submissionLimit: 1 })),
+    "held-drag-submission-limit",
+  );
+  assert.equal(
+    lastDeferralReason(
+      base,
+      dragProgressForTest({ admission: 1, submissionLimit: 3, heldDragDeferrals: 0 }),
+    ),
+    "submission-limit",
+  );
+  assert.equal(
+    lastDeferralReason(
+      base,
+      dragProgressForTest({
+        heldDragDeferrals: 0,
+        coalescedFrames: 0,
+        frameAdmission: { ...base.frameAdmission, blockedByFrame: 1 },
+      }),
+    ),
+    "frame-callback-blocked-by-frame",
+  );
+  assert.equal(
+    lastDeferralReason(
+      base,
+      dragProgressForTest({
+        heldDragDeferrals: 0,
+        coalescedFrames: 0,
+        frameAdmission: { ...base.frameAdmission, blockedByGpu: 1 },
+      }),
+    ),
+    "frame-callback-blocked-by-gpu",
+  );
+  assert.equal(
+    lastDeferralReason(
+      base,
+      dragProgressForTest({
+        heldDragDeferrals: 0,
+        coalescedFrames: 0,
+        frameAdmission: { ...base.frameAdmission, eventDeferrals: 1 },
+      }),
+    ),
+    "event-frame-deferred",
+  );
+  assert.equal(
+    lastDeferralReason(base, dragProgressForTest({ heldDragDeferrals: 1, coalescedFrames: 1 })),
+    "held-drag-submission-limit",
+  );
+  assert.equal(
+    lastDeferralReason(base, dragProgressForTest({ heldDragDeferrals: 0, coalescedFrames: 1 })),
+    "submission-limit",
+  );
+  const priorBase = dragProgressForTest();
+  assert.equal(
+    lastDeferralReason(
+      priorBase,
+      dragProgressForTest({
+        lastNonReadyTimelineAdmission: {
+          atMs: 1200,
+          admission: 2,
+          framesInFlight: 1,
+          oldestSerial: 42,
+        },
+      }),
+    ),
+    "prior-submission-timed-out",
+  );
+  assert.equal(
+    lastDeferralReason(
+      priorBase,
+      dragProgressForTest({
+        lastNonReadyTimelineAdmission: {
+          atMs: 1200,
+          admission: 1,
+          framesInFlight: 1,
+          oldestSerial: 42,
+        },
+      }),
+    ),
+    "prior-held-drag-submission-limit",
+  );
+  assert.equal(lastDeferralReason(base, base), "none");
+});
+
+test("summarizeUnfinishedGpuSubmissions reports total pending count and oldest age", () => {
+  assert.deepEqual(summarizeUnfinishedGpuSubmissions([]), {
+    pendingSubmissions: null,
+    oldestAgeMs: null,
+    oldestSerial: null,
+    oldestDevice: null,
+    unfinishedBeforeTimeline: null,
+    sinceLastCompletionMs: null,
+    stalled: null,
+  });
+
+  assert.deepEqual(
+    summarizeUnfinishedGpuSubmissions([{
+      answeredAt: 5_000,
+      oldestUnfinishedSubmission: null,
+      stalled: false,
+      pendingSubmissions: 0,
+      unfinishedBeforeTimeline: 0,
+      lastCompletionAt: 4_950,
+      sinceLastCompletionMs: 50,
+    }]),
+    {
+      pendingSubmissions: 0,
+      oldestAgeMs: null,
+      oldestSerial: null,
+      oldestDevice: null,
+      unfinishedBeforeTimeline: 0,
+      sinceLastCompletionMs: 50,
+      stalled: false,
+    },
+  );
+
+  assert.deepEqual(
+    summarizeUnfinishedGpuSubmissions([
+      {
+        answeredAt: 10_000,
+        oldestUnfinishedSubmission: { device: 3, serial: 9, submittedAt: 8_000, ageMs: 2_000 },
+        stalled: false,
+        pendingSubmissions: 1,
+        unfinishedBeforeTimeline: 0,
+        lastCompletionAt: 7_500,
+        sinceLastCompletionMs: 2_500,
+      },
+      {
+        answeredAt: 10_000,
+        oldestUnfinishedSubmission: { device: 4, serial: 6, submittedAt: 3_800, ageMs: 6_200 },
+        stalled: true,
+        pendingSubmissions: 2,
+        unfinishedBeforeTimeline: 1,
+        lastCompletionAt: 8_800,
+        sinceLastCompletionMs: 1_200,
+      },
+    ]),
+    {
+      pendingSubmissions: 3,
+      oldestAgeMs: 6_200,
+      oldestSerial: 6,
+      oldestDevice: 4,
+      unfinishedBeforeTimeline: 1,
+      sinceLastCompletionMs: 1_200,
+      stalled: true,
+    },
+  );
+});
+
+test(
+  "collectSplashStepFrameFailureReport distinguishes missing pointer moves, GPU deferrals, hangs",
+  async () => {
+    const before = dragProgressForTest();
+    const fakePage = (afterProgress, workerAnswers) => ({
+      evaluate: () =>
+        afterProgress === null ? new Promise(() => {}) : Promise.resolve(afterProgress),
+      workers: () =>
+        workerAnswers.map((answer) => ({
+          evaluate: () => (answer === null ? new Promise(() => {}) : Promise.resolve(answer)),
+        })),
+    });
+    const idleOwner = {
+      gpuOwner: true,
+      answeredAt: at(10_000),
+      ownerWait: {},
+      gpuObjects: { pendingSubmissions: 0 },
+      gpuTimeline: [["s", 3, 42, 1, 8, at(1_890), at(1_898)]],
+    };
+
+    // Pointer move never reached the page while rAF callbacks kept ticking.
+    const noMoveAfter = dragProgressForTest({
+      pageMs: 10_000,
+      callbacks: 523,
+      lastPresentationTimelineAtMs: 9_980,
+      lastNonReadyTimelineAdmission: {
+        atMs: 1_500,
+        admission: 1,
+        framesInFlight: 1,
+        oldestSerial: 41,
+      },
+    });
+    const noMoveReport = await collectSplashStepFrameFailureReport(
+      fakePage(noMoveAfter, [kRasterAnswer, idleOwner]),
+      {
+        step: 3,
+        before,
+        reads: [{ sentMs: 0, answeredMs: 5, progress: noMoveAfter }],
+        sinceWaitStart: () => 8_010,
+        stepMs: 50,
+      },
+    );
+    assert.equal(noMoveReport.state, "pointer-move-not-received");
+    assert.deepEqual(noMoveReport.pointerEvent, {
+      received: false,
+      countBefore: 2,
+      countAtFailure: 2,
+      lastAtMsBefore: 1_000,
+      lastAtMsAtFailure: 1_000,
+    });
+    assert.equal(noMoveReport.lastDeferralReason, "prior-held-drag-submission-limit");
+    assert.equal(noMoveReport.unfinishedGpuSubmissions.pendingSubmissions, 0);
+    assert.equal(noMoveReport.unfinishedGpuSubmissions.oldestAgeMs, null);
+    assert.deepEqual(noMoveReport.counters, {
+      before: {
+        renderedFrames: 209,
+        callbacks: 265,
+        heldDragSubmissionDeferrals: 13,
+        coalescedFrames: 13,
+      },
+      atFailure: {
+        renderedFrames: 209,
+        callbacks: 523,
+        heldDragSubmissionDeferrals: 13,
+        coalescedFrames: 13,
+      },
+    });
+    const summary = formatSplashStepFrameFailureSummary(noMoveReport);
+    assert.match(summary, /state=pointer-move-not-received/);
+    assert.match(summary, /lastDeferralReason=prior-held-drag-submission-limit/);
+    assert.match(summary, /"heldDragSubmissionDeferrals":13/);
+
+    // Pointer move arrived, and a held-drag GPU submission remained unfinished past the stall bound.
+    const stalledOwner = {
+      gpuOwner: true,
+      answeredAt: at(10_000),
+      ownerWait: {},
+      gpuObjects: { pendingSubmissions: 1 },
+      gpuTimeline: [
+        ["s", 3, 41, 1, 8, at(1_800), at(1_810)],
+        ["s", 3, 42, 1, 8, at(3_800), 0],
+      ],
+    };
+    const stalledAfter = dragProgressForTest({
+      pageMs: 10_000,
+      pointerMoves: 3,
+      lastPointerMoveAtMs: 2_100,
+      callbacks: 520,
+      heldDragDeferrals: 14,
+      coalescedFrames: 14,
+      framesInFlight: 1,
+      submissionLimit: 1,
+      admission: 1,
+      oldestSerial: 42,
+      lastPresentationTimelineAtMs: 9_980,
+    });
+    const stalledReport = await collectSplashStepFrameFailureReport(
+      fakePage(stalledAfter, [stalledOwner]),
+      {
+        step: 3,
+        before,
+        reads: [{ sentMs: 0, answeredMs: 4, progress: stalledAfter }],
+        sinceWaitStart: () => 8_012,
+        stepMs: 50,
+      },
+    );
+    assert.equal(stalledReport.state, "gpu-completion-stalled");
+    assert.equal(stalledReport.pointerEvent.received, true);
+    assert.equal(stalledReport.lastDeferralReason, "held-drag-submission-limit");
+    assert.deepEqual(stalledReport.unfinishedGpuSubmissions, {
+      pendingSubmissions: 1,
+      oldestAgeMs: 6_200,
+      oldestSerial: 42,
+      oldestDevice: 3,
+      unfinishedBeforeTimeline: 0,
+      sinceLastCompletionMs: 8_190,
+      stalled: true,
+    });
+    assert.equal(stalledReport.counters.atFailure.heldDragSubmissionDeferrals, 14);
+    assert.equal(stalledReport.counters.atFailure.coalescedFrames, 14);
+
+    // Pointer move arrived, and a younger held-drag submission deferred the frame without stalling.
+    const deferredOwner = {
+      gpuOwner: true,
+      answeredAt: at(10_000),
+      ownerWait: {},
+      gpuObjects: { pendingSubmissions: 1 },
+      gpuTimeline: [
+        ["s", 3, 41, 1, 8, at(9_500), at(9_550)],
+        ["s", 3, 42, 1, 8, at(9_600), 0],
+      ],
+    };
+    const deferredReport = await collectSplashStepFrameFailureReport(
+      fakePage(stalledAfter, [deferredOwner]),
+      {
+        step: 3,
+        before,
+        reads: [{ sentMs: 0, answeredMs: 4, progress: stalledAfter }],
+        sinceWaitStart: () => 8_012,
+        stepMs: 50,
+      },
+    );
+    assert.equal(deferredReport.state, "gpu-submission-deferred");
+    assert.equal(deferredReport.unfinishedGpuSubmissions.oldestAgeMs, 400);
+
+    // Pointer move arrived, but the presentation timeline stopped advancing too.
+    const pausedAfter = dragProgressForTest({
+      pageMs: 10_000,
+      pointerMoves: 3,
+      lastPointerMoveAtMs: 2_100,
+      callbacks: 265,
+      lastPresentationTimelineAtMs: 1_900,
+    });
+    const pausedReport = await collectSplashStepFrameFailureReport(
+      fakePage(pausedAfter, [idleOwner]),
+      {
+        step: 3,
+        before,
+        reads: [{ sentMs: 0, answeredMs: 4, progress: pausedAfter }],
+        sinceWaitStart: () => 8_012,
+        stepMs: 50,
+      },
+    );
+    assert.equal(pausedReport.state, "frame-loop-not-ticking");
+
+    // Pointer move arrived and frames resumed after the wait timed out.
+    const resumedAfter = dragProgressForTest({
+      pageMs: 10_000,
+      pointerMoves: 3,
+      lastPointerMoveAtMs: 2_100,
+      renderedFrames: 215,
+      callbacks: 523,
+      lastPresentationTimelineAtMs: 9_980,
+    });
+    const resumedReport = await collectSplashStepFrameFailureReport(
+      fakePage(resumedAfter, [idleOwner]),
+      {
+        step: 3,
+        before,
+        reads: [{ sentMs: 0, answeredMs: 4, progress: before }],
+        sinceWaitStart: () => 8_012,
+        stepMs: 50,
+      },
+    );
+    assert.equal(resumedReport.state, "frames-resumed-after-timeout");
+
+    // Page stopped answering, while the GPU owner worker still reported its unfinished submission.
+    const hungReport = await collectSplashStepFrameFailureReport(
+      fakePage(null, [stalledOwner]),
+      {
+        step: 3,
+        before,
+        reads: [{ sentMs: 0 }],
+        sinceWaitStart: () => 8_020,
+        stepMs: 20,
+      },
+    );
+    assert.equal(hungReport.state, "page-unresponsive");
+    assert.equal(hungReport.afterFailure, null);
+    assert.equal(hungReport.lastDeferralReason, "unavailable");
+    assert.equal(hungReport.counters.atFailure, null);
+    assert.equal(hungReport.unfinishedGpuSubmissions.pendingSubmissions, 1);
+    assert.equal(hungReport.unfinishedGpuSubmissions.oldestAgeMs, 6_200);
+  },
+);
+
+test(
+  "collectSplashStepFrameFailureReport classifies idle ticks, stopped loops and worker timeouts",
+  async () => {
+    const before = dragProgressForTest();
+    const fakePage = (afterProgress, workerAnswers) => ({
+      evaluate: () =>
+        afterProgress === null ? new Promise(() => {}) : Promise.resolve(afterProgress),
+      workers: () =>
+        workerAnswers.map((answer) => ({
+          evaluate: () => (answer === null ? new Promise(() => {}) : Promise.resolve(answer)),
+        })),
+    });
+    const idleOwner = {
+      gpuOwner: true,
+      answeredAt: at(10_000),
+      ownerWait: {},
+      gpuObjects: { pendingSubmissions: 0 },
+      gpuTimeline: [["s", 3, 42, 1, 8, at(1_890), at(1_898)]],
+    };
+
+    // Pointer move arrived while the idle path kept pushing presentation timeline samples, even
+    // though `callbacks` stays unchanged until the next rendered frame flushes it.
+    const idleTickingAfter = dragProgressForTest({
+      pageMs: 10_000,
+      pointerMoves: 3,
+      lastPointerMoveAtMs: 2_100,
+      callbacks: 265,
+      lastPresentationTimelineAtMs: 9_980,
+    });
+    const idleTickingReport = await collectSplashStepFrameFailureReport(
+      fakePage(idleTickingAfter, [idleOwner]),
+      {
+        step: 3,
+        before,
+        reads: [{ sentMs: 0, answeredMs: 4, progress: idleTickingAfter }],
+        sinceWaitStart: () => 8_012,
+        stepMs: 50,
+      },
+    );
+    assert.equal(idleTickingReport.state, "pointer-received-no-frame");
+
+    // Without an idle-updated timeline sample, unchanged `callbacks` must not claim the loop
+    // stopped ticking.
+    const noTimelineBefore = dragProgressForTest({ lastPresentationTimelineAtMs: null });
+    const noTimelineAfter = dragProgressForTest({
+      pageMs: 10_000,
+      pointerMoves: 3,
+      lastPointerMoveAtMs: 2_100,
+      callbacks: 265,
+      lastPresentationTimelineAtMs: null,
+    });
+    const noTimelineReport = await collectSplashStepFrameFailureReport(
+      fakePage(noTimelineAfter, [idleOwner]),
+      {
+        step: 3,
+        before: noTimelineBefore,
+        reads: [{ sentMs: 0, answeredMs: 4, progress: noTimelineAfter }],
+        sinceWaitStart: () => 8_012,
+        stepMs: 50,
+      },
+    );
+    assert.equal(noTimelineReport.state, "pointer-received-no-frame");
+
+    // When the idle-updated timeline timestamp stays flat, the frame loop stopped ticking even if
+    // `callbacks` is absent.
+    const stoppedBefore = dragProgressForTest({
+      callbacks: null,
+      lastPresentationTimelineAtMs: 1_900,
+    });
+    const stoppedAfter = dragProgressForTest({
+      pageMs: 10_000,
+      pointerMoves: 3,
+      lastPointerMoveAtMs: 2_100,
+      callbacks: null,
+      lastPresentationTimelineAtMs: 1_900,
+    });
+    const stoppedReport = await collectSplashStepFrameFailureReport(
+      fakePage(stoppedAfter, [idleOwner]),
+      {
+        step: 3,
+        before: stoppedBefore,
+        reads: [{ sentMs: 0, answeredMs: 4, progress: stoppedAfter }],
+        sinceWaitStart: () => 8_012,
+        stepMs: 50,
+      },
+    );
+    assert.equal(stoppedReport.state, "frame-loop-not-ticking");
+
+    // When the GPU owner worker times out while the page still reports a frame in flight under
+    // Busy admission, classify as GPU deferral rather than a stopped loop.
+    const deferredInFlightAfter = dragProgressForTest({
+      pageMs: 10_000,
+      pointerMoves: 3,
+      lastPointerMoveAtMs: 2_100,
+      callbacks: 265,
+      framesInFlight: 1,
+      submissionLimit: 1,
+      admission: 1,
+      oldestSerial: 42,
+      lastPresentationTimelineAtMs: 1_900,
+    });
+    const workerTimeoutReport = await collectSplashStepFrameFailureReport(
+      fakePage(deferredInFlightAfter, [null]),
+      {
+        step: 3,
+        before,
+        reads: [{ sentMs: 0, answeredMs: 4, progress: deferredInFlightAfter }],
+        sinceWaitStart: () => 8_012,
+        stepMs: 20,
+      },
+    );
+    assert.equal(workerTimeoutReport.state, "gpu-submission-deferred");
+    assert.equal(workerTimeoutReport.unfinishedGpuSubmissions.pendingSubmissions, null);
+    assert.equal(workerTimeoutReport.lastDeferralReason, "held-drag-submission-limit");
+  },
+);
