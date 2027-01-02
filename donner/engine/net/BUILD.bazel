@@ -7,6 +7,7 @@ donner_cc_library(
         "Frame.cc",
         "FramedConnection.cc",
         "NetError.cc",
+        "Session.cc",
         "WebSocketClientFactory.cc",
     ] + select({
         "@platforms//os:emscripten": [],
@@ -18,6 +19,7 @@ donner_cc_library(
         "FramedConnection.h",
         "NativeWebSocketClient.h",
         "NetError.h",
+        "Session.h",
         "WebSocketClient.h",
     ],
     visibility = ["//visibility:public"],
@@ -54,10 +56,31 @@ donner_cc_test(
     ],
 )
 
+donner_cc_test(
+    name = "session_tests",
+    srcs = [
+        "tests/FakeWebSocketTransport.h",
+        "tests/Session_tests.cc",
+    ],
+    deps = [
+        ":net",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
 donner_cc_fuzzer(
     name = "frame_fuzzer",
     srcs = ["tests/Frame_fuzzer.cc"],
     corpus = "tests/frame_corpus",
+    deps = [
+        ":net",
+    ],
+)
+
+donner_cc_fuzzer(
+    name = "session_fuzzer",
+    srcs = ["tests/Session_fuzzer.cc"],
+    corpus = "tests/session_corpus",
     deps = [
         ":net",
     ],
