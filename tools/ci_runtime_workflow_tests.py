@@ -490,6 +490,7 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
     def test_webkit_crash_reports_are_hosted_only_and_follow_the_failure_archive(self):
         hosted = self._job_body("macos")
         step_name = "Upload WebKit crash reports"
+        self.assertIn("runs-on: xcode-27", hosted)
         macos_step = self._step_body(hosted, step_name)
         position = hosted.index("      - name: " + step_name)
         self.assertGreater(position, hosted.index("      - name: Upload Bazel test failure artifacts"))
@@ -503,6 +504,7 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
         self.assertIn("name: webkit-crash-reports-${{ github.job }}", macos_step)
 
         editor_build = self._job_body("build", self.editor_wasm)
+        self.assertIn("runs-on: xcode-27", editor_build)
         editor_step = self._step_body(editor_build, step_name)
         editor_pos = editor_build.index("      - name: " + step_name)
         self.assertGreater(editor_pos,
