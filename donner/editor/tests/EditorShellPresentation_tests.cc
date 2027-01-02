@@ -390,13 +390,15 @@ AuthoringPaint CurrentPaint(const EditorShell& shell) {
 }  // namespace
 
 TEST(EditorShellTest, EyedropperFollowsTheActiveSwatchThroughStrokeNoneAndFill) {
-  gui::EditorWindow window(TestWindowOptions({
-      .title = "Eyedropper and paint swatches test",
-      .initialWidth = 1024,
-      .initialHeight = 540,
-      .forceOffscreenRenderTarget = true,
-      .enableFramebufferReadback = true,
-  }));
+  gui::EditorWindow window(TestWindowOptions(
+      {
+          .title = "Eyedropper and paint swatches test",
+          .initialWidth = 1024,
+          .initialHeight = 540,
+          .forceOffscreenRenderTarget = true,
+          .enableFramebufferReadback = true,
+      },
+      1.0));
   ASSERT_THAT(window.valid(), testing::IsTrue());
   constexpr std::string_view kTwoColors =
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="240" height="120">
@@ -478,13 +480,15 @@ TEST(EditorShellTest, EyedropperFollowsTheActiveSwatchThroughStrokeNoneAndFill) 
 
 /// The View menu turns each overlay on and off for a document that does not change.
 TEST(EditorShellTest, ViewOverlaysShowTileLabelsAndTriangleEdgesAndRestoreTheDocument) {
-  gui::EditorWindow window(TestWindowOptions({
-      .title = "View overlays test",
-      .initialWidth = 800,
-      .initialHeight = 540,
-      .forceOffscreenRenderTarget = true,
-      .enableFramebufferReadback = true,
-  }));
+  gui::EditorWindow window(TestWindowOptions(
+      {
+          .title = "View overlays test",
+          .initialWidth = 800,
+          .initialHeight = 540,
+          .forceOffscreenRenderTarget = true,
+          .enableFramebufferReadback = true,
+      },
+      1.0));
   ASSERT_THAT(window.valid(), testing::IsTrue());
   constexpr std::string_view kRoundedRect =
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="140">
