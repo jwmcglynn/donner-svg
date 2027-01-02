@@ -8292,9 +8292,12 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       draw(outline, shape);
       return;
     }
-    drawOutlineInTiles(outline, [&](const Path& part, const geode::EncodedPath& encoded) {
-      draw(part, TextShape{&encoded});
-    });
+    drawOutlineInTiles(
+        outline,
+        [&](const Path& part, const geode::EncodedPath& encoded) {
+          draw(part, TextShape{&encoded});
+        },
+        OutlineTileCacheTarget{});
   }
 
   /**
@@ -10988,15 +10991,16 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     if (!slotIndex.has_value()) {
       return nullptr;
     }
-    auto candidate = std::make_unique<geode::GeodePathCacheComponent::CachedOutlineTiles>(
-        geode::GeodePathCacheComponent::CachedOutlineTiles{
-            .deviceFromOutline = deviceFromOutline,
-            .targetSize = drawTargetSize,
-            .encoderLimits = pathEncoderLimits,
-            .tiles = std::move(tiles),
-        });
+    auto candidate =
+        std::make_unique<geode::GeodePathCacheComponent::StrokeVariant::CachedOutlineTiles>(
+            geode::GeodePathCacheComponent::StrokeVariant::CachedOutlineTiles{
+                .deviceFromOutline = deviceFromOutline,
+                .targetSize = drawTargetSize,
+                .encoderLimits = pathEncoderLimits,
+                .tiles = std::move(tiles),
+            });
     const std::optional<std::size_t> retainedBytes = candidate->retainedBytes();
-    std::unique_ptr<geode::GeodePathCacheComponent::CachedOutlineTiles>& slot =
+    std::unique_ptr<geode::GeodePathCacheComponent::StrokeVariant::CachedOutlineTiles>& slot =
         target.variant->tileVariants[*slotIndex];
     // INVARIANT: A replaced tile entry hands its charge over so the budget never holds both sets.
     // INVARIANT: Check whether the tiles fit while keeping at least half of both the document's
@@ -11063,7 +11067,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// @param cacheTarget Optional persistent stroke variant to cache the divided tiles on.
   template <typename DrawFn>
   void drawOutlineInTiles(const Path& outline, const DrawFn& draw,
-                          const OutlineTileCacheTarget& cacheTarget = {}) {
+                          const OutlineTileCacheTarget& cacheTarget) {
     // INVARIANT: An outline that does not fit in floats is left out, as on the CPU renderer, also
     // if some of its parts fit.
     if (geometryBudget->rejected() || boxPastFloat(outline).has_value()) {
@@ -11098,7 +11102,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// @param outline Outline of the stroke.
   /// @param cacheTarget Optional persistent stroke variant to cache the divided tiles on.
   void drawStrokeInTiles(const Path& geometry, const Path& outline,
-                         const OutlineTileCacheTarget& cacheTarget = {}) {
+                         const OutlineTileCacheTarget& cacheTarget) {
     const double opacity = paint.strokeOpacity;
     if (patternStrokePaint.has_value()) {
       drawOutlineInTiles(
