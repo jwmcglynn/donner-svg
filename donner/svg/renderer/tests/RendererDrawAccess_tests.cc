@@ -1205,24 +1205,26 @@ TEST(RendererDrawAccessConcurrentTest, MissingFileOfAnimatedHrefIsRequestedOnce)
 
 TEST(RendererDrawAccessConcurrentTest, FilesOfAnimatedHrefCountForTheLimit) {
   constexpr std::size_t kLimit = components::ResourceManagerContext::kMaximumResourceFetchAttempts;
-  constexpr std::size_t kFrames = kLimit + 4;
-  std::string fragment = R"(<image width="20" height="20">)";
-  for (std::size_t i = 0; i < kFrames; ++i) {
-    const std::string index = std::to_string(i);
-    fragment += "<set attributeName=\"href\" to=\"" + index + ".png\" begin=\"" + index + "s\"/>";
+  // The images without an animation leave three requests, and the animation chooses six files.
+  constexpr std::size_t kLeft = 3;
+  std::string fragment;
+  for (std::size_t i = kLeft; i < kLimit; ++i) {
+    fragment += "<image width=\"1\" height=\"1\" href=\"" + std::to_string(i) + ".png\"/>";
   }
-  fragment += "</image>";
+  fragment += R"(<image width="20" height="20">
+      <animate attributeName="href" values="a.png;b.png;c.png;d.png;e.png;f.png" dur="6s"/></image>)";
   std::vector<std::string> requests;
   SVGDocument document =
       ParseAnimatedHref(fragment, ThreadingMode::ConcurrentDom,
                         [&](std::string_view url) { requests.emplace_back(url); });
   Renderer renderer;
-  for (std::size_t i = 0; i < kFrames; ++i) {
-    document.setTime(static_cast<double>(i));
+  for (const double time : {0.0, 1.0, 2.0, 3.0, 4.0, 5.0}) {
+    document.setTime(time);
     renderer.draw(document);
   }
   ASSERT_THAT(requests, testing::SizeIs(kLimit));
-  EXPECT_EQ(requests.back(), std::to_string(kLimit - 1) + ".png");
+  EXPECT_THAT(std::vector<std::string>(requests.end() - kLeft, requests.end()),
+              testing::ElementsAre("a.png", "b.png", "c.png"));
 }
 
 namespace {
