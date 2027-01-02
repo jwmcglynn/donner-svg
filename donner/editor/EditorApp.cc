@@ -3034,8 +3034,12 @@ std::vector<Box2d> EditorApp::editingFocusBounds() const {
   svg::DonnerController controller(document_.document());
   const auto occurrences =
       controller.sharedOccurrenceWorldBounds(focusedUse_->cast<svg::SVGGraphicsElement>(),
-                                             std::span<const svg::SVGElement>(&*editingScope_, 1));
-  if (occurrences.empty() || !occurrences.front() || occurrences.front()->isEmpty()) {
+                                             std::span<const svg::SVGElement>(&*editingScope_, 1),
+                                             /*includeStroke=*/false);
+  const auto hasNoExtent = [](const Box2d& bounds) {
+    return NearZero(bounds.width()) && NearZero(bounds.height());
+  };
+  if (occurrences.empty() || !occurrences.front() || hasNoExtent(*occurrences.front())) {
     return {};
   }
   std::vector<Box2d> result;

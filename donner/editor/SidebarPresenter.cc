@@ -86,47 +86,28 @@ InspectorStyleDisplayValue FormatInspectorStyleValue(std::string_view serialized
 
 namespace {
 
-bool HasPaintedInspectorBounds(const svg::SVGElement& element) {
-  return element.isa<svg::SVGTextElement>() || element.isa<svg::SVGImageElement>() ||
-         element.isa<svg::SVGGElement>() || element.isa<svg::SVGUseElement>();
+bool HasInspectorBounds(const svg::SVGElement& element) {
+  return element.isa<svg::SVGGeometryElement>() || element.isa<svg::SVGTextElement>() ||
+         element.isa<svg::SVGImageElement>() || element.isa<svg::SVGGElement>() ||
+         element.isa<svg::SVGUseElement>();
 }
 
-/// Document-space bounds behind the Inspector's Position and Size fields. Path
-/// geometry reports its fill bounds. Text, groups, and use instances report the box
-/// shown by selection chrome, including strokes. Position and Size stay disabled
-/// for elements without bounds.
-std::optional<Box2d> InspectorBounds(const svg::SVGElement& element) {
-  if (element.isa<svg::SVGGeometryElement>()) {
-    return element.cast<svg::SVGGeometryElement>().worldBounds();
+/// Document-space bounds behind the Inspector's Position and Size fields: the box of the selection
+/// chrome, which has no strokes. Position and Size stay disabled for elements without bounds.
+/// @param element Selected element.
+/// @param documentFromCurrentDocument Maps the present document to a change that is not in it yet.
+std::optional<Box2d> InspectorBounds(
+    const svg::SVGElement& element,
+    const std::optional<Transform2d>& documentFromCurrentDocument = std::nullopt) {
+  if (!HasInspectorBounds(element)) {
+    return std::nullopt;
   }
-  if (HasPaintedInspectorBounds(element)) {
-    const std::vector<Box2d> bounds =
-        SnapshotSelectionWorldBounds(std::span<const svg::SVGElement>(&element, 1));
-    if (!bounds.empty()) {
-      return bounds.front();
-    }
-  }
-  return std::nullopt;
-}
-
-std::function<std::optional<Box2d>(const Transform2d&)> CaptureInspectorFillBounds(
-    const svg::SVGElement& element) {
-  if (!element.isa<svg::SVGGeometryElement>()) {
-    return {};
-  }
-  const auto geometry = element.cast<svg::SVGGeometryElement>();
-  if (!geometry.worldBounds().has_value()) {
-    return {};
-  }
-  auto spline = geometry.computedSpline();
-  if (!spline.has_value()) {
-    return {};
-  }
-  const Transform2d documentFromGeometry = geometry.elementFromWorld();
-  return [spline = std::move(*spline), documentFromGeometry](
-             const Transform2d& targetDocumentFromStartDocument) -> std::optional<Box2d> {
-    return spline.transformedBounds(documentFromGeometry * targetDocumentFromStartDocument);
-  };
+  const std::span<const svg::SVGElement> selection(&element, 1);
+  const std::vector<Box2d> bounds =
+      documentFromCurrentDocument.has_value()
+          ? SnapshotSelectionWorldBoundsTransformed(selection, *documentFromCurrentDocument)
+          : SnapshotSelectionWorldBounds(selection);
+  return bounds.empty() ? std::nullopt : std::make_optional(bounds.front());
 }
 
 /// Below this document-space span (in user units), a bounds axis is treated
@@ -171,100 +152,6 @@ std::optional<Transform2d> SizeChange(const std::optional<Box2d>& box, double va
   return Transform2d::Translate(-box->topLeft) *
          Transform2d::Scale(horizontal ? factor : 1.0, horizontal ? 1.0 : factor) *
          Transform2d::Translate(box->topLeft);
-}
-
-struct PaintedSizeSearch {
-  double lower = 1e-8;
-  double upper = 1.0;
-  double lowerExtent = 0.0;
-  double upperExtent = 0.0;
-  double factor = 1.0;
-  std::optional<Box2d> bounds;
-};
-
-using BoundsAtScale = std::function<std::optional<Box2d>(double)>;
-using BoundsExtent = std::function<double(const Box2d&)>;
-
-bool BracketPaintedSize(PaintedSizeSearch& search, double value, const BoundsAtScale& scaledBounds,
-                        const BoundsExtent& extent) {
-  const auto minimum = scaledBounds(search.lower);
-  if (!minimum.has_value() || !std::isfinite(extent(*minimum)) || extent(*minimum) > value) {
-    return false;
-  }
-  search.bounds = scaledBounds(search.upper);
-  for (int i = 0; i < 32 && search.bounds.has_value() && extent(*search.bounds) < value; ++i) {
-    search.upper *= 2.0;
-    search.bounds = scaledBounds(search.upper);
-  }
-  if (!search.bounds.has_value() || !std::isfinite(extent(*search.bounds)) ||
-      extent(*search.bounds) < value) {
-    return false;
-  }
-  search.lowerExtent = extent(*minimum);
-  search.upperExtent = extent(*search.bounds);
-  search.factor = search.upper;
-  return true;
-}
-
-bool RefinePaintedSize(PaintedSizeSearch& search, double value, const BoundsAtScale& scaledBounds,
-                       const BoundsExtent& extent) {
-  const double tolerance = 1e-10 * std::max(1.0, value);
-  for (int i = 0; i < 64 && std::abs(extent(*search.bounds) - value) > tolerance; ++i) {
-    // Interpolation solves fixed-padding rectangular bounds directly. Safeguard curved or
-    // changing joins against a stalled endpoint, retaining a bounded shrinking interval.
-    const double fraction =
-        (value - search.lowerExtent) / (search.upperExtent - search.lowerExtent);
-    search.factor = search.lower + (search.upper - search.lower) * fraction;
-    if (!(search.factor > search.lower && search.factor < search.upper)) {
-      search.factor = (search.lower + search.upper) * 0.5;
-    }
-    search.bounds = scaledBounds(search.factor);
-    if (!search.bounds.has_value() || !std::isfinite(extent(*search.bounds))) {
-      return false;
-    }
-    if (extent(*search.bounds) < value) {
-      search.lower = search.factor;
-      search.lowerExtent = extent(*search.bounds);
-    } else {
-      search.upper = search.factor;
-      search.upperExtent = extent(*search.bounds);
-    }
-  }
-  return true;
-}
-
-Transform2d AxisScale(double factor, bool horizontal) {
-  return Transform2d::Scale(horizontal ? factor : 1.0, horizontal ? 1.0 : factor);
-}
-
-/// Solve against immutable painted geometry, then move the painted origin back to its baseline.
-std::optional<Transform2d> PaintedSizeChange(
-    const Box2d& start, double value, bool horizontal,
-    const std::function<std::optional<Box2d>(const Transform2d&)>& evaluate,
-    std::size_t* evaluationCount) {
-  if (!(value > kMinimumSpanForScale) || !std::isfinite(value)) {
-    return std::nullopt;
-  }
-  *evaluationCount = 0;
-  const BoundsAtScale scaledBounds = [&](double factor) {
-    ++*evaluationCount;
-    return evaluate(AxisScale(factor, horizontal));
-  };
-  const BoundsExtent extent = [&](const Box2d& bounds) {
-    return horizontal ? bounds.width() : bounds.height();
-  };
-  PaintedSizeSearch search;
-  if (!BracketPaintedSize(search, value, scaledBounds, extent) ||
-      !RefinePaintedSize(search, value, scaledBounds, extent)) {
-    return std::nullopt;
-  }
-  // Join topology can change during a scale. Accept only an actually attained extent;
-  // a failed solve never changes the live transform.
-  if (std::abs(extent(*search.bounds) - value) > 1e-7 * std::max(1.0, value)) {
-    return std::nullopt;
-  }
-  return AxisScale(search.factor, horizontal) *
-         Transform2d::Translate(start.topLeft - search.bounds->topLeft);
 }
 
 bool IsAncestorOrSelf(const donner::svg::SVGElement& ancestor,
@@ -2909,7 +2796,6 @@ void SidebarPresenter::beginTransformEdit(EditorApp& liveApp, TransformField fie
   if (completed.has_value() && !completed->restored) {
     carryCommittedTransformBaseline(element, completed->state, state);
   }
-  prepareTransformBoundsEvaluator(element, field, state);
   initializeTransformField(state, field, matrixIndex, undoLabel);
   transformEdit_ = std::move(state);
 }
@@ -3020,48 +2906,23 @@ void SidebarPresenter::carryCommittedTransformBaseline(const svg::SVGElement& el
   const bool pendingGeometry = next.startTransform != completed.currentTransform;
   next.startTransform = completed.currentTransform;
   if (pendingGeometry) {
-    next.boundsAfterAxisScale = captureAdjustedTransformBounds(element, next, true);
-    next.startBounds =
-        next.boundsAfterAxisScale ? next.boundsAfterAxisScale(Transform2d()) : std::nullopt;
+    next.startBounds = SettledTransformBounds(element, next);
   }
 }
 
-std::function<std::optional<Box2d>(const Transform2d&)>
-SidebarPresenter::captureAdjustedTransformBounds(const svg::SVGElement& element,
-                                                 const TransformEditState& state,
-                                                 bool includeOrdinaryBounds) {
-  auto evaluate = includeOrdinaryBounds && !HasPaintedInspectorBounds(element)
-                      ? CaptureInspectorFillBounds(element)
-                      : CaptureSelectionBoundsAfterAxisScale(element, includeOrdinaryBounds);
-  if (!evaluate) {
-    return {};
-  }
+std::optional<Box2d> SidebarPresenter::SettledTransformBounds(const svg::SVGElement& element,
+                                                              const TransformEditState& state) {
   const Transform2d documentFromElementActual =
       element.cast<svg::SVGGraphicsElement>().transform() * state.documentFromParent;
   const Transform2d documentFromElementDesired = state.startTransform * state.documentFromParent;
   if (documentFromElementActual == documentFromElementDesired) {
-    return evaluate;
+    return InspectorBounds(element);
   }
   const double determinant = documentFromElementActual.determinant();
   if (!std::isfinite(determinant) || determinant == 0.0) {
-    return {};
+    return std::nullopt;
   }
-  const Transform2d desiredDocumentFromActualDocument =
-      documentFromElementActual.inverse() * documentFromElementDesired;
-  return [evaluate = std::move(evaluate),
-          desiredDocumentFromActualDocument](const Transform2d& targetDocumentFromDesiredDocument) {
-    // Donner applies left to right: observed document -> settled baseline -> requested document.
-    return evaluate(desiredDocumentFromActualDocument * targetDocumentFromDesiredDocument);
-  };
-}
-
-void SidebarPresenter::prepareTransformBoundsEvaluator(const svg::SVGElement& element,
-                                                       TransformField field,
-                                                       TransformEditState& state) {
-  if ((field == TransformField::Width || field == TransformField::Height) &&
-      HasPaintedInspectorBounds(element) && !state.boundsAfterAxisScale) {
-    state.boundsAfterAxisScale = captureAdjustedTransformBounds(element, state, false);
-  }
+  return InspectorBounds(element, documentFromElementActual.inverse() * documentFromElementDesired);
 }
 
 void SidebarPresenter::initializeTransformField(TransformEditState& state, TransformField field,
@@ -3072,7 +2933,6 @@ void SidebarPresenter::initializeTransformField(TransformEditState& state, Trans
   state.undoLabel = undoLabel;
   state.currentTransform = state.startTransform;
   state.startDecomposed = DecomposeTransform(state.startTransform);
-  state.boundsEvaluationCount = 0;
   state.changed = false;
   state.pendingCommit = false;
   state.pendingValue = false;
@@ -3132,10 +2992,6 @@ std::optional<Transform2d> SidebarPresenter::DocumentFieldChange(const Transform
     case TransformField::PositionY: return PositionChange(state.startBounds, value, false);
     case TransformField::Width:
     case TransformField::Height:
-      if (state.boundsAfterAxisScale && state.startBounds.has_value()) {
-        return PaintedSizeChange(*state.startBounds, value, state.field == TransformField::Width,
-                                 state.boundsAfterAxisScale, &state.boundsEvaluationCount);
-      }
       return SizeChange(state.startBounds, value, state.field == TransformField::Width);
     case TransformField::Rotation:
     case TransformField::Matrix: return std::nullopt;
