@@ -105,6 +105,23 @@ donner_cc_library(
     ],
 )
 
+donner_cc_library(
+    name = "play_mode",
+    srcs = [
+        "EditorPlayController.cc",
+    ],
+    hdrs = [
+        "EditorPlayController.h",
+        "GameModule.h",
+    ],
+    deps = [
+        ":editor_model",
+        ":editor_panels",
+        ":scene_viewport",
+        "//donner/engine/core",
+    ],
+)
+
 donner_cc_test(
     name = "editor_model_tests",
     srcs = [
@@ -163,5 +180,16 @@ donner_cc_test(
         "//donner/editor:imgui_headers",
         "@com_google_gtest//:gtest_main",
         "@imgui",
+    ],
+)
+
+donner_cc_test(
+    name = "play_mode_tests",
+    srcs = [
+        "tests/PlayMode_tests.cc",
+    ],
+    deps = [
+        ":play_mode",
+        "@com_google_gtest//:gtest_main",
     ],
 )
