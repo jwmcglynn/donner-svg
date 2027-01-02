@@ -2280,6 +2280,23 @@ TEST_F(SelectToolGeometryResizeTest, APathScalesItsTransform) {
   EXPECT_THAT(path.getAttribute("transform"), testing::Ne(std::nullopt));
 }
 
+TEST_F(SelectToolGeometryResizeTest, AFilterWithATemplateScalesTheTransform) {
+  constexpr std::string_view kRect =
+      R"svg(<filter id="t" filterUnits="userSpaceOnUse" width="99" height="99"/>
+            <filter id="f" href="#t"><feOffset dx="1"/></filter>
+            <rect class="target" x="30" y="30" width="40" height="20" filter="url(#f)")svg";
+  ASSERT_NO_FATAL_FAILURE(loadTarget(std::string(kRect) + "/>"));
+  tool.onMouseDown(app, Vector2d(70, 50), MouseModifiers{});
+  move(90, 60);
+  release(90, 60);
+
+  EXPECT_EQ(source(), Document(std::string(kRect) +
+                               R"svg( transform="matrix(1.5, 0, 0, 1.5, -15, -15)"/>)svg"));
+  app.undo();
+  (void)app.flushFrame();
+  EXPECT_EQ(source(), Document(std::string(kRect) + "/>"));
+}
+
 TEST_F(SelectToolTest, ShiftCornerResizePreservesAspectRatio) {
   loadSvg(kResizeRectSvg);
   app.setSelection(elementById("#target"));

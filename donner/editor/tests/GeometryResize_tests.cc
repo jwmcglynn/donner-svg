@@ -270,6 +270,24 @@ constexpr ContentCase kStaysBehind[] = {
     {"FilterPrimitiveRegion",
      R"svg(<filter id="f"><feFlood x="1" width="5"/></filter>
             <rect class="target" width="10" height="10" filter="url(#f)"/>)svg"},
+    {"FilterRegionOfTemplate",
+     R"svg(<filter id="t" filterUnits="userSpaceOnUse"><feGaussianBlur stdDeviation="1"/></filter>
+            <filter id="f" href="#t"/>
+            <rect class="target" width="10" height="10" filter="url(#f)"/>)svg"},
+    {"FilterPrimitiveRegionOfTemplate",
+     R"svg(<filter id="t"><feFlood x="1" width="5"/></filter><filter id="f" href="#t"/>
+            <rect class="target" width="10" height="10" filter="url(#f)"/>)svg"},
+    {"FilterRegionOfSecondTemplate",
+     R"svg(<filter id="u" filterUnits="userSpaceOnUse"/><filter id="t" href="#u"/>
+            <filter id="f" href="#t"><feGaussianBlur stdDeviation="1"/></filter>
+            <rect class="target" width="10" height="10" filter="url(#f)"/>)svg"},
+    {"FilterWithMissingTemplate",
+     R"svg(<filter id="f" href="#none"><feGaussianBlur stdDeviation="1"/></filter>
+            <rect class="target" width="10" height="10" filter="url(#f)"/>)svg"},
+    {"FilterTemplatesInALoop",
+     R"svg(<filter id="t" href="#f"/>
+            <filter id="f" href="#t"><feGaussianBlur stdDeviation="1"/></filter>
+            <rect class="target" width="10" height="10" filter="url(#f)"/>)svg"},
     {"OriginInTheShape", R"svg(<rect class="target" width="10" height="10" transform="rotate(30)"
             style="transform-box: fill-box; transform-origin: 50% 50%"/>)svg"},
 };
