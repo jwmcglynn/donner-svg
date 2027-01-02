@@ -463,6 +463,10 @@ TEST_F(RendererRegressionTests, DashedPointHasCapsOnlyInsideADash) {
   const std::vector<TestCase> testCases = {
       {R"(stroke-dasharray="1 1")", true},
       {R"(stroke-dasharray="1 1" stroke-dashoffset="1.5")", false},
+      // The end of a dash belongs to the dash, and the end of a gap to the gap.
+      {R"(stroke-dasharray="1 1" stroke-dashoffset="1")", true},
+      {R"(stroke-dasharray="1 2 3 4" stroke-dashoffset="3")", false},
+      {R"(stroke-dasharray="1 2 3 4" stroke-dashoffset="6")", true},
       {R"(stroke-dasharray="10% 10%" stroke-dashoffset="3" pathLength="0")", true},
       {R"(stroke-dasharray="10% 10%" stroke-dashoffset="-3")", false},
       {R"(stroke-dasharray="1 1" stroke-dashoffset="10%")", true},
@@ -475,9 +479,6 @@ TEST_F(RendererRegressionTests, DashedPointHasCapsOnlyInsideADash) {
   const RendererBitmap square =
       RenderReferenceContract(R"svg(<rect x="22" y="22" width="20" height="20" fill="green"/>)svg");
   for (const TestCase& testCase : testCases) {
-    if (testCase.hasCaps && ActiveRendererBackend() != RendererBackend::Geode) {
-      continue;  // The CPU rasterizer draws no dash on a contour without a length.
-    }
     for (const std::string_view d : {"M32 32Z", "M32 32L32 32"}) {
       SCOPED_TRACE(testing::Message() << d << " " << testCase.dashes);
       const RendererBitmap actual = RenderReferenceContract(
@@ -488,6 +489,43 @@ TEST_F(RendererRegressionTests, DashedPointHasCapsOnlyInsideADash) {
           testCase.hasCaps ? "dashed_point_dash" : "dashed_point_gap",
           editor::tests::PixelmatchIdentityParams());
     }
+  }
+}
+
+// A dash without a length has square caps that are turned with its line. A point next to a line has
+// the direction of the line, per SVG 2 section 9.4 (Path Directionality).
+TEST_F(RendererRegressionTests, SquareDotsAreTurnedWithTheirLine) {
+  struct TestCase {
+    std::string_view label;
+    /// Begins with a line out of view too, so that both paths are clipped.
+    std::string_view dashed;
+    /// Points in place of the dots. Each takes the direction of the line before it, which is out of
+    /// view.
+    std::string_view points;
+  };
+  constexpr TestCase kCases[] = {
+      {"line", "M-100 -100L-64 -52M8 8L44 56", "M-100 -100L-64 -52M8 8h0M20 24h0M32 40h0"},
+      {"two_lines", "M-100 -100L-64 -52M8 8L44 56M56 20V60",
+       "M-100 -100L-64 -52M8 8h0M20 24h0M32 40h0M-100 -100V-60M56 20h0M56 40h0"},
+      {"corner", "M-100 -100L-64 -52M8 8L44 56H60",
+       "M-100 -100L-64 -52M8 8h0M20 24h0M32 40h0M-100 -100H-60M44 56h0"},
+      {"point_after_a_line", "M-100 -100L-64 -52M8 8L44 56M50 10h0",
+       "M-100 -100L-64 -52M8 8h0M20 24h0M32 40h0M50 10h0"},
+      {"point_before_a_line", "M50 10h0M-100 -100L-64 -52M8 8L44 56",
+       "M-100 -100L-64 -52M50 10h0M8 8h0M20 24h0M32 40h0"},
+  };
+  const auto render = [](std::string_view d, std::string_view dashes) {
+    return RenderReferenceContract("<path d=\"" + std::string(d) + "\" " + std::string(dashes) +
+                                   " fill=\"none\" stroke=\"green\" stroke-width=\"10\""
+                                   " stroke-linecap=\"square\"/>");
+  };
+  for (const TestCase& testCase : kCases) {
+    SCOPED_TRACE(testCase.label);
+    const RendererBitmap expected = render(testCase.points, "");
+    AssertVisibleFixture(expected, "square_dots_visible_" + std::string(testCase.label));
+    editor::tests::CompareBitmapToBitmap(render(testCase.dashed, "stroke-dasharray=\"0 20\""),
+                                         expected, "square_dots_" + std::string(testCase.label),
+                                         editor::tests::PixelmatchIdentityParams());
   }
 }
 
@@ -6594,9 +6632,10 @@ TEST_F(RendererRegressionTests, DashedTextStrokeMatchesDashedGlyphOutlines) {
   // stroke-dasharray and stroke-dashoffset apply to text as to any shape: the stroked run matches
   // a `<path>` of the same glyph outlines with the same dashed stroke. "5 0" has only zero-length
   // gaps, so each dash still ends with a cap where a contour starts.
-  constexpr std::array<std::pair<std::string_view, std::string_view>, 2> kDashes = {{
+  constexpr std::array<std::pair<std::string_view, std::string_view>, 3> kDashes = {{
       {"gaps", R"svg(stroke-dasharray="6 4" stroke-dashoffset="2")svg"},
       {"zero_gaps", R"svg(stroke-dasharray="5 0" stroke-linecap="square")svg"},
+      {"square_dots", R"svg(stroke-dasharray="0 5" stroke-linecap="square")svg"},
   }};
   for (const auto& [label, dash] : kDashes) {
     SCOPED_TRACE(label);
@@ -19611,6 +19650,125 @@ TEST_F(RendererRegressionTests, PathShorterThanFineDashesIsDrawnOnlyInsideADash)
       editor::tests::CompareBitmapToBitmap(renderDashed(pathCase.offsetInGap), nextAlone,
                                            "short_path_in_gap_" + label,
                                            editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+/// A point in a path with fine dashes has its caps only if the dash offset is in a dash, like a
+/// point with dashes of any length. The same holds for a subpath that is shorter than the gap.
+TEST_F(RendererRegressionTests, PointBesideFineDashesHasCapsOnlyInsideADash) {
+  struct TestCase {
+    std::string_view label;
+    std::string_view points;
+    std::string_view lines;
+    std::string_view stroke;
+  };
+  constexpr TestCase kCases[] = {
+      {"round", "M15 85h0", "M50 85H80", R"(stroke-width="20" stroke-linecap="round")"},
+      {"square", "M15 85Z", "M50 85H80", R"(stroke-width="20" stroke-linecap="square")"},
+      {"thinner_than_a_pixel", "M15.5 85.5h0", "M50 85.5H80",
+       R"(stroke-width="0.9" stroke-linecap="round")"},
+      {"curves_and_a_closed_line", "M15 15h0M85 15C85 15 85 15 85 15",
+       "M50 85Q60 70 70 85C75 90 80 90 85 85M20 50H60V60Z",
+       R"(stroke-width="6" stroke-linecap="round")"},
+      // Each is shorter than the rest of the gap, which is 5e-4 long.
+      {"lines_in_the_gap", "M15 85h4e-4M15 15v4e-4", "M50 85H80",
+       R"(stroke-width="20" stroke-linecap="square")"},
+      {"curve_in_the_gap", "M15 85q2e-4 1e-4 4e-4 0", "M50 85H80",
+       R"(stroke-width="20" stroke-linecap="round")"},
+  };
+  const auto parse = [](const std::string& d, std::string_view stroke, std::string_view dashes) {
+    return instantiateSubtree("<path id=\"path\" d=\"" + d + "\" fill=\"none\" stroke=\"black\" " +
+                                  std::string(stroke) + " " + std::string(dashes) + "/>",
+                              parser::SVGParser::Options(), Vector2i(100, 100));
+  };
+  constexpr std::string_view kInGap = R"(stroke-dasharray="1e-3" stroke-dashoffset="1.5e-3")";
+  for (const TestCase& testCase : kCases) {
+    SCOPED_TRACE(testCase.label);
+    const std::string label(testCase.label);
+    SVGDocument linesOnly = parse(std::string(testCase.lines), testCase.stroke, kInGap);
+    const RendererBitmap withoutPoints =
+        RenderDocumentWithBackend(linesOnly, ActiveRendererBackend());
+    AssertVisibleFixture(withoutPoints, "point_beside_fine_dashes_visible_" + label);
+
+    SVGDocument document =
+        parse(std::string(testCase.points) + std::string(testCase.lines), testCase.stroke, kInGap);
+    for (const RendererBitmap& actual : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(actual, withoutPoints,
+                                           "point_beside_fine_dashes_gap_" + label,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+/// A subpath next to a line with fine dashes is drawn if it is long enough to reach a dash.
+TEST_F(RendererRegressionTests, ShortLineBesideFineDashesIsDrawnIfItReachesADash) {
+  const auto render = [](std::string_view dashes) {
+    return RenderReferenceContract(R"svg(<path d="M15 45h8e-4M40 45H60" stroke="black"
+                                         stroke-width="20" stroke-linecap="square" )svg" +
+                                   std::string(dashes) + "/>");
+  };
+  const RendererBitmap solid = render("");
+  AssertVisibleFixture(solid, "short_line_beside_fine_dashes_visible");
+  editor::tests::CompareBitmapToBitmap(
+      render(R"(stroke-dasharray="1e-3" stroke-dashoffset="1.5e-3")"), solid,
+      "short_line_beside_fine_dashes", editor::tests::PixelmatchIdentityParams());
+}
+
+/// A contour of a glyph that is shorter than a gap of fine dashes can lie in it, and is then not
+/// drawn. In a dash it is drawn like a solid stroke.
+TEST_F(RendererRegressionTests, GlyphInAGapOfFineDashesIsNotDrawn) {
+  // The full stop is about 0.04 pixels around, and a dash or a gap is 0.06 pixels long.
+  const auto text = [](std::string_view dashes) {
+    return R"svg(<text font-family="Noto Sans" font-size="10" fill="none" stroke="black"
+              stroke-width="4000" stroke-linecap="square"
+              transform="translate(60 60) scale(0.01)" )svg" +
+           std::string(dashes) +
+           R"svg(>.</text><rect x="120" y="120" width="20" height="20" fill="blue"/>)svg";
+  };
+  const std::string solidText = text("");
+  if (NeedsTextThatIsNotBuiltIn(solidText)) {
+    GTEST_SKIP() << "Needs text";
+  }
+  const RendererBitmap solid = RenderTextOpacityCase(solidText);
+  const RendererBitmap nextAlone =
+      RenderTextOpacityCase(R"svg(<rect x="120" y="120" width="20" height="20" fill="blue"/>)svg");
+  EXPECT_THAT(editor::tests::IdentityMismatchCount(solid, nextAlone, "glyph_visible"),
+              testing::Gt(0));
+  editor::tests::CompareBitmapToBitmap(
+      RenderTextOpacityCase(text(R"(stroke-dasharray="6" stroke-dashoffset="0.5")")), solid,
+      "glyph_in_dash", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      RenderTextOpacityCase(text(R"(stroke-dasharray="6" stroke-dashoffset="6.5")")), nextAlone,
+      "glyph_in_gap", editor::tests::PixelmatchIdentityParams());
+}
+
+/// A new dash offset takes the caps of a point away and gives them back, although the rest of the
+/// stroke stays the same.
+TEST_F(RendererRegressionTests, PointBesideFineDashesFollowsTheDashOffset) {
+  const auto parse = [](std::string_view attributes) {
+    return instantiateSubtree(R"svg(<path id="path" fill="none" stroke="black" stroke-width="20"
+                                     stroke-linecap="square" )svg" +
+                                  std::string(attributes) + "/>",
+                              parser::SVGParser::Options(), Vector2i(100, 100));
+  };
+  SVGDocument solidPoint = parse(R"(d="M15 85h0M50 85H80")");
+  SVGDocument solidLine = parse(R"(d="M50 85H80")");
+  const RendererBitmap withPoint = RenderDocumentWithBackend(solidPoint, ActiveRendererBackend());
+  const RendererBitmap withoutPoint = RenderDocumentWithBackend(solidLine, ActiveRendererBackend());
+
+  SVGDocument document = parse(R"(d="M15 85h0M50 85H80" stroke-dasharray="1e-3")");
+  const std::unique_ptr<RendererInterface> renderer =
+      CreateRendererInstance(ActiveRendererBackend());
+  // Each offset is drawn twice, so that the second frame can use what the renderer kept.
+  for (const std::string_view offset : {"0.5e-3", "1.5e-3", "0.5e-3"}) {
+    document.querySelector("#path")->setAttribute("stroke-dashoffset", RcString(offset));
+    for (int frame = 0; frame < 2; ++frame) {
+      SCOPED_TRACE(testing::Message() << "offset " << offset << ", frame " << frame);
+      renderer->draw(document);
+      editor::tests::CompareBitmapToBitmap(
+          renderer->takeSnapshot(), offset == "1.5e-3" ? withoutPoint : withPoint,
+          "point_follows_the_dash_offset", editor::tests::PixelmatchIdentityParams());
     }
   }
 }
