@@ -1,4 +1,4 @@
-load("//build_defs:rules.bzl", "donner_cc_library")
+load("//build_defs:rules.bzl", "donner_cc_binary", "donner_cc_library")
 
 donner_cc_library(
     name = "audio_core",
@@ -60,5 +60,34 @@ donner_cc_library(
         ":audio_mixer",
         "//donner/base",
         "//third_party/miniaudio",
+    ],
+)
+
+donner_cc_library(
+    name = "audio_event_script",
+    srcs = [
+        "AudioEventScript.cc",
+    ],
+    hdrs = [
+        "AudioEventScript.h",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":audio",
+        ":audio_core",
+        "//donner/base",
+    ],
+)
+
+donner_cc_binary(
+    name = "audio_render",
+    srcs = [
+        "AudioRenderMain.cc",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":audio_core",
+        ":audio_event_script",
+        "//donner/base",
     ],
 )
