@@ -30194,10 +30194,10 @@ TEST_F(RendererRegressionTests,
   ASSERT_THAT(PixelAt(firstFrame, 8, 8), testing::ElementsAre(255, 0, 0, 255));
   ASSERT_THAT(PixelAt(firstFrame, 32, 16), testing::ElementsAre(255, 0, 0, 255));
 
-  const std::vector<SVGDocumentHandle> files =
-      document.unsafeRegistry().ctx().get<components::SubDocumentCache>().documents();
-  ASSERT_THAT(files, testing::SizeIs(1));
-  SVGDocument file = SVGDocument::CreateFromHandle(files.front());
+  const std::optional<SVGDocumentHandle> fileHandle =
+      document.unsafeRegistry().ctx().get<components::SubDocumentCache>().get("external.svg");
+  ASSERT_THAT(fileHandle, testing::Optional(testing::_));
+  SVGDocument file = SVGDocument::CreateFromHandle(*fileHandle);
   auto* budget = file.unsafeRegistry().ctx().find<components::ShadowTreeResourceBudget>();
   ASSERT_NE(budget, nullptr);
   ASSERT_TRUE(FillShadowBudgetExceptFor(*budget, kArtEntities));
@@ -30269,10 +30269,10 @@ void ExpectLimitOfRebuiltFeImageFragments(std::string_view artAttributes,
   renderer->draw(document);
   ASSERT_THAT(PixelAt(renderer->takeSnapshot(), 48, 48), testing::ElementsAreArray(expectedPixel));
 
-  const std::vector<SVGDocumentHandle> files =
-      document.unsafeRegistry().ctx().get<components::SubDocumentCache>().documents();
-  ASSERT_THAT(files, testing::SizeIs(1));
-  SVGDocument file = SVGDocument::CreateFromHandle(files.front());
+  const std::optional<SVGDocumentHandle> fileHandle =
+      document.unsafeRegistry().ctx().get<components::SubDocumentCache>().get("external.svg");
+  ASSERT_THAT(fileHandle, testing::Optional(testing::_));
+  SVGDocument file = SVGDocument::CreateFromHandle(*fileHandle);
   std::size_t created = 0;
   file.unsafeRegistry()
       .on_construct<components::ShadowEntityComponent>()
