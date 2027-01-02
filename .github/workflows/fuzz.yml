@@ -4,10 +4,10 @@ env:
   DO_NOT_TRACK: "1"
   ASPECT_TOOLS_TELEMETRY: "-all"
   FUZZ_DEFER_FAILURES: "1"
-  FUZZ_PHASE_MINUTES: "60"
+  FUZZ_LANE_MINUTES: "75"
 # Runs the libFuzzer-tagged corpus regression suite. Split out of `main.yml` so it doesn't gate main
-# pushes: it takes most of an hour and has its own toolchain and cache slots. A phase past its limit
-# fails, so the job still ends by itself and saves its cache; the longest phase runs last.
+# pushes: it takes most of an hour and has its own toolchain and cache slots. The phases share one
+# limit below the job's, so a slow night fails but still saves its cache. The longest runs last.
 #
 # This lane owns exploratory mutation. `--config=fuzz-soak` raises the
 # `{fuzzer}_soak` targets' libFuzzer budget ABOVE the old fixed 10 s, and PR CI

@@ -8,9 +8,10 @@ disable test result caching. This lane also reads the phase's Build Event Protoc
 when any test result was served from a cache, or when no test ran at all, so a lane that loses
 that setting fails the workflow instead of passing on earlier results.
 
-With FUZZ_PHASE_MINUTES set, a phase that runs longer is interrupted and counts as failed. The job
-then ends by itself and saves its build cache. A job that GitHub cancels at its own limit does not,
-and the next night has to compile the same files again.
+FUZZ_LANE_MINUTES is the time for all phases of a job together, counted from the start of the first
+one. The phase that is running when it ends is interrupted, and it and every later phase count as
+failed. The job then ends by itself and saves its build cache. A job that GitHub cancels at its own
+limit does not, and the next night has to compile the same files again.
 
 Usage: tools/ci/fuzz_lane.py LANE PATTERN...
   Runs `bazelisk test --config=LANE -- PATTERN...` from the repository root, then checks its
@@ -27,9 +28,11 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 FAILURE_FILENAME = "fuzz-phase-failures.txt"
 ARTIFACTS_DIRNAME = "fuzz-phase-artifacts"
+STARTED_FILENAME = "fuzz-phases-started.txt"
 # How long an interrupted Bazel may take to stop its tests and finish its cache entries.
 STOP_GRACE_SECONDS = 120
 _TEST_ATTEMPT_RE = re.compile(r"^attempt_[^/]+\.(?:log|xml)$")
@@ -119,6 +122,16 @@ def _record_deferred_failure(path, lane, detail, root):
     _snapshot_failed_testlogs(testlogs_dir, phase_dir)
 
 
+def seconds_left(minutes, runner_temp, now):
+    """What is left of the time for all phases. The first phase records when it began."""
+    if not runner_temp:
+        return minutes * 60
+    started = Path(runner_temp) / STARTED_FILENAME
+    if not started.exists():
+        started.write_text(repr(now), encoding="utf-8")
+    return float(started.read_text(encoding="utf-8")) + minutes * 60 - now
+
+
 def run_bazel(command, cwd, limit_seconds, grace_seconds=STOP_GRACE_SECONDS):
     """(exit status, whether the limit stopped it) of `command`. No limit when it is None."""
     if limit_seconds is None:
@@ -164,15 +177,14 @@ def problems(lines):
             for label in sorted({label for label, cached in results if cached})]
 
 
-def _report_bazel_failure(deferred_file, lane, root, status, stopped_after):
-    """The script's exit status for a phase whose Bazel failed or was stopped at its limit."""
-    detail = ("stopped at the phase limit of %s minutes" % stopped_after if stopped_after
-              else "bazelisk exited %d" % status)
+def _report_bazel_failure(deferred_file, lane, root, status, limit_detail):
+    """The script's exit status for a phase whose Bazel failed or had no more time."""
+    detail = limit_detail or "bazelisk exited %d" % status
     if deferred_file is not None:
         print("::error::%s: %s (deferred so remaining phases run)" % (lane, detail))
         _record_deferred_failure(deferred_file, lane, detail, root)
         return 0
-    if stopped_after:
+    if limit_detail:
         print("::error::%s: %s" % (lane, detail))
     return status
 
@@ -185,15 +197,21 @@ def main(argv):
     lane, patterns = argv[0], argv[1:]
     root = Path(__file__).resolve().parents[2]
     deferred_file = _deferred_failure_file()
-    minutes = os.environ.get("FUZZ_PHASE_MINUTES")
+    minutes = os.environ.get("FUZZ_LANE_MINUTES")
+    left = seconds_left(float(minutes), os.environ.get("RUNNER_TEMP"),
+                        time.time()) if minutes else None
+    if left is not None and left <= 0:
+        return _report_bazel_failure(deferred_file, lane, root, 1,
+                                     "not started, earlier phases used all %s minutes" % minutes)
     with tempfile.TemporaryDirectory(prefix="fuzz-lane-") as directory:
         events = Path(directory) / "build_events.json"
         command = ["bazelisk", "test", "--config=" + lane,
                    "--build_event_json_file=" + str(events), "--", *patterns]
-        status, stopped = run_bazel(command, root, float(minutes) * 60 if minutes else None)
+        status, stopped = run_bazel(command, root, left)
         if status != 0:
-            return _report_bazel_failure(deferred_file, lane, root, status,
-                                         minutes if stopped else None)
+            return _report_bazel_failure(
+                deferred_file, lane, root, status,
+                "stopped at the limit of %s minutes for all phases" % minutes if stopped else None)
         try:
             found = problems(events.read_text(encoding="utf-8").splitlines())
         except (OSError, ValueError) as error:
