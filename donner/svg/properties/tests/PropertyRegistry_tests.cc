@@ -6808,6 +6808,9 @@ TEST(PropertyRegistry, FilterRejectsQuotedUrlWithExtraTokens) {
            "url(\"#a\", \"#b\")",
            "blur(1px) url(\"#a\" extra)",
            "url(\"#a\" extra) blur(1px)",
+           // CSS Syntax 3, section 4.3.4: without a quote after `url(` and its spaces, this is an
+           // unquoted URL, in which a comment is text and a quote is an error.
+           "url( /* */ \"#a\" )",
        }) {
     SCOPED_TRACE(invalid);
     PropertyRegistry registry;
@@ -6828,7 +6831,7 @@ TEST(PropertyRegistry, FilterRejectsQuotedUrlWithExtraTokens) {
     EXPECT_FALSE(presentation.filter.isSpecified()) << "attribute input=" << invalid;
   }
 
-  for (const std::string_view valid : {"url( \"#a\" )", "url( /* */ \"#a\" /* */ )"}) {
+  for (const std::string_view valid : {"url( \"#a\" )", "url( \"#a\" /* */ )"}) {
     SCOPED_TRACE(valid);
     PropertyRegistry registry;
     const css::Declaration declaration =
