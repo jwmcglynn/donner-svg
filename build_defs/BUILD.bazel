@@ -140,6 +140,29 @@ py_test(
     deps = ["//tools/ci:lane_view"],
 )
 
+py_test(
+    name = "gpu_wait_limit_tests",
+    size = "small",
+    srcs = [
+        "check_gpu_wait_limits.py",
+        "gpu_wait_limit_tests.py",
+    ],
+    data = [
+        ":BUILD.bazel",
+        ":rules.bzl",
+        "//donner/editor:editor_product_config.bzl",
+        "//donner/editor/tests:BUILD.bazel",
+        "//donner/gpu/shader:BUILD.bazel",
+        "//donner/gpu/vulkan/tests:vulkan_driver_test.bzl",
+        "//donner/script:BUILD.bazel",
+        "//donner/svg/renderer/geode:BUILD.bazel",
+        "//donner/svg/renderer/geode/benchmarks:BUILD.bazel",
+        "//donner/svg/renderer/tests:BUILD.bazel",
+        "//examples:BUILD.bazel",
+    ],
+    main = "gpu_wait_limit_tests.py",
+)
+
 # Keeps remote GPU requests in the reviewed target platforms (build_defs/check_gpu_routing.py).
 py_test(
     name = "gpu_routing_tests",

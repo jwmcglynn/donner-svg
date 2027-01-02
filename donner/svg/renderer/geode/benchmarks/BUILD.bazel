@@ -3,6 +3,11 @@
 load("//build_defs:rules.bzl", "donner_cc_test", "donner_multi_transitioned_test")
 load("//donner/gpu/shader:shader_families.bzl", "wgsl_alternate_projections_for_tests")
 
+exports_files(
+    ["BUILD.bazel"],
+    visibility = ["//build_defs:__pkg__"],
+)
+
 _GEODE_ONLY = select({
     "//donner/svg/renderer/geode:geode_enabled": [],
     "//conditions:default": ["@platforms//:incompatible"],

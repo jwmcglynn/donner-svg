@@ -616,6 +616,11 @@ wasm_cc_binary(
 )
 
 exports_files(
+    ["BUILD.bazel"],
+    visibility = ["//build_defs:__pkg__"],
+)
+
+exports_files(
     ["svg_viewer_test.mjs"],
     visibility = ["//donner/editor/wasm/tests:__pkg__"],
 )

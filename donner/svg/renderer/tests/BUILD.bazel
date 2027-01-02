@@ -18,6 +18,11 @@ load(
     "renderer_backend_compatible_with",
 )
 
+exports_files(
+    ["BUILD.bazel"],
+    visibility = ["//build_defs:__pkg__"],
+)
+
 filegroup(
     name = "resvg_test_policy_sources",
     srcs = [
