@@ -537,6 +537,24 @@ TEST(SVGAnimateMotionElement, AnimateMotionIgnoresUnsupportedTargetElements) {
               testing::IsNull());
 }
 
+TEST(SVGAnimateMotionElement, KeyPointsRejectsCommasAndMultipleNumbersPerItem) {
+  for (const std::string_view invalid : {"0,0.5;1", "0;0.5,1", ",0;1", "0;1,", "0 0.5;1", "0;;1"}) {
+    SCOPED_TRACE(invalid);
+    auto document = ParseMotion(
+        "<svg xmlns='http://www.w3.org/2000/svg'><rect id='r'>"
+        "<animateMotion path='M0 0L100 0' calcMode='linear' keyTimes='0;0.5;1' keyPoints='" +
+        std::string(invalid) + "' dur='2s'/></rect></svg>");
+    EXPECT_THAT(MotionAt(document, 1), testing::Eq(std::nullopt));
+  }
+
+  auto validTrailing = ParseMotion(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg"><rect id="r">
+      <animateMotion path="M0 0L100 0" calcMode="linear" keyPoints="0; 0.8; 1;"
+        keyTimes="0;0.5;1" dur="2s"/>
+    </rect></svg>)svg");
+  EXPECT_THAT(MotionAt(validTrailing, 0.5), testing::Optional(testing::StrEq("translate(40, 0)")));
+}
+
 }  // namespace
 
 // Motion transforms are serialized to text and parsed back, so the C++ global locale must not

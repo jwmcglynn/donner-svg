@@ -244,14 +244,15 @@ TEST(SVGAnimateElement, TimingListOverflowReportsTheRejectedItem) {
 }
 
 TEST(SVGAnimateElement, NumericKeyTimesOverflowReportsTheRejectedNumber) {
-  std::string keyTimes;
-  keyTimes.reserve((parser::ListParser::kMaximumItems + 1) * 2);
-  for (std::size_t i = 0; i <= parser::ListParser::kMaximumItems; ++i) {
-    keyTimes += "0 ";
+  std::string keySplines;
+  const std::size_t splineGroups = parser::ListParser::kMaximumItems / 4 + 1;
+  keySplines.reserve(splineGroups * 8);
+  for (std::size_t i = 0; i < splineGroups; ++i) {
+    keySplines += "0 0 1 1;";
   }
   const std::string prefix =
-      "<svg xmlns='http://www.w3.org/2000/svg'><rect><animate attributeName='width' keyTimes='";
-  const std::string svg = prefix + keyTimes + "'/></rect></svg>";
+      "<svg xmlns='http://www.w3.org/2000/svg'><rect><animate attributeName='width' keySplines='";
+  const std::string svg = prefix + keySplines + "'/></rect></svg>";
 
   parser::SVGParser::Options options;
   options.enableExperimental = true;
@@ -265,6 +266,22 @@ TEST(SVGAnimateElement, NumericKeyTimesOverflowReportsTheRejectedNumber) {
   ASSERT_NE(warning, warnings.warnings().end());
   ASSERT_TRUE(warning->range.start.offset.has_value());
   EXPECT_GT(*warning->range.start.offset, prefix.size() + parser::ListParser::kMaximumItems);
+
+  std::string keyTimes;
+  keyTimes.reserve((parser::ListParser::kMaximumItems + 1) * 2);
+  for (std::size_t i = 0; i <= parser::ListParser::kMaximumItems; ++i) {
+    keyTimes += "0;";
+  }
+  ParseWarningSink keyTimesWarnings;
+  auto keyTimesResult = parser::SVGParser::ParseSVG(
+      "<svg xmlns='http://www.w3.org/2000/svg'><rect><animate attributeName='width' keyTimes='" +
+          keyTimes + "'/></rect></svg>",
+      keyTimesWarnings, options);
+  ASSERT_THAT(keyTimesResult, NoParseError());
+  EXPECT_THAT(
+      keyTimesWarnings.warnings(),
+      testing::Contains(testing::Field(&ParseDiagnostic::reason,
+                                       testing::HasSubstr("Animation list item limit exceeded"))));
 }
 
 TEST(SVGAnimateElement, ParseCalcModeDiscrete) {
@@ -2698,6 +2715,72 @@ TEST(SVGAnimateElement, ConditionalProcessingDisablesFailedSystemLanguageAndRequ
               testing::Optional(std::string("90")));
   EXPECT_THAT(getAnimatedValue(document, "#emptyExt", "width", 1.0), testing::Eq(std::nullopt));
   EXPECT_THAT(getAnimatedValue(document, "#ok", "width", 1.0), testing::Eq(std::nullopt));
+}
+
+TEST(SVGAnimateElement, KeyTimesRejectsCommasAndMultipleNumbersPerItem) {
+  for (const std::string_view invalid : {"0,0.5;1", "0;0.5,1", ",0;1", "0;1,", "0 0.5;1", "0;;1"}) {
+    SCOPED_TRACE(invalid);
+    auto document = parseSVGWithExperimental(
+        "<svg xmlns='http://www.w3.org/2000/svg'><rect id='r'>"
+        "<animate id='a' attributeName='width' values='0;50;100' dur='2s' keyTimes='" +
+        std::string(invalid) + "'/></rect></svg>");
+    EXPECT_THAT(getAnimatedValue(document, "#r", "width", 1.0), testing::Eq(std::nullopt));
+    auto animation = document.querySelector("#a");
+    ASSERT_THAT(animation, testing::Ne(std::nullopt));
+    const auto& valueComp = document.registry().get<components::AnimateValueComponent>(
+        animation->entityHandle().entity());
+    EXPECT_THAT(valueComp.keyTimes, testing::IsEmpty());
+    EXPECT_FALSE(valueComp.valid);
+  }
+
+  auto validTrailing = parseSVGWithExperimental(R"(
+    <svg xmlns="http://www.w3.org/2000/svg"><rect id="r">
+      <animate attributeName="width" values="0;50;100" keyTimes="0; 0.5; 1;" dur="2s"/>
+    </rect></svg>)");
+  EXPECT_THAT(getAnimatedValue(validTrailing, "#r", "width", 1.0),
+              testing::Optional(testing::StrEq("50")));
+}
+
+TEST(SVGAnimateElement, KeySplinesRejectsStrayCommas) {
+  struct Case {
+    std::string_view values;
+    std::string_view keySplines;
+  };
+  for (const Case& test : {
+           Case{"0;100", "0,,0 1 1"},
+           Case{"0;100", "0, ,0 1 1"},
+           Case{"0;100", ",0 0 1 1"},
+           Case{"0;100", "0 0 1 1,"},
+           Case{"0;100", "0 0 1 1 ,"},
+           Case{"0;10;100", "0 0 1 1; ,0 0 1 1"},
+           Case{"0;10;100", "0 0 1 1; 0 0 1 1,"},
+           Case{"0;10;100", "0 0 1 1; 0,,0 1 1"},
+       }) {
+    SCOPED_TRACE(test.keySplines);
+    auto document = parseSVGWithExperimental(
+        "<svg xmlns='http://www.w3.org/2000/svg'><rect id='r'>"
+        "<animate attributeName='width' calcMode='spline' dur='2s' values='" +
+        std::string(test.values) + "' keySplines='" + std::string(test.keySplines) +
+        "'/></rect></svg>");
+    EXPECT_THAT(getAnimatedValue(document, "#r", "width", 1.0), testing::Eq(std::nullopt));
+  }
+
+  auto ignoredInLinear = parseSVGWithExperimental(R"(
+    <svg xmlns="http://www.w3.org/2000/svg"><rect id="r">
+      <animate attributeName="width" values="0;100" calcMode="linear" keySplines="0,,0 1 1"
+        dur="2s"/>
+    </rect></svg>)");
+  EXPECT_THAT(getAnimatedValue(ignoredInLinear, "#r", "width", 1.0),
+              testing::Optional(testing::StrEq("50")));
+
+  auto validMixed = parseSVGWithExperimental(R"(
+    <svg xmlns="http://www.w3.org/2000/svg"><rect id="r">
+      <animate attributeName="width" values="0;10;100"
+        keySplines="0 , 0 , 1 , 1 ; 0,0,1,1;" calcMode="spline" dur="2s"/>
+    </rect></svg>)");
+  const auto value = getAnimatedValue(validMixed, "#r", "width", 1.5);
+  ASSERT_THAT(value, testing::Ne(std::nullopt));
+  EXPECT_NEAR(std::stod(*value), 55, 0.001);
 }
 
 }  // namespace donner::svg

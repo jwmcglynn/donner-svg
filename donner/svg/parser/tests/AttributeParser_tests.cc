@@ -1379,9 +1379,10 @@ TEST(AttributeParserTest, AnimateValueListEdgeCases) {
   EXPECT_THAT(a1.values, testing::ElementsAre("red", "", "blue"));
   EXPECT_EQ(a1.calcMode, components::CalcMode::Linear);
 
-  // A semicolon group may contain multiple whitespace-separated numbers.
+  // A semicolon group in keyTimes must contain a single number.
   const auto& a2 = QueryComponent<components::AnimateValueComponent>(document, "#a2");
-  EXPECT_THAT(a2.keyTimes, testing::ElementsAre(0.0, 0.25, 0.5, 1.0));
+  EXPECT_THAT(a2.keyTimes, testing::IsEmpty());
+  EXPECT_EQ(a2.valid, false);
 
   // A malformed entry rejects the entire key-time list.
   const auto& a3 = QueryComponent<components::AnimateValueComponent>(document, "#a3");
