@@ -107,6 +107,17 @@ public:
     }
   }
 
+  /// Add a diagnostic that must not get lost among other warnings, for example the reason why all
+  /// scripts of a document stopped. An enabled sink takes it even if its limits are reached, so add
+  /// at most one for each document. If it goes over a limit, the sink drops all later warnings.
+  void addBeyondLimits(ParseDiagnostic&& warning) {
+    ++warningAttempts_;
+    if (enabled_) {
+      resourceLimitExceeded_ |= !hasPlaceFor(warning);
+      retain(std::move(warning));
+    }
+  }
+
   /// Access warnings collected in this sink. A streaming sink delivers them to its consumer.
   const std::vector<ParseDiagnostic>& warnings() const { return warnings_; }
 
@@ -191,11 +202,21 @@ public:
   }
 
 private:
+  /// INVARIANT: Neither difference is negative while no limit is exceeded.
+  bool hasPlaceFor(const ParseDiagnostic& warning) const {
+    return !resourceLimitExceeded_ && retainedCount() < countLimit_ &&
+           warning.reason.size() <= byteLimit_ - warningBytes_;
+  }
+
   void tryAdd(ParseDiagnostic&& warning) {
-    if (retainedCount() >= countLimit_ || warning.reason.size() > byteLimit_ - warningBytes_) {
+    if (!hasPlaceFor(warning)) {
       resourceLimitExceeded_ = true;
       return;
     }
+    retain(std::move(warning));
+  }
+
+  void retain(ParseDiagnostic&& warning) {
     const auto bytes = warning.reason.size();
     if (consume_) {
       if (!consume_(context_, warning)) {

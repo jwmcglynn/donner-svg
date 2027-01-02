@@ -262,11 +262,9 @@ std::vector<ParseDiagnostic> DocumentScripts::takeDiagnostics() {
 
 void DocumentScripts::addDiagnostic(ParseDiagnostic diagnostic) {
   constexpr std::size_t kMaximumErrors = 100;
-  const bool stoppedScripts = diagnostic.kind == DiagnosticKind::ScriptsStopped ||
-                              diagnostic.kind == DiagnosticKind::ScriptLowStack;
   // INVARIANT: At most 101 diagnostics wait. The last place is only for the error that ended all
   // scripts, which comes once and must not be dropped.
-  const std::size_t maximum = kMaximumErrors + (stoppedScripts ? 1 : 0);
+  const std::size_t maximum = kMaximumErrors + (StopsAllScripts(diagnostic.kind) ? 1 : 0);
   const donner::LockGuard lock(mutex_);
   if (diagnostics_.size() < maximum) {
     diagnostics_.push_back(std::move(diagnostic));
@@ -288,11 +286,16 @@ void RunDocumentScripts(svg::SVGDocument& document, const ScriptLimits& limits,
   }
   std::vector<ParseDiagnostic> diagnostics = scripts->takeDiagnostics();
   if (!scripts->started() && diagnostics.empty()) {
-    warnings.add(ParseDiagnostic::Warning("Scripts need a higher memory or time limit to start",
-                                          NoLocation(), DiagnosticKind::ScriptsStopped));
+    warnings.addBeyondLimits(
+        ParseDiagnostic::Warning("Scripts need a higher memory or time limit to start",
+                                 NoLocation(), DiagnosticKind::ScriptsStopped));
   }
   for (ParseDiagnostic& diagnostic : diagnostics) {
-    warnings.add(std::move(diagnostic));
+    if (StopsAllScripts(diagnostic.kind)) {
+      warnings.addBeyondLimits(std::move(diagnostic));
+    } else {
+      warnings.add(std::move(diagnostic));
+    }
   }
 }
 

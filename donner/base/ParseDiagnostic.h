@@ -56,6 +56,11 @@ constexpr bool IsLimit(DiagnosticKind kind) {
   }
 }
 
+/// Whether \p kind says that no script of the document can run anymore.
+constexpr bool StopsAllScripts(DiagnosticKind kind) {
+  return kind == DiagnosticKind::ScriptsStopped || kind == DiagnosticKind::ScriptLowStack;
+}
+
 /**
  * A diagnostic message from a parser, with severity, source range, and human-readable reason.
  *

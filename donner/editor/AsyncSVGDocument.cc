@@ -371,15 +371,11 @@ void AsyncSVGDocument::startPreview() {
 }
 
 void AsyncSVGDocument::notePreviewScriptErrors(std::span<const ParseDiagnostic> diagnostics) {
-  const auto stoppedScripts = [](const ParseDiagnostic& diagnostic) {
-    return diagnostic.kind == DiagnosticKind::ScriptsStopped ||
-           diagnostic.kind == DiagnosticKind::ScriptLowStack;
-  };
   for (const ParseDiagnostic& diagnostic : diagnostics) {
-    if (previewScriptError_ && stoppedScripts(*previewScriptError_)) {
+    if (previewScriptError_ && StopsAllScripts(previewScriptError_->kind)) {
       return;
     }
-    if (diagnostic.kind == DiagnosticKind::ScriptError || stoppedScripts(diagnostic)) {
+    if (diagnostic.kind == DiagnosticKind::ScriptError || StopsAllScripts(diagnostic.kind)) {
       previewScriptError_ = diagnostic;
     }
   }
