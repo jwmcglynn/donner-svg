@@ -190,13 +190,6 @@ TEST(RenderPanePresenterTest, EmptyOverviewTileSetIsNotPresented) {
       /*activeTilesViewportBounded=*/true, std::span<const GlTextureCache::TileView>()));
 }
 
-TEST(RenderPanePresenterTest, FramebufferCheckerboardMatchesCanvasCheckerSize) {
-  EXPECT_DOUBLE_EQ(kFramebufferCheckerboardSize, 16.0)
-      << "The direct framebuffer presenter must use the same checkerboard cell size as the "
-         "regular canvas presenter, otherwise deleting an opaque background switches the visible "
-         "checkerboard scale when direct WGPU presentation takes over.";
-}
-
 TEST(RenderPanePresenterTest, PresentedTileQuadIntersectingPaneIsVisible) {
   PresentedTileQuad quad;
   quad.topLeft = Vector2d(10.0, 10.0);

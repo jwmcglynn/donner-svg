@@ -1410,20 +1410,19 @@ TEST(RendererAnimationPresentation, AnimatedUsePreservesSecureModesAndLoaderDeni
     const auto& requests = loader->requests;
     settings.resourceLoader = std::move(loader);
     int parseCalls = 0;
-    settings.svgParseCallback = [&parseCalls](
-                                    const std::vector<uint8_t>&,
-                                    ParseWarningSink&) -> std::optional<SVGDocumentHandle> {
+    const SvgFileParser parseFile = [&parseCalls](
+                                        const std::vector<uint8_t>&,
+                                        ParseWarningSink&) -> std::optional<SVGDocumentHandle> {
       ++parseCalls;
       return std::nullopt;
     };
     ParseWarningSink warnings;
-    auto parsed =
-        parser::SVGParser::ParseSVG(R"svg(
+    auto parsed = ParseSvgWithFileParser(R"svg(
       <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
         <defs><rect id="r" width="16" height="16" fill="red"/></defs>
         <use href="#r"><set attributeName="href" to="denied.svg#r" begin="1s" dur="1s"/></use>
       </svg>)svg",
-                                    warnings, parser::SVGParser::Options(), std::move(settings));
+                                         warnings, std::move(settings), parseFile);
     ASSERT_THAT(parsed, NoParseError());
     auto& document = parsed.result();
     bool requestExpected = false;

@@ -118,7 +118,7 @@ TextEngine& getPreparedTextEngine(EntityHandle handle) {
     TextEngine::installFontMetricsProvider(registry, *textEngine);
   }
 
-  ParseWarningSink warningSink;
+  ParseWarningSink warningSink = ParseWarningSink::Disabled();
   textEngine->prepareForElement(handle, warningSink);
   return *textEngine;
 }

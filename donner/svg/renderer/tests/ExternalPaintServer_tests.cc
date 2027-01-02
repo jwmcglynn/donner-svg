@@ -31,6 +31,7 @@
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/tests/RendererTestBackend.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
+#include "donner/svg/tests/ParserTestUtils.h"
 
 using testing::_;
 using testing::AllOf;
@@ -497,7 +498,7 @@ TEST(ExternalPaintServerTests, ParsesEqualUrlsOnce) {
 }
 
 /// Every frame looks up all gradients of a document, but the document is only admitted and prepared
-/// again when it changes. An application can change it, because its parser returned it.
+/// again when it changes.
 TEST(ExternalPaintServerTests, PreparesAnUnchangedDocumentOnce) {
   constexpr int kGradients = 16;
   std::string file;
@@ -521,9 +522,9 @@ TEST(ExternalPaintServerTests, PreparesAnUnchangedDocumentOnce) {
   const auto family = std::make_shared<components::DocumentResourceFamilyBudget>();
   SVGDocument::Settings settings;
   settings.resourceFamilyBudget = family;
-  settings.svgParseCallback = [&parsedDocument, family](
-                                  const std::vector<uint8_t>& bytes,
-                                  ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
+  const SvgFileParser parseFile =
+      [&parsedDocument, family](const std::vector<uint8_t>& bytes,
+                                ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
     SVGDocument::Settings childSettings;
     childSettings.processingMode = ProcessingMode::SecureStatic;
     childSettings.resourceFamilyBudget = family;
@@ -536,9 +537,12 @@ TEST(ExternalPaintServerTests, PreparesAnUnchangedDocumentOnce) {
     parsedDocument = parsed.result();
     return parsedDocument->handle();
   };
-  SVGDocument document =
-      Parse(Host(rects([&](const std::string& id) { return PaintUrl(file, id); }, 30)),
-            std::move(settings));
+  ParseWarningSink parseWarnings;
+  auto parsed = ParseSvgWithFileParser(
+      Host(rects([&](const std::string& id) { return PaintUrl(file, id); }, 30)), parseWarnings,
+      std::move(settings), parseFile);
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed).result();
   const auto preparations = [&]() {
     const DocumentReadAccess access = parsedDocument->readAccess();
     return access.registry().ctx().get<components::RenderTreeState>().counters.fullRebuilds;
@@ -768,75 +772,6 @@ TEST(ExternalPaintServerTests, DrawsADocumentThatOtherThreadsUse) {
   SVGDocument document = Parse(Host(content + PaintUrl(gradient) + "\"/>"));
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
   ExpectDraws(document, gradient + content + "url(#g)\"/>", "concurrent");
-}
-
-/// The parser of an application runs only while the document is not locked.
-TEST(ExternalPaintServerTests, UsesTheParserOfTheApplicationUnlessTheDocumentIsLocked) {
-  const std::string gradient = Linear("red", "blue");
-  const std::string content = "<rect width=\"32\" height=\"32\" fill=\"";
-  for (const ThreadingMode mode : {ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom}) {
-    if (!kThreadingEnabled && mode == ThreadingMode::ConcurrentDom) {
-      continue;
-    }
-    const bool locked = mode == ThreadingMode::ConcurrentDom;
-    SCOPED_TRACE(testing::Message() << "locked " << locked);
-    int calls = 0;
-    const auto family = std::make_shared<components::DocumentResourceFamilyBudget>();
-    SVGDocument::Settings settings;
-    settings.resourceFamilyBudget = family;
-    settings.svgParseCallback =
-        [&calls, family](const std::vector<uint8_t>& bytes,
-                         ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
-      ++calls;
-      SVGDocument::Settings childSettings;
-      childSettings.processingMode = ProcessingMode::SecureStatic;
-      childSettings.resourceFamilyBudget = family;
-      auto parsed =
-          parser::SVGParser::ParseSVG(std::string(bytes.begin(), bytes.end()), warnings,
-                                      parser::SVGParser::Options(), std::move(childSettings));
-      return parsed.hasError() ? std::nullopt : std::make_optional(parsed.result().handle());
-    };
-    SVGDocument document =
-        Parse(Host(content + PaintUrl(gradient) + " lime\"/>"), std::move(settings));
-    document.setThreadingMode(mode);
-    ParseWarningSink warnings;
-    Renderer renderer;
-    renderer.draw(document, warnings);
-    CompareBitmapToBitmap(
-        renderer.takeSnapshot(),
-        DrawHost(locked ? content + "lime\"/>" : gradient + content + "url(#g)\"/>"),
-        "external_paint_application_parser", PixelmatchIdentityParams());
-    EXPECT_EQ(calls, locked ? 0 : 1);
-    EXPECT_THAT(warnings.warnings(), SizeIs(locked ? 1 : 0));
-  }
-}
-
-/// SVG 2 requires secure static mode for a document that a style property references.
-TEST(ExternalPaintServerTests, RefusesAParserThatIsNotSecureStatic) {
-  const auto family = std::make_shared<components::DocumentResourceFamilyBudget>();
-  SVGDocument::Settings settings;
-  settings.resourceFamilyBudget = family;
-  settings.svgParseCallback = [family](
-                                  const std::vector<uint8_t>& bytes,
-                                  ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
-    SVGDocument::Settings childSettings;
-    childSettings.processingMode = ProcessingMode::SecureAnimated;
-    childSettings.resourceFamilyBudget = family;
-    auto parsed =
-        parser::SVGParser::ParseSVG(std::string(bytes.begin(), bytes.end()), warnings,
-                                    parser::SVGParser::Options(), std::move(childSettings));
-    return parsed.hasError() ? std::nullopt : std::make_optional(parsed.result().handle());
-  };
-  SVGDocument document = Parse(Host("<rect width=\"32\" height=\"32\" fill=\"" +
-                                    PaintUrl(Linear("red", "blue")) + " lime\"/>"),
-                               std::move(settings));
-  ParseWarningSink warnings;
-  Renderer renderer;
-  renderer.draw(document, warnings);
-  CompareBitmapToBitmap(renderer.takeSnapshot(),
-                        DrawHost("<rect width=\"32\" height=\"32\" fill=\"lime\"/>"),
-                        "external_paint_not_secure", PixelmatchIdentityParams());
-  EXPECT_THAT(warnings.warnings(), SizeIs(1));
 }
 
 /// `feImage` draws its element after the render tree is complete, unless the element is in the

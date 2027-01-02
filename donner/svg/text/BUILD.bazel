@@ -582,6 +582,7 @@ donner_cc_test(
     variant_neutral = "text_full",
     srcs = [
         "tests/HarfBuzzThreading_tests.cc",
+        "tests/NonSpacing_tests.cc",
         "tests/TextBackendFullBitmap_tests.cc",
         "tests/TextBackendFullVariation_tests.cc",
         "tests/VariableFontTestUtils.h",

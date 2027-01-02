@@ -21,6 +21,7 @@
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/svg/SVGAnimateElement.h"
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/SVGGElement.h"
 #include "donner/svg/SVGMPathElement.h"
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/animation/AnimationSystem.h"
@@ -479,6 +480,38 @@ TEST(SVGAnimationElementTests, TargetElementMustBeSvg) {
     <rect><set id="reference" href="#foreign"/></rect>)");
   EXPECT_THAT(TargetId(AnimationById(document, "#child")), Eq(std::nullopt));
   EXPECT_THAT(TargetId(AnimationById(document, "#reference")), Eq(std::nullopt));
+}
+
+/// An animation can run if at most 4096 elements lead from it to the root. Whether its ancestors
+/// were asked before makes no difference.
+TEST(SVGAnimationElementTests, DepthLimitDoesNotDependOnTheOrder) {
+  SVGDocument document;
+  SVGElement parent = SVGGElement::Create(document);
+  for (int depth = 2; depth <= 4095; ++depth) {
+    SVGElement child = SVGGElement::Create(document);
+    parent.appendChild(child);
+    parent = child;
+  }
+  SVGElement atLimit = SVGAnimateElement::Create(document);
+  parent.appendChild(atLimit);
+  SVGElement group = SVGGElement::Create(document);
+  parent.appendChild(group);
+  SVGElement overLimit = SVGAnimateElement::Create(document);
+  group.appendChild(overLimit);
+
+  for (const bool deepestFirst : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "deepestFirst=" << deepestFirst);
+    components::SvgNamespaceResults results;
+    const auto canRun = [&](const SVGElement& animation) {
+      return components::CanAnimationRun(document.registry(), animation.entityHandle().entity(),
+                                         results);
+    };
+    if (deepestFirst) {
+      EXPECT_THAT(canRun(overLimit), Eq(false));
+    }
+    EXPECT_THAT(canRun(atLimit), Eq(true));
+    EXPECT_THAT(canRun(overLimit), Eq(false));
+  }
 }
 
 /// @test Secure static documents do not animate, and secure animated ones only run authored times.

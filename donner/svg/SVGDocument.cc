@@ -1854,9 +1854,6 @@ SVGDocument::SVGDocument(SVGDocumentHandle documentState, Settings settings,
       registry.ctx().emplace<components::ResourceManagerContext>(registry);
   resourceCtx.setResourceLoader(std::move(settings.resourceLoader));
   resourceCtx.setProcessingMode(settings.processingMode);
-  if (settings.svgParseCallback) {
-    resourceCtx.setSvgParseCallback(std::move(settings.svgParseCallback));
-  }
 
   registry.ctx().emplace<xml::components::XMLNamespaceContext>(registry);
   ensureTreeModelHooks(registry);

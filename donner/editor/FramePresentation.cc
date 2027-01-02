@@ -602,6 +602,7 @@ void FramePresentation::projectSelectionGeometry() {
     const auto source = selectionCapture_->pose(object.entity);
     const auto chosen = FindPose(overrides_, object.entity);
     auto geometry = object.chrome;
+    auto paintBounds = object.selectionPaintBoundsDoc;
     if (source.has_value()) {
       poses_.push_back(chosen.value_or(*source));
       if (chosen.has_value()) {
@@ -610,10 +611,15 @@ void FramePresentation::projectSelectionGeometry() {
         if (presentedDocumentFromCapturedDocument.has_value()) {
           geometry = OverlayRenderer::projectSelectionSnapshot(
               std::move(geometry), *presentedDocumentFromCapturedDocument);
+          for (Box2d& box : paintBounds) {
+            box = presentedDocumentFromCapturedDocument->transformBox(box);
+          }
         }
       }
     }
     AppendChrome(chrome_, std::move(geometry));
+    selectionPaintBounds_.insert(selectionPaintBounds_.end(), paintBounds.begin(),
+                                 paintBounds.end());
   }
 }
 
@@ -662,6 +668,7 @@ bool FramePresentation::finishChrome(const FramePresentationInput& input,
                                      const FramePresentation* previous) {
   if (!hasSelectionGeometry_) {
     ClearSelectionGeometry(chrome_);
+    selectionPaintBounds_.clear();
   }
   applyLivePathReplacement(input);
   applyCapturedAdornments(input);
@@ -734,6 +741,7 @@ void FramePresentation::applyLivePathReplacement(const FramePresentationInput& i
   replacementPaint_.emplace();
   replacementPaint_->livePathPreview = replacementChrome->livePathPreview;
   chrome_ = std::move(*replacementChrome);
+  selectionPaintBounds_ = object.selectionPaintBoundsDoc;
   chrome_.livePathPreview.reset();
   poses_ = replacement->poses();
   hasSelectionGeometry_ = true;
@@ -808,6 +816,7 @@ void FramePresentation::applyDetail(SelectionChromeDetail detail) {
   if (detail == SelectionChromeDetail::Hidden) {
     ClearSelectionGeometry(chrome_);
     selectionBounds_.clear();
+    selectionPaintBounds_.clear();
     return;
   }
   if (detail != SelectionChromeDetail::Complete &&

@@ -216,6 +216,10 @@ public:
   [[nodiscard]] const std::vector<Box2d>& selectionBounds() const UTILS_LIFETIME_BOUND {
     return selectionBounds_;
   }
+  /// The selected bounds with strokes included, for presses on the selection.
+  [[nodiscard]] const std::vector<Box2d>& selectionPaintBounds() const UTILS_LIFETIME_BOUND {
+    return selectionPaintBounds_;
+  }
   /// Whether selection geometry belongs to this frame's selected object set.
   [[nodiscard]] bool hasSelectionGeometry() const { return hasSelectionGeometry_; }
   /**
@@ -241,10 +245,24 @@ public:
   }
 
   /// Resolve a screen point for preview dispatch, including instantiated descendants.
+  /// @param point Screen position in logical pixels.
   std::optional<svg::DonnerController::PointerTarget> pointerEventTargetAt(
       const Vector2d& point) const {
+    return pointerEventTargetAtDocumentPoint(viewport_.screenToDocument(point));
+  }
+
+  /// Resolve a point in the document for preview dispatch, as \ref pointerEventTargetAt does.
+  /// @param documentPoint Position in the document.
+  std::optional<svg::DonnerController::PointerTarget> pointerEventTargetAtDocumentPoint(
+      const Vector2d& documentPoint) const {
     const auto snapshot = rasterCapture_ ? rasterCapture_->pointerTargets() : nullptr;
-    return snapshot ? snapshot->pointerTargetAt(viewport_.screenToDocument(point)) : std::nullopt;
+    return snapshot ? snapshot->pointerTargetAt(documentPoint) : std::nullopt;
+  }
+
+  /// Whether this frame can resolve pointer targets. Only frames that were rendered for Preview
+  /// can.
+  [[nodiscard]] bool hasPointerTargets() const {
+    return rasterCapture_ != nullptr && rasterCapture_->pointerTargets() != nullptr;
   }
 
 private:
@@ -292,6 +310,7 @@ private:
   std::vector<PresentationPose> overrides_;
   SelectionChromeSnapshot chrome_;
   std::vector<Box2d> selectionBounds_;
+  std::vector<Box2d> selectionPaintBounds_;
   std::optional<SelectionChromeSnapshot> replacementPaint_;
   std::shared_ptr<const CapturedPresentation> livePathCapture_;
   std::optional<Entity>
