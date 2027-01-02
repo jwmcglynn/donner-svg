@@ -538,7 +538,7 @@ DonnerController::occurrenceGeometries(const SVGGraphicsElement& use,
 }
 
 std::vector<std::optional<Box2d>> DonnerController::occurrenceWorldBounds(
-    const SVGGraphicsElement& use, std::span<const SVGElement> elements) {
+    const SVGGraphicsElement& use, std::span<const SVGElement> elements, bool includeStroke) {
   const auto access = document_.writeAccess();
   Registry& registry = access.registry();
   if (use.unsafeEntityHandle().registry() != &registry) {
@@ -552,11 +552,11 @@ std::vector<std::optional<Box2d>> DonnerController::occurrenceWorldBounds(
                                 : Entity(entt::null));
   }
   return components::RenderingContext(registry).useContentWorldBounds(
-      use.unsafeEntityHandle().entity(), lightEntities);
+      use.unsafeEntityHandle().entity(), lightEntities, includeStroke);
 }
 
 std::vector<std::optional<Box2d>> DonnerController::sharedOccurrenceWorldBounds(
-    const SVGGraphicsElement& use, std::span<const SVGElement> elements) {
+    const SVGGraphicsElement& use, std::span<const SVGElement> elements, bool includeStroke) {
   const auto access = document_.writeAccess();
   Registry& registry = access.registry();
   if (use.unsafeEntityHandle().registry() != &registry) {
@@ -570,7 +570,7 @@ std::vector<std::optional<Box2d>> DonnerController::sharedOccurrenceWorldBounds(
                                 : Entity(entt::null));
   }
   return components::RenderingContext(registry).sharedUseContentWorldBounds(
-      use.unsafeEntityHandle().entity(), lightEntities);
+      use.unsafeEntityHandle().entity(), lightEntities, includeStroke);
 }
 
 std::optional<DonnerController::LinkHit> DonnerController::hitTestLink(const Vector2d& point) {

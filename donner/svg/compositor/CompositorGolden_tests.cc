@@ -47,6 +47,7 @@
 #include "donner/svg/renderer/tests/RendererTestBackend.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
 #include "donner/svg/source/SourceView.h"
+#include "donner/svg/tests/ParserTestUtils.h"
 
 namespace donner::svg::compositor {
 
@@ -151,8 +152,9 @@ SVGDocument MakeVerificationDocument() {
     </filter></defs><rect id="target" width="2" height="2" filter="url(#f)"/></svg>)svg";
   SVGDocument::Settings settings;
   settings.resourceLoader = std::make_unique<VerificationResourceLoader>();
-  settings.svgParseCallback = [](const std::vector<uint8_t>& bytes,
-                                 ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
+  const SvgFileParser parseFile =
+      [](const std::vector<uint8_t>& bytes,
+         ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
     SVGDocument::Settings nested;
     nested.resourceLoader = std::make_unique<VerificationResourceLoader>();
     const std::string_view source(reinterpret_cast<const char*>(bytes.data()), bytes.size());
@@ -164,8 +166,7 @@ SVGDocument MakeVerificationDocument() {
     return parsed.result().handle();
   };
   ParseWarningSink warnings;
-  auto parsed = parser::SVGParser::ParseSVG(source, warnings, parser::SVGParser::Options(),
-                                            std::move(settings));
+  auto parsed = ParseSvgWithFileParser(source, warnings, std::move(settings), parseFile);
   EXPECT_FALSE(parsed.hasError());
   return std::move(parsed.result());
 }
@@ -9679,15 +9680,6 @@ public:
 SVGDocument ParseWithSprites(std::string_view source) {
   SVGDocument::Settings settings;
   settings.resourceLoader = std::make_unique<SpriteResourceLoader>();
-  settings.svgParseCallback = [](const std::vector<uint8_t>& bytes,
-                                 ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
-    const std::string_view nested(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-    auto parsed = parser::SVGParser::ParseSVG(nested, warnings);
-    if (parsed.hasError()) {
-      return std::nullopt;
-    }
-    return parsed.result().handle();
-  };
   ParseWarningSink warnings;
   auto parsed = parser::SVGParser::ParseSVG(source, warnings, parser::SVGParser::Options(),
                                             std::move(settings));
