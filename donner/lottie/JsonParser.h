@@ -63,6 +63,21 @@ inline std::ostream& operator<<(std::ostream& os, JsonError::Code code) {
   return os << "Unknown";
 }
 
+/// Whether \p code says that an input goes over one of the \ref JsonLimits. All others are errors
+/// in the input.
+constexpr bool IsLimit(JsonError::Code code) {
+  switch (code) {
+    case JsonError::Code::InputTooLarge:
+    case JsonError::Code::NestingTooDeep:
+    case JsonError::Code::TooManyNodes:
+    case JsonError::Code::StringTooLong:
+    case JsonError::Code::TotalStringsTooLarge:
+    case JsonError::Code::TooManyObjectMembers:
+    case JsonError::Code::TooManyArrayElements: return true;
+    default: return false;
+  }
+}
+
 /// Result returned by \ref ParseJson.
 using JsonResult = std::variant<JsonValue, JsonError>;
 

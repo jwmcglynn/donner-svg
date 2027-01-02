@@ -477,7 +477,7 @@ void CompositorController::prepareColdFilterOnlyPromotion(Registry& registry) {
   if (documentPrepared_ || config_.mandatoryHintScope != MandatoryHintScope::FilterOnly) {
     return;
   }
-  ParseWarningSink warningSink;
+  ParseWarningSink warningSink = ParseWarningSink::Disabled();
   RendererUtils::prepareDocumentForRendering(document(), /*verbose=*/false, warningSink,
                                              renderer_.get().preparationScheduler());
   documentPrepared_ = true;
@@ -2933,7 +2933,7 @@ void CompositorController::prepareDocumentIfNeeded(Registry& registry, bool prep
   if (preparedThisFrame) {
     return;
   }
-  ParseWarningSink warningSink;
+  ParseWarningSink warningSink = ParseWarningSink::Disabled();
   {
     ZoneScopedN("Compositor::prepareDocumentForRendering");
     RendererUtils::prepareDocumentForRendering(document(), /*verbose=*/false, warningSink,
@@ -2958,7 +2958,7 @@ bool CompositorController::tryPrepareDirectFirstFrame(Registry& registry,
   }
   if (documentPrepared_ && *documentNeedsPrepare) {
     ZoneScopedN("Compositor::prepareDocumentForRendering");
-    ParseWarningSink warningSink;
+    ParseWarningSink warningSink = ParseWarningSink::Disabled();
     const bool completed = RendererUtils::prepareDocumentForRenderingInterruptibly(
         document(), /*verbose=*/false, warningSink, [this]() { return isCancelled(); },
         renderer_.get().preparationScheduler());
