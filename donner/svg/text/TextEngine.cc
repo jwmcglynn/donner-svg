@@ -8520,14 +8520,23 @@ private:
     }
   }
 
-  /// Whether the character at \p byte is in one of the \ref unsearchedClusters_ and needs a glyph.
+  /// Whether \p byte is in one of the \ref unsearchedClusters_, and a character from there to the end
+  /// of that range needs a glyph.
   bool isUnsearched(size_t byte) const {
     const auto next =
         std::ranges::upper_bound(unsearchedClusters_, byte, {}, &ChunkRange::byteStart);
     if (next == unsearchedClusters_.begin() || byte >= std::prev(next)->byteEnd) {
       return false;
     }
-    return !IsClusterJoiner(decodeUtf8(text_, byte));
+    // INVARIANT: Look past joiners. The glyphs of a cluster with several faces all name its first
+    // byte, which can be a joiner although the missing glyph is a later character.
+    const size_t end = std::prev(next)->byteEnd;
+    while (byte < end) {
+      if (!IsClusterJoiner(decodeUtf8(text_, byte))) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// Adds \p item to \p items, or extends the last one when both are drawn together.
