@@ -2,6 +2,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
@@ -23,6 +24,18 @@ namespace donner::svg {
 
 namespace {
 
+/// Prints the \p expectation that does not hold, with the \p file it is about if any, then aborts.
+[[noreturn]] void FuzzInvariantFailed(const char* expectation, const char* file = "") {
+  std::fprintf(stderr, "image loader fuzzer: expected %s %s\n", expectation, file);
+  std::abort();
+}
+
+/// A corpus file that the image loader must decode.
+struct ValidSeed {
+  const char* path;            ///< Runfiles path of the file.
+  std::vector<uint8_t> bytes;  ///< Content of the file.
+};
+
 /// Resource loader that returns the fuzz input verbatim for any URL. This is used to feed raw
 /// bytes directly into the raster image decoders (Donner's own and libwebp), which are
 /// the highest-risk untrusted input surfaces in this directory.
@@ -41,9 +54,9 @@ private:
 
 /// Loads the valid GIF and JPEG corpus files once so the fuzzer aborts if any of them is refused
 /// instead of decoded by `ImageLoader`.
-const std::vector<std::vector<uint8_t>>& ValidGifAndJpegSeeds() {
-  static const std::vector<std::vector<uint8_t>> seeds = [] {
-    static constexpr std::array<std::string_view, 8> kSeedPaths = {
+const std::vector<ValidSeed>& ValidGifAndJpegSeeds() {
+  static const std::vector<ValidSeed> seeds = [] {
+    static constexpr std::array<const char*, 8> kSeedPaths = {
         "donner/svg/resources/tests/image_loader_corpus/valid-15x13-baseline-444.jpg",
         "donner/svg/resources/tests/image_loader_corpus/valid-16x12-baseline-gray.jpg",
         "donner/svg/resources/tests/image_loader_corpus/valid-16x16-baseline-420-restart.jpg",
@@ -53,17 +66,17 @@ const std::vector<std::vector<uint8_t>>& ValidGifAndJpegSeeds() {
         "donner/svg/resources/tests/image_loader_corpus/valid-animated-disposals.gif",
         "donner/svg/resources/tests/image_loader_corpus/valid-animated-interlaced.gif",
     };
-    std::vector<std::vector<uint8_t>> loaded;
+    std::vector<ValidSeed> loaded;
     loaded.reserve(kSeedPaths.size());
-    for (const std::string_view relPath : kSeedPaths) {
-      const std::string path = Runfiles::instance().Rlocation(std::string(relPath));
+    for (const char* relPath : kSeedPaths) {
+      const std::string path = Runfiles::instance().Rlocation(relPath);
       std::ifstream file(path, std::ios::binary);
       std::vector<uint8_t> content((std::istreambuf_iterator<char>(file)),
                                    std::istreambuf_iterator<char>());
       if (content.empty()) {
-        std::abort();
+        FuzzInvariantFailed("to read", relPath);
       }
-      loaded.push_back(std::move(content));
+      loaded.push_back({relPath, std::move(content)});
     }
     return loaded;
   }();
@@ -75,11 +88,10 @@ void CheckValidCorpusSeedDecoded(std::span<const uint8_t> rawInput, bool decoded
   if (decoded) {
     return;
   }
-  const auto& seeds = ValidGifAndJpegSeeds();
-  if (std::ranges::any_of(seeds, [&](const std::vector<uint8_t>& seed) {
-        return std::ranges::equal(rawInput, seed);
-      })) {
-    std::abort();
+  for (const ValidSeed& seed : ValidGifAndJpegSeeds()) {
+    if (std::ranges::equal(rawInput, seed.bytes)) {
+      FuzzInvariantFailed("to decode", seed.path);
+    }
   }
 }
 
@@ -90,12 +102,12 @@ void DecodeEveryFrame(const ImageAnimation& animation, std::size_t canvasBytes) 
   const std::unique_ptr<ImageFrameDecoder> decoder =
       animation.createDecoder([canvasBytes](std::size_t bytes) {
         if (bytes > canvasBytes * 2u + canvasBytes / 4u) {
-          std::abort();
+          FuzzInvariantFailed("to retain at most two canvases and one byte per pixel");
         }
         return true;
       });
   if (decoder == nullptr) {
-    std::abort();
+    FuzzInvariantFailed("a decoder for each admitted animation");
   }
   for (int pass = 0; pass < 2; ++pass) {
     std::size_t frames = 0;
@@ -103,7 +115,7 @@ void DecodeEveryFrame(const ImageAnimation& animation, std::size_t canvasBytes) 
       ++frames;
       if (decoder->canvas().size() != canvasBytes || frames > animation.frameCount() ||
           decoder->decodedBytesForTesting() != std::uint64_t{frames} * canvasBytes) {
-        std::abort();
+        FuzzInvariantFailed("each frame to fill one canvas, and no more frames than admitted");
       }
     }
     decoder->restart();
@@ -124,7 +136,7 @@ void ExerciseGifAnimation(const std::vector<uint8_t>& bytes, std::size_t fuzzCan
   if (animation->frames().size() > gifLimits.maxFrames ||
       animation->totalDurationMs() > gifLimits.maxTotalDurationMs ||
       animation->decodedBytesPerPass() > gifLimits.maxDecodedBytesPerPass) {
-    std::abort();
+    FuzzInvariantFailed("an admitted GIF animation to stay within its limits");
   }
   const std::uint64_t canvasBytes =
       std::uint64_t(animation->size().x) * std::uint64_t(animation->size().y) * 4u;
@@ -185,7 +197,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     const ImageResource& image = std::get<ImageResource>(result);
     if (image.data.size() > maximumDecodedImageSize || !canAccountInput ||
         remainingResourceBytes != maximumDecodedImageSize - image.data.size()) {
-      std::abort();
+      FuzzInvariantFailed("a decoded image to stay within the budget and to be charged to it");
     }
     // The GIF index is also checked below, against limits of its own.
     if (image.animation != nullptr &&

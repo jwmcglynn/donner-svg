@@ -2,6 +2,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
@@ -39,7 +40,9 @@ private:
   std::size_t bitOffset_ = 0;
 };
 
-[[noreturn]] void FuzzInvariantFailed() {
+/// Prints the \p expectation that does not hold, then aborts.
+[[noreturn]] void FuzzInvariantFailed(const char* expectation) {
+  std::fprintf(stderr, "xml tokenizer fuzzer: expected %s\n", expectation);
   std::abort();
 }
 
@@ -52,7 +55,7 @@ const std::string& BasicSvgSeed() {
     std::ifstream file(path, std::ios::binary);
     std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     if (content.empty()) {
-      FuzzInvariantFailed();
+      FuzzInvariantFailed("to read xml_tokenizer_corpus/basic.svg");
     }
     return content;
   }();
@@ -69,7 +72,7 @@ void CheckBasicSvgTokenized(std::string_view fullInput, std::string_view source,
   if (source != fullInput || !firstToken.has_value() ||
       firstToken->type != XMLTokenType::XmlDeclaration || firstToken->range.start.offset != 0 ||
       firstToken->text(source) != "<?xml version=\"1.0\"?>") {
-    FuzzInvariantFailed();
+    FuzzInvariantFailed("the first token of basic.svg to be its XML declaration at offset 0");
   }
 }
 
@@ -84,17 +87,18 @@ std::string_view PickAttributeName(BitStream& bits) {
 std::string_view CheckTokenBounds(const XMLToken& token, std::string_view source,
                                   std::size_t& previousEnd) {
   if (!token.range.start.offset || !token.range.end.offset) {
-    FuzzInvariantFailed();
+    FuzzInvariantFailed("each token to have a start and an end offset");
   }
   const std::size_t start = token.range.start.offset.value();
   const std::size_t end = token.range.end.offset.value();
   if (start > end || start != previousEnd || end > source.size()) {
-    FuzzInvariantFailed();
+    FuzzInvariantFailed(
+        "each token to start at the end of the one before and to end in the source");
   }
   previousEnd = end;
   const std::string_view text = token.text(source);
   if (text.size() != end - start) {
-    FuzzInvariantFailed();
+    FuzzInvariantFailed("the text of a token to be as long as its range");
   }
   return text;
 }
@@ -156,7 +160,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     }
   });
   if (previousEnd != source.size()) {
-    FuzzInvariantFailed();
+    FuzzInvariantFailed("the tokens to cover the whole source");
   }
   CheckBasicSvgTokenized(fullInput, source, firstToken);
 
