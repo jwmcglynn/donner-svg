@@ -98,7 +98,7 @@ std::vector<Box2d> PaintBounds(const svg::SVGElement& element, bool& bounded) {
   bounded = !HasUnmodelledPaint(element);
   for (const auto& geometry : CollectRenderableGeometry(element)) {
     bounded &= !HasUnboundedPaintEffect(geometry);
-    if (const auto box = GeometryWorldFrameBounds(geometry)) {
+    if (const auto box = GeometryWorldFrameBounds(geometry, BoundsCoverage::Paint)) {
       boxes.push_back(*box);
     }
   }
@@ -106,7 +106,7 @@ std::vector<Box2d> PaintBounds(const svg::SVGElement& element, bool& bounded) {
     bounded &= !HasUnboundedPaintEffect(text);
     if (const auto box = TextWorldInkBounds(text)) {
       Box2d coverage = *box;
-      if (const auto frame = TextWorldFrameBounds(text)) {
+      if (const auto frame = TextWorldFrameBounds(text, BoundsCoverage::Paint)) {
         coverage.addBox(*frame);
       }
       boxes.push_back(coverage);
@@ -379,14 +379,15 @@ bool CapturedPresentation::captureSelected(svg::SVGDocument& document,
       poses_.push_back(*capturedPose);
     }
     const std::array selected{element};
-    objects_.push_back(
-        Object{.entity = entity,
-               .chrome = OverlayRenderer::captureChromeSnapshot(
-                   selected, std::nullopt, Transform2d(), std::nullopt, {}, std::nullopt,
-                   SelectionChromeDetail::Complete, Transform2d(), std::nullopt, 1.0,
-                   livePath == std::optional(element) ? livePath : std::nullopt),
-               .pathBoundsCoverFrame = PathBoundsCoverFrame(element),
-               .paintBoundsDoc = paintBounds(entity)});
+    objects_.push_back(Object{
+        .entity = entity,
+        .chrome = OverlayRenderer::captureChromeSnapshot(
+            selected, std::nullopt, Transform2d(), std::nullopt, {}, std::nullopt,
+            SelectionChromeDetail::Complete, Transform2d(), std::nullopt, 1.0,
+            livePath == std::optional(element) ? livePath : std::nullopt),
+        .pathBoundsCoverFrame = PathBoundsCoverFrame(element),
+        .paintBoundsDoc = paintBounds(entity),
+        .selectionPaintBoundsDoc = SnapshotSelectionWorldBounds(selected, BoundsCoverage::Paint)});
   }
   for (const auto& element : selection) {
     for (auto parent = element.parentElement(); parent.has_value();

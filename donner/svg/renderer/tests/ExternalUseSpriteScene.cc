@@ -20,6 +20,7 @@
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/RendererImageIO.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
+#include "donner/svg/tests/ParserTestUtils.h"
 
 namespace donner::svg::tests {
 namespace {
@@ -100,10 +101,11 @@ std::optional<ExternalUseDocument> MakeExternalUseDocument(std::string_view host
   SVGDocument::Settings settings;
   settings.resourceFamilyBudget = family;
   settings.resourceLoader = std::make_unique<SingleResourceLoader>(std::move(resourceSource));
-  // Mirrors the parser's default external-document settings, retaining the handle.
-  settings.svgParseCallback = [resource, family, disableStyleCache](
-                                  const std::vector<uint8_t>& bytes,
-                                  ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
+  // Parses as Donner's own parser does, and keeps the handle.
+  const SvgFileParser parseFile =
+      [resource, family, disableStyleCache](
+          const std::vector<uint8_t>& bytes,
+          ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
     SVGDocument::Settings resourceSettings;
     resourceSettings.processingMode = ProcessingMode::SecureStatic;
     resourceSettings.resourceFamilyBudget = family;
@@ -121,8 +123,7 @@ std::optional<ExternalUseDocument> MakeExternalUseDocument(std::string_view host
     return *resource;
   };
   ParseWarningSink warnings = ParseWarningSink::Disabled();
-  auto parsed = parser::SVGParser::ParseSVG(hostSource, warnings, parser::SVGParser::Options(),
-                                            std::move(settings));
+  auto parsed = ParseSvgWithFileParser(hostSource, warnings, std::move(settings), parseFile);
   if (parsed.hasError()) {
     ADD_FAILURE() << "External-use host parse failed: " << parsed.error();
     return std::nullopt;

@@ -91,13 +91,10 @@ retained-memory limits.
 ### Scripts {#ThreatModelScripts}
 
 The `scripting` setting is on by default in Bazel modules that depend on Donner, and off in the CMake
-build and in Donner Tiny. It has no effect in WebAssembly, where the engine cannot limit the stack that
-the browser keeps for calls. Without it, a program that uses Donner contains no script engine. With
+build and in Donner Tiny. Without it, a program that uses Donner contains no script engine. With
 it, parsing a document runs the document's scripts, unless the application sets
 `SVGParser::Options::runScripts` to false. Scripts never run in the secure processing modes, in SVG
-images, or in the document that the user edits in the editor, whose Preview runs them in a copy. An
-application that parses SVG images itself, on another thread, has to set `runScripts` to false for
-them.
+images, or in the document that the user edits in the editor, whose Preview runs them in a copy.
 
 A script is as untrusted as the rest of the document. It gets the DOM of its own document and the
 JavaScript language, and nothing else: no files, network, processes, modules, real time, or other
@@ -119,6 +116,12 @@ These risks remain:
 - A script can set an address, for example of an image. The application's resource loader, if there is
   one, gets it like an address in the file, so it can carry data of the document. The same is true for
   a link that the user clicks, also in the editor's Preview.
+- In WebAssembly, browsers keep a second stack for calls, and the engine can only estimate its use from
+  the active calls. If a script overflows it, the browser stops the module. A larger
+  `scriptLimits.stackBytes` makes that possible. Nothing detects an overflow of the stack in linear
+  memory, so scripts do not run on a thread that has less than 256 KiB of it left. This does not
+  protect Donner's own work, such as parsing. Give a module the stack that the
+  [getting started page](getting_started.md) asks for.
 - A script controls the text of its errors. Escape it like any other text of the document.
 
 ### References and nested documents {#ThreatModelReferences}
@@ -179,6 +182,22 @@ Filter planning bounds graph nodes, primitive data, surface dimensions and area,
 and live intermediate memory. The default frame-memory ceiling is 128 MiB for WebAssembly and
 256 MiB for native rendering. New allocation and dispatch paths must check the applicable budget
 before work begins; a limit in a later rendering stage does not cover earlier work.
+
+### Limits and errors in masks {#ThreatModelMaskLimits}
+
+A mask that lacks a part because of a limit hides the element that it is applied to, because the part
+could have hidden the element. An error of the document is different: it has a defined result, and the
+mask shows that result. These cases are easy to confuse:
+
+- A `calc()` with more than 512 parts, or nested more than 64 deep, is an error. CSS Values and Units
+  treats such a calculation as invalid, so its declaration is ignored. CSS requires support for 32
+  parts and 32 levels.
+- A relative URL in a style sheet from a `data:` URL is an error, because such a sheet has no base
+  URL. A style sheet whose own URL is longer than 4,096 bytes is not loaded, which is a limit.
+- A file that uses itself through other files, without an end, reaches the limit of 64 loaded files,
+  so the `<use>` that is refused counts as a limit.
+- An event that a limit refused is not a part of the document. The document stays as it was before the
+  event.
 
 ## Editor boundaries {#ThreatModelEditor}
 
@@ -281,6 +300,37 @@ source archive. The affected members are intentionally omitted here to avoid red
 [issue #1422](https://github.com/jwmcglynn/donner/issues/1422) requires a clean intended-file
 inventory before publication. Archive readers reject absolute paths, traversal, duplicates,
 links, special files, excessive members, and excessive expanded bytes.
+
+### Parts that a limit refused {#ThreatModelLostParts}
+
+A document that exceeds a limit is still drawn, without the part that the limit refused. That part
+can be an element, its attributes or style values, or its animation. The warnings of the parser and
+of `Renderer::draw` tell which limit was reached; see [Render-time
+warnings](#ParserDiagnosticsRenderTime).
+
+**Inside a mask** the lost part could have hidden something. The mask therefore hides the element
+that it is applied to. This also covers what the content of the mask uses, such as gradients,
+patterns, clip paths and filters. When the document is within the limits again, the element is back.
+
+**Outside masks** an element stays visible and has the values that it would have without the lost
+ones. A lost `fill` rule, for example, leaves the element black, and an element without its animation
+stays at its place. The drawing can therefore differ from what the document asks for. Hiding such an
+element would lose more content than it protects.
+
+If the lost part belongs to the box of an element, the box can be too small. What the box places can
+then be elsewhere:
+
+| What the box places | Result outside masks |
+| --- | --- |
+| A filter region | The element is drawn with the smaller region. |
+| A transform with `transform-box: fill-box` | The element is drawn where the smaller box puts it. |
+| A basic shape in the `clip-path` of a `<clipPath>` | The clipped element is drawn with that shape. |
+| A gradient or pattern with `objectBoundingBox` units that the content of a `<use>` takes from it with `context-fill` or `context-stroke` | The content is drawn with the paint where the smaller box puts it. |
+| The element's own clip path or mask | The element is hidden. |
+
+An element is also hidden if its clip path or mask itself is lost, because either could have hidden
+all of it. The same is true if no value of its style could be kept, so that it is not known whether it
+had one.
 
 ## Refusal and recovery {#ThreatModelRecovery}
 

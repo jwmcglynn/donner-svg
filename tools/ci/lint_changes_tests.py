@@ -183,17 +183,36 @@ class LintChangesTest(unittest.TestCase):
         self.assertIn("Check retained source exemptions", phases)
         self.assertEqual(list(lint.commands([], self.base)), [])
 
+    def test_changed_or_deleted_test_source_checks_fixed_waits(self):
+        command = [sys.executable, "build_defs/check_fixed_waits.py", "--base-ref", self.base]
+        for path in ("build_defs/check_fixed_waits.py", "donner/base/tests/Deleted_tests.cc",
+                     "donner/editor/wasm/tests/helper.mjs", "tools/example_tests.py"):
+            with self.subTest(path=path), mock.patch.dict(os.environ, {"GITHUB_REF": ""}):
+                checks = dict(lint.commands([path], self.base))
+                self.assertEqual(checks.get("Check fixed waits in tests"), command)
+        for ref, options in (("refs/heads/main", ["--mismatch-is-note"]),
+                             ("refs/pull/1/merge", []), ("refs/heads/feature", [])):
+            with self.subTest(ref=ref), mock.patch.dict(os.environ, {"GITHUB_REF": ref}):
+                checks = dict(lint.commands(["tools/example_tests.py"], self.base))
+                self.assertEqual(checks.get("Check fixed waits in tests"), command + options)
+        for path in ("donner/base/Path.cc", "docs/testing.md", "shared.txt"):
+            with self.subTest(path=path):
+                self.assertNotIn("Check fixed waits in tests",
+                                 dict(lint.commands([path], self.base)))
+
     def test_changed_non_cpp_source_in_governed_tree_runs_banned_patterns(self):
         Path("tools").mkdir(parents=True, exist_ok=True)
-        Path("tools/example.py").write_text("value = 1\n")
+        names = ["tools/example.cjs", "tools/example.mjs", "tools/example.py"]
+        for name in names:
+            Path(name).write_text("value = 1\n")
         git("config", "user.email", "tests@example.invalid")
         git("config", "user.name", "Test")
-        git("add", "tools/example.py")
-        git("commit", "-m", "add governed python file")
-        phases = dict(lint.commands(["tools/example.py"], self.head))
+        git("add", *names)
+        git("commit", "-m", "add governed files")
+        phases = dict(lint.commands(names, self.head))
         self.assertEqual(
             phases["Check changed non-C++ source for banned patterns"],
-            [sys.executable, "build_defs/check_banned_patterns.py", "--", "tools/example.py"],
+            [sys.executable, "build_defs/check_banned_patterns.py", "--", *names],
         )
 
 

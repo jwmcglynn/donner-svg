@@ -98,20 +98,30 @@ SANITIZER_VARIANT_PACKAGES = {
         test_names = ("css_cascade_renderer_options_tests",),
         shard_count = None,
     ),
-    "donner/editor/tests": struct(
-        sanitizers = ("tsan",),
-        test_names = (
-            "render_worker_tests",
-            "render_worker_compositing_tests",
-            "render_worker_e2e_tests",
-            "render_worker_coordinator_tests",
+    # The slow tests below have enough parts that each takes about half of its time limit or less on
+    # a normal day, so a busy machine does not end it. `render_worker_e2e_tests` needs five: with
+    # two, three or four, two of its longest cases run in the same part.
+    "donner/editor/tests": (
+        struct(
+            sanitizers = ("tsan",),
+            test_names = ("render_worker_tests", "render_worker_compositing_tests"),
+            shard_count = 2,
         ),
-        shard_count = 2,
+        struct(
+            sanitizers = ("tsan",),
+            test_names = ("render_worker_coordinator_tests",),
+            shard_count = 3,
+        ),
+        struct(
+            sanitizers = ("tsan",),
+            test_names = ("render_worker_e2e_tests",),
+            shard_count = 5,
+        ),
     ),
     "donner/svg/renderer/tests": struct(
         sanitizers = ("tsan",),
         test_names = ("renderer_options_tests",),
-        shard_count = None,
+        shard_count = 2,
     ),
     "donner/svg/resources": struct(
         sanitizers = ("tsan",),
@@ -130,11 +140,11 @@ SANITIZER_VARIANT_PACKAGES = {
             "svg_document_concurrency_tests",
             "svg_element_lifetime_tests",
         ),
-        shard_count = None,
+        shard_count = 2,
     ),
     "donner/svg/tool": struct(
         sanitizers = ("tsan",),
         test_names = ("donner_svg_tool_threads_tests",),
-        shard_count = None,
+        shard_count = 2,
     ),
 }

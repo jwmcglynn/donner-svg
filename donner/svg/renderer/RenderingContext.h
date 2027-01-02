@@ -13,6 +13,7 @@
 #include "donner/base/ParseDiagnostic.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Path.h"
+#include "donner/base/PathOps.h"
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
 #include "donner/css/MediaEnvironment.h"
@@ -136,6 +137,12 @@ public:
 private:
   std::size_t remaining_;
   std::size_t visitedCommands_ = 0;
+};
+
+/// The work that is left for one rectangle query, for all elements that it tests.
+struct RectQueryBudget {
+  StrokeHitBudget strokes = StrokeHitBudget::ForRectQuery();  ///< To build stroke outlines.
+  PathWorkBudget paths = PathWorkBudget();  ///< To compare fills and outlines with the rectangle.
 };
 
 /**
@@ -340,19 +347,22 @@ public:
   /// The reference source and the mapping from source document space to this instance.
   std::optional<std::pair<Entity, Transform2d>> useReference(Entity use);
 
-  /// Document-space bounds, including stroke, of an instantiated use's shadow content.
-  std::optional<Box2d> useWorldBounds(Entity use);
+  /// Document-space bounds of an instantiated use's shadow content, with or without its stroke.
+  std::optional<Box2d> useWorldBounds(Entity use, bool includeStroke = true);
 
   /// Bounds of other rendered occurrences of the same use definition.
   std::vector<Box2d> sharedUseWorldBounds(Entity use);
   std::vector<Transform2d> sharedUseTransforms(Entity use);
 
-  /// World bounds of authored elements as instantiated inside one `<use>` occurrence.
+  /// World bounds of authored elements as instantiated inside one `<use>` occurrence, with or
+  /// without their stroke.
   std::vector<std::optional<Box2d>> useContentWorldBounds(Entity use,
-                                                          std::span<const Entity> lightEntities);
-  /// Union requested light-DOM content separately in the active use and every shared occurrence.
+                                                          std::span<const Entity> lightEntities,
+                                                          bool includeStroke = true);
+  /// Union requested light-DOM content separately in the active use and every shared occurrence,
+  /// with or without its stroke.
   std::vector<std::optional<Box2d>> sharedUseContentWorldBounds(
-      Entity use, std::span<const Entity> lightEntities);
+      Entity use, std::span<const Entity> lightEntities, bool includeStroke = true);
 
   /// Find painted leaves of an instantiated use intersecting a document-space marquee.
   std::vector<Entity> findUseIntersections(Entity use, const Box2d& rect,
@@ -367,11 +377,12 @@ public:
    * @param rect Rectangle in the space that \p rectFromDocument maps to.
    * @param rectFromDocument Transform from document space to the space of \p rect.
    * @param match How the geometry has to lie relative to the rectangle.
-   * @param budget Outline work left for the query this call belongs to, see
-   *   \ref StrokeHitBudget::ForRectQuery.
+   * @param budget Work left for the query this call belongs to. When it is used up, elements are
+   *   judged by the bounds of their path segments. An element near the rectangle can then count as
+   *   intersecting it, and one that it encloses as not enclosed, but not the other way round.
    */
   bool matchesRect(Entity entity, const Box2d& rect, const Transform2d& rectFromDocument,
-                   RectMatch match, StrokeHitBudget& budget);
+                   RectMatch match, RectQueryBudget& budget);
 
   /// Light DOM counterparts of the hit's shadow ancestors, in event order.
   static std::vector<Entity> ShadowEventPath(const Registry& registry, Entity hit);

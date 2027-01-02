@@ -66,6 +66,7 @@
 #include "donner/svg/renderer/geode/GeodeFilterEngine.h"
 #include "donner/svg/renderer/geode/GeodeGlyphResidency.h"
 #include "donner/svg/renderer/geode/GeodeImagePipeline.h"
+#include "donner/svg/renderer/geode/GeodeOutlineTiles.h"
 #include "donner/svg/renderer/geode/GeodePathCacheComponent.h"
 #include "donner/svg/renderer/geode/GeodePathEncoder.h"
 #include "donner/svg/renderer/geode/GeodePerDevice.h"
@@ -7042,14 +7043,32 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return localFromDevice.transformBox(Box2d(-margin, size + margin));
   }
 
-  /// Area to build the dashes of a stroke for, or nullopt for all of them. Only a stroke with more
-  /// dashes than one outline may hold depends on the view. It gets the dashes around the view too,
-  /// so a small pan reuses the outline.
+  /// Most dashes of a stroke that is built without regard to the view, so that one band of the
+  /// encoded path can hold all of them: on a straight line, a dash has at most 16 curves in a band,
+  /// unless it is wider than 100 and has round caps. An outline that is over a limit of the encoder
+  /// anyway is drawn by \ref drawOutlineInTiles.
+  static constexpr std::size_t kMaximumDashesOutOfView =
+      geode::GeodePathEncoder::Limits{}.maximumCurvesPerBand / 16;
+  static_assert(kMaximumDashesOutOfView <= Path::kMaximumDashesPerSubpath);
+
+  /// Area to build the dashes of a stroke for, or nullopt for all of them. Only a stroke with so
+  /// many dashes that they could be too many for one outline, or for one band of the encoded path,
+  /// depends on the view. It gets the dashes around the view too, so a small pan reuses the
+  /// outline. If these are all of its dashes, the outline does not depend on the view, and every
+  /// `<use>` of the path shares it.
+  /// @param geometry Path to stroke.
   /// @param dashWorkUnits Result of \ref EstimateDashWorkUnits for the stroke.
-  [[nodiscard]] std::optional<Box2d> dashBoundsFor(std::size_t dashWorkUnits) const {
+  [[nodiscard]] std::optional<Box2d> dashBoundsFor(const Path& geometry,
+                                                   std::size_t dashWorkUnits) const {
     constexpr double kPanPadding = 0.5;
-    return dashWorkUnits > Path::kMaximumDashesPerSubpath ? localTargetBounds(kPanPadding)
-                                                          : std::nullopt;
+    if (dashWorkUnits <= kMaximumDashesOutOfView) {
+      return std::nullopt;
+    }
+    const std::optional<Box2d> area = localTargetBounds(kPanPadding);
+    const Box2d bounds = geometry.bounds();
+    const bool holdsAllDashes =
+        area.has_value() && area->contains(bounds.topLeft) && area->contains(bounds.bottomRight);
+    return holdsAllDashes ? std::nullopt : area;
   }
 
   /// Whether draws go to the coverage of an open mask, directly or through a layer in it.
@@ -7651,7 +7670,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     /// Points into the entity's cache slot on hit, or into
     /// `strokeScratchPath` on the no-entity fallback.
     const Path* strokedPath = nullptr;
-    /// Encode of `strokedPath`; set whenever `strokedPath` is, with or without a cache entry.
+    /// Encode of `strokedPath`; set whenever `strokedPath` is, with or without a cache entry. If
+    /// the encoder's limits rejected it, the stroke is drawn by \ref drawStrokeInTiles.
     const geode::EncodedPath* encoded = nullptr;
     /// True when both `strokedPath` and `encoded` live in the entity cache.
     bool persistent = false;
@@ -7746,7 +7766,10 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// out, as on the CPU renderer. Its bounds are the box of all points of the path. Each draw of
   /// the encode passes them to \ref refuseEncodedPathBeyondFloat, or a mask would not notice the
   /// loss.
-  std::optional<geode::EncodedPath> encodeGeometry(const Path& path, FillRule rule) {
+  /// @param splittable Whether the caller can draw \p path in parts: then an encode that the limits
+  ///   reject is returned with the bounds of the path, leaving the frame admitted.
+  std::optional<geode::EncodedPath> encodeGeometry(const Path& path, FillRule rule,
+                                                   bool splittable = false) {
     if (geometryBudget->rejected()) {
       return std::nullopt;
     }
@@ -7760,8 +7783,11 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     }
     geode::EncodedPath encoded = encodeAtDeviceTolerance(path, rule);
     if (encoded.rejected()) {
-      geometryBudget->reject();
-      return std::nullopt;
+      if (!splittable) {
+        geometryBudget->reject();
+        return std::nullopt;
+      }
+      encoded.pathBounds = path.bounds();
     }
     return encoded;
   }
@@ -7792,7 +7818,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   }
 
   /**
-   * Expands each glyph outline's stroke, skipping glyphs whose stroke is empty. Each expanded
+   * Expands each glyph outline's stroke, skipping glyphs whose stroke is empty. A glyph with very
+   * many dashes gets only those around the view, see \ref dashBoundsFor. Each expanded
    * outline's storage is charged to the frame geometry budget as it is produced, so a chunk is
    * never expanded past the budget before its strokes are encoded: once a charge fails, the frame
    * is rejected, nothing more is expanded, and no outlines are returned. Release the returned
@@ -7808,7 +7835,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       if (geometryBudget->rejected()) {
         break;
       }
-      Path stroked = buildStrokeOutline(glyph, style, strokeFlattenTolerance());
+      const std::size_t dashes = EstimateDashWorkUnits(glyph, style).value_or(0u);
+      Path stroked =
+          buildStrokeOutline(glyph, style, strokeFlattenTolerance(), dashBoundsFor(glyph, dashes));
       if (stroked.empty()) {
         continue;
       }
@@ -8254,12 +8283,26 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return groups;
   }
 
+  /// Draws one stroke outline of \ref drawTextStrokeOutlines, or its tiles if the encoder's limits
+  /// reject it. Tiles are encoded for each frame and take no retained shape.
+  template <typename DrawFn>
+  void drawTextStrokeOutline(const Path& outline, TextShapeCursor& shapes, const DrawFn& draw) {
+    if (const TextShape shape = textShape(shapes, outline, /*splittable=*/true);
+        shape.encoded != nullptr) {
+      draw(outline, shape);
+      return;
+    }
+    drawOutlineInTiles(outline, [&](const Path& part, const geode::EncodedPath& encoded) {
+      draw(part, TextShape{&encoded});
+    });
+  }
+
   /**
    * Draws the stroke outlines of one text chunk's glyphs, joining each group from
    * \ref textStrokeGroups into one NonZero shape, so a pixel where the strokes of touching glyphs
    * overlap is covered once. A group the encoder rejects is drawn outline by outline, so overlaps
    * inside it are painted twice, as when every glyph was its own shape. An outline that the
-   * encoder's limits reject on its own refuses the rest of the frame, as any path does.
+   * encoder's limits reject on its own is drawn by \ref drawOutlineInTiles.
    *
    * @param outlines Stroke outlines of the chunk's glyphs, in run order.
    * @param shapes The text draw's retained shapes, which each drawn shape takes the next of.
@@ -8270,8 +8313,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
                               const DrawFn& draw) {
     for (const std::vector<std::size_t>& group : textStrokeGroups(outlines)) {
       if (group.size() == 1) {
-        const Path& outline = outlines[group.front()];
-        draw(outline, textShape(shapes, outline));
+        drawTextStrokeOutline(outlines[group.front()], shapes, draw);
         continue;
       }
       PathBuilder builder;
@@ -8285,7 +8327,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         continue;
       }
       for (const std::size_t index : group) {
-        draw(outlines[index], textShape(shapes, outlines[index]));
+        drawTextStrokeOutline(outlines[index], shapes, draw);
       }
     }
   }
@@ -10314,7 +10356,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       if (!dashWorkUnits.has_value()) {
         return result;
       }
-      const std::optional<Box2d> dashBounds = dashBoundsFor(*dashWorkUnits);
+      const std::optional<Box2d> dashBounds = dashBoundsFor(geometry, *dashWorkUnits);
       bool leftOutDashes = false;
       Path stroked =
           buildStrokeOutline(geometry, strokeStyle, flattenTolerance, dashBounds, &leftOutDashes);
@@ -10322,7 +10364,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         return result;
       }
       const FillRule fillRule = FillRule::NonZero;
-      std::optional<geode::EncodedPath> encoded = encodeGeometry(stroked, fillRule);
+      std::optional<geode::EncodedPath> encoded =
+          encodeGeometry(stroked, fillRule, /*splittable=*/true);
       if (!encoded.has_value()) {
         return result;
       }
@@ -10354,14 +10397,14 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     if (!dashWorkUnits.has_value()) {
       return result;
     }
-    strokeScratchPath =
-        buildStrokeOutline(geometry, strokeStyle, flattenTolerance, dashBoundsFor(*dashWorkUnits));
+    strokeScratchPath = buildStrokeOutline(geometry, strokeStyle, flattenTolerance,
+                                           dashBoundsFor(geometry, *dashWorkUnits));
     if (strokeScratchPath.empty()) {
       return result;
     }
     result.strokedPath = &strokeScratchPath;
     result.fillRule = FillRule::NonZero;
-    strokeScratchEncode = encodeGeometry(strokeScratchPath, result.fillRule);
+    strokeScratchEncode = encodeGeometry(strokeScratchPath, result.fillRule, /*splittable=*/true);
     if (!strokeScratchEncode.has_value()) {
       return {};
     }
@@ -10880,6 +10923,78 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         warnedGradient = true;
       }
     }
+  }
+
+  /// Draws the outline of a stroke that the encoder's limits reject as a whole, in tiles that
+  /// share no pixel. If that takes too much work, only this stroke is left out, and it counts as a
+  /// refusal for the masks. The points that are encoded for nothing count for the frame.
+  /// @param outline Outline of the stroke in local space.
+  /// @param draw Paints a part of \p outline: called with the part and its encode.
+  template <typename DrawFn>
+  void drawOutlineInTiles(const Path& outline, const DrawFn& draw) {
+    // INVARIANT: An outline that does not fit in floats is left out, as on the CPU renderer, also
+    // if some of its parts fit.
+    if (geometryBudget->rejected() || boxPastFloat(outline).has_value()) {
+      return;
+    }
+    flushPendingBatch();
+    const geode::OutlineTiles tiles = geode::DivideOutline(
+        outline, deviceFromLocalTransform, targetSize(),
+        geode::FillCubicToleranceFor(deviceFromLocalTransform), pathEncoderLimits);
+    for (std::size_t i = 0; i < tiles.encodes; ++i) {
+      device->countPathEncode();
+    }
+    if (!geometryBudget->reserve(0u, outline.points().size() + tiles.rejectedPoints, 0u)) {
+      return;
+    }
+    if (!tiles.complete) {
+      ++counters.strokeOutlinesRefused;
+      cssMaskWorkBudget->recordRefusal();
+      return;
+    }
+    for (const geode::OutlineTile& tile : tiles.tiles) {
+      ClipStackEntry clip;
+      clip.pixelRect = tile.pixels;
+      clip.valid = true;
+      pushClipEntry(std::move(clip));
+      updateEncoderScissor();
+      draw(tile.outline, tile.encoded);
+      clipStack.pop_back();
+    }
+    updateEncoderScissor();
+  }
+
+  /// Draws the stroke of a shape by \ref drawOutlineInTiles with the current stroke paint, or with
+  /// the staged stroke pattern, which it consumes.
+  /// @param geometry Path that is stroked. A gradient maps to its bounds.
+  /// @param outline Outline of the stroke.
+  void drawStrokeInTiles(const Path& geometry, const Path& outline) {
+    const double opacity = paint.strokeOpacity;
+    if (patternStrokePaint.has_value()) {
+      drawOutlineInTiles(outline, [&](const Path& part, const geode::EncodedPath& encoded) {
+        syncTransform();
+        emitPatternFill(part, FillRule::NonZero, buildPatternPaint(*patternStrokePaint, opacity),
+                        &encoded, /*residentSlot=*/nullptr);
+      });
+      releasePatternPaintSlot(patternStrokePaint);
+      return;
+    }
+    // INVARIANT: A gradient is resolved once for all tiles, so its stops are charged once.
+    ResolvedGradientPaint gradient;
+    GradientStopCharge charge = gradientStopCharge();
+    if (const auto* ref = std::get_if<components::PaintResolvedReference>(&paint.stroke)) {
+      resolveGradient(*ref, geometry.bounds(), &outline, static_cast<float>(opacity),
+                      gradientStopScratch, charge, gradient);
+    } else if (const auto* inlineGradient =
+                   std::get_if<std::shared_ptr<const InlineGradient>>(&paint.stroke);
+               inlineGradient != nullptr && *inlineGradient != nullptr) {
+      resolveInlineGradient(**inlineGradient, outline, static_cast<float>(opacity),
+                            gradientStopScratch, charge, gradient);
+    }
+    drawOutlineInTiles(outline, [&](const Path& part, const geode::EncodedPath& encoded) {
+      drawPaintedPathAgainst(geometry, part, paint.stroke, opacity, FillRule::NonZero, &encoded,
+                             /*residentSlot=*/nullptr, /*gradientResidentSlot=*/nullptr, &gradient);
+    });
   }
 
   // The cache-invalidation listener is a free function with no dependency
@@ -12940,6 +13055,10 @@ void RendererGeode::drawPath(const PathShape& path, const StrokeParams& stroke) 
   }
   const Path& strokedOutline = *strokeDerived.strokedPath;
   impl_->refuseLostStroke(stroke, strokeDerived.encoded->pathBounds);
+  if (strokeDerived.encoded->rejected()) {
+    impl_->drawStrokeInTiles(drawPathGeometry, strokedOutline);
+    return;
+  }
 
   if (impl_->patternStrokePaint.has_value()) {
     impl_->emitPatternStroke(path.sourceEntity, strokeDerived);
@@ -12961,8 +13080,7 @@ void RendererGeode::drawPath(const PathShape& path, const StrokeParams& stroke) 
   // INVARIANT: Batch the outline only when the caller permits deferral. The batch keeps it until
   // the flush, and an occurrence may replace the entity's GeodePathCacheComponent::strokeVariants
   // before that.
-  if (kEnableSceneBatching && residentStroke != nullptr && strokeDerived.persistent &&
-      path.canDeferGeometry() && !impl_->patternStrokePaint.has_value()) {
+  if (kEnableSceneBatching && residentStroke != nullptr && path.canDeferGeometry()) {
     const auto& solidStroke = std::get<PaintServer::Solid>(strokeServer);
     geode::GeoEncoder::ScenePaint strokePaint;
     strokePaint.color =
@@ -13130,10 +13248,10 @@ struct GeodeEffectiveRunPaint {
 
 GeodeEffectiveRunPaint ResolveGeodeEffectiveRunPaint(
     bool drawAsShadowCoverage, const components::ResolvedPaintServer& fillServer,
-    css::RGBA currentColor, double spanOpacity, css::RGBA spanFill, bool fillIsGradient,
-    bool usePatternFill, bool defaultFillLeavesMark, std::optional<css::RGBA> strokeColor,
-    std::optional<StrokeStyle> strokeStyle, bool strokeIsGradient, bool usePatternStroke,
-    bool defaultStrokeLeavesMark) {
+    css::RGBA currentColor, double spanOpacity, double dashCoverage, css::RGBA spanFill,
+    bool fillIsGradient, bool usePatternFill, bool defaultFillLeavesMark,
+    std::optional<css::RGBA> strokeColor, std::optional<StrokeStyle> strokeStyle,
+    bool strokeIsGradient, bool usePatternStroke, bool defaultStrokeLeavesMark) {
   GeodeEffectiveRunPaint out{
       .spanFill = spanFill,
       .hasFill = spanFill.a != 0,
@@ -13151,17 +13269,20 @@ GeodeEffectiveRunPaint ResolveGeodeEffectiveRunPaint(
         out.strokeColor.has_value() || out.strokeIsGradient || out.usePatternStroke;
     return out;
   }
-  const css::RGBA coverage =
-      css::Color(css::RGBA::RGB(0, 0, 0)).resolve(currentColor, NarrowToFloat(spanOpacity));
-  out.spanFill =
-      std::holds_alternative<PaintServer::None>(fillServer) ? css::RGBA(0, 0, 0, 0) : coverage;
+  const auto coverage = [&](double opacity) {
+    return css::Color(css::RGBA::RGB(0, 0, 0)).resolve(currentColor, NarrowToFloat(opacity));
+  };
+  out.spanFill = std::holds_alternative<PaintServer::None>(fillServer) ? css::RGBA(0, 0, 0, 0)
+                                                                       : coverage(spanOpacity);
   out.hasFill = out.spanFill.a != 0;
   out.fillIsGradient = false;
   out.usePatternFill = false;
   out.fillLeavesMark = out.hasFill;
   out.strokeIsGradient = false;
   out.usePatternStroke = false;
-  out.strokeColor = out.strokeStyle.has_value() ? std::optional<css::RGBA>(coverage) : std::nullopt;
+  out.strokeColor = out.strokeStyle.has_value()
+                        ? std::optional<css::RGBA>(coverage(spanOpacity * dashCoverage))
+                        : std::nullopt;
   out.strokeLeavesMark = out.strokeColor.has_value();
   out.hasStrokePaint = out.strokeColor.has_value() || out.strokeIsGradient || out.usePatternStroke;
   return out;
@@ -13422,6 +13543,7 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
     std::optional<StrokeStyle> strokeStyle;
     const components::ResolvedPaintServer* strokeServer = &impl_->paint.stroke;
     double strokeOpacity = impl_->paint.strokeOpacity;
+    double dashCoverage = 1.0;
     bool spanOverridesStroke = false;
     {
       StrokeParams runStrokeParams = params.strokeParams;
@@ -13432,18 +13554,21 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
         const auto& span = text.spans[runIndex];
         runStrokeParams.strokeWidth = span.strokeWidth;
         runStrokeParams.lineCap = span.strokeLinecap;
-        runStrokeParams.lineJoin = span.strokeLinejoin;
-        runStrokeParams.miterLimit = span.strokeMiterLimit;
-        const std::span<const double> spanDash = span.strokeDashLengths();
-        runStrokeParams.dashArray.assign(spanDash.begin(), spanDash.end());
+        const DrawnDashes dashes = ReplaceFineDashes(
+            span.strokeDashLengths(), span.strokeWidth, span.strokeLinecap,
+            {span.strokeLinejoin, span.strokeMiterLimit}, impl_->deviceFromLocalTransform);
+        dashCoverage = dashes.coverage;
+        runStrokeParams.lineJoin = dashes.corners.join;
+        runStrokeParams.miterLimit = dashes.corners.miterLimit;
+        runStrokeParams.dashArray.assign(dashes.lengths.begin(), dashes.lengths.end());
         runStrokeParams.dashOffset = span.strokeDashOffset;
         runHasStroke = !std::holds_alternative<PaintServer::None>(span.resolvedStroke);
         if (runHasStroke) {
           spanOverridesStroke = true;
           strokeServer = &span.resolvedStroke;
-          strokeOpacity = span.strokeOpacity * span.opacity;
-          color = TextSolidPaint(span.resolvedStroke, span.strokeOpacity * span.opacity,
-                                 currentColor, strokeTile != nullptr);
+          strokeOpacity = span.strokeOpacity * dashCoverage * span.opacity;
+          color = TextSolidPaint(span.resolvedStroke, strokeOpacity, currentColor,
+                                 strokeTile != nullptr);
         }
       }
       if (runHasStroke && runStrokeParams.strokeWidth > 0.0) {
@@ -13507,7 +13632,7 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
     const PreparedColrGlyphRun& colrGlyphs = colorGlyphs->colr;
     PreparedBitmapGlyphRun& bitmapGlyphs = colorGlyphs->bitmap;
     const GeodeEffectiveRunPaint effectivePaint = ResolveGeodeEffectiveRunPaint(
-        params.drawAsShadowCoverage, fillServer, currentColor, spanOpacity, spanFill,
+        params.drawAsShadowCoverage, fillServer, currentColor, spanOpacity, dashCoverage, spanFill,
         fillIsGradient, usePatternFill, TextRunFillCanLeaveMark(impl_->paint, text, runIndex),
         strokeColor, strokeStyle, strokeIsGradient, usePatternStroke,
         TextRunStrokeCanLeaveMark(impl_->paint, text, runIndex));
