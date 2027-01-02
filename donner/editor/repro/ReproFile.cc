@@ -27,6 +27,9 @@ namespace donner::editor::repro {
 namespace {
 
 constexpr double kMaximumReproScalarMagnitude = 1.0e9;
+/// Both mouse coordinates in old recordings while ImGui had no mouse position: `-FLT_MAX`, written
+/// with six digits.
+constexpr double kOldReproNoMousePosition = -3.40282e38;
 constexpr int kDefaultReproWindowWidth = 1600;
 constexpr int kDefaultReproWindowHeight = 900;
 constexpr size_t kMaximumReproNumberTokenBytes = 128;
@@ -1214,6 +1217,38 @@ bool ParseFrameTimingFields(std::string_view line, ReproParseBudget& budget, Rep
   return ParseOptionalRepeatDeltaMs(line, budget, frame.repeatDeltaMs);
 }
 
+/// Whether \p frame holds exactly the value that old recordings have while ImGui had no mouse
+/// position.
+bool HasOldNoMousePosition(const ReproFrame& frame) {
+  return frame.mouseX == kOldReproNoMousePosition && frame.mouseY == kOldReproNoMousePosition;
+}
+
+/// Reads the mouse position of a frame. Returns false if it is absent or out of range.
+bool ParseMousePosition(std::string_view line, ReproParseBudget& budget, ReproFrame& frame) {
+  std::string_view xCursor = FindKey(line, "mx", budget);
+  std::string_view yCursor = FindKey(line, "my", budget);
+  const std::optional<double> x = ReadNumber(xCursor, budget);
+  const std::optional<double> y = ReadNumber(yCursor, budget);
+  if (!x.has_value() || !y.has_value()) {
+    return false;
+  }
+  frame.mouseX = *x;
+  frame.mouseY = *y;
+  return HasOldNoMousePosition(frame) || (std::abs(*x) <= kMaximumReproScalarMagnitude &&
+                                          std::abs(*y) <= kMaximumReproScalarMagnitude);
+}
+
+/// Gives \p frame of an old recording the mouse position of the last one in \p earlierFrames if it
+/// has none, as the recorder does now.
+void ReplaceOldNoMousePosition(const std::vector<ReproFrame>& earlierFrames, ReproFrame& frame) {
+  if (!HasOldNoMousePosition(frame)) {
+    return;
+  }
+  const bool isFirst = earlierFrames.empty();
+  frame.mouseX = isFirst ? kReproMouseBeforeFirstPosition : earlierFrames.back().mouseX;
+  frame.mouseY = isFirst ? kReproMouseBeforeFirstPosition : earlierFrames.back().mouseY;
+}
+
 std::optional<ReproFrame> ParseFrameLine(std::string_view line, ReproParseBudget& budget) {
   ReproFrame frame;
   auto readIntField = [&](std::string_view key, auto& out) {
@@ -1250,10 +1285,7 @@ std::optional<ReproFrame> ParseFrameLine(std::string_view line, ReproParseBudget
   if (!ParseFrameTimingFields(line, budget, frame)) {
     return std::nullopt;
   }
-  if (!readDoubleField("mx", frame.mouseX)) {
-    return std::nullopt;
-  }
-  if (!readDoubleField("my", frame.mouseY)) {
+  if (!ParseMousePosition(line, budget, frame)) {
     return std::nullopt;
   }
   int btn = 0;
@@ -1304,7 +1336,6 @@ std::optional<ReproFrame> ParseFrameLine(std::string_view line, ReproParseBudget
 
   auto actionsStart = FindKey(line, "a", budget);
   if (!actionsStart.empty()) {
-    // Find the opening '[' then parse objects separated by commas until ']'.
     std::size_t p = 0;
     while (p < actionsStart.size() && actionsStart[p] != '[') {
       ++p;
@@ -1341,7 +1372,6 @@ std::optional<ReproFrame> ParseFrameLine(std::string_view line, ReproParseBudget
 
   auto eventsStart = FindKey(line, "e", budget);
   if (!eventsStart.empty()) {
-    // Find the opening '[' then parse objects separated by commas until ']'.
     std::size_t p = 0;
     while (p < eventsStart.size() && eventsStart[p] != '[') {
       ++p;
@@ -1746,6 +1776,7 @@ std::optional<ReproFile> ParseReproFile(std::string_view contents) {
                    static_cast<std::uint64_t>(frame->index), limit->c_str());
       return std::nullopt;
     }
+    ReplaceOldNoMousePosition(file.frames, *frame);
     previousTimestamp = frame->timestampSeconds;
     file.frames.push_back(*frame);
   }

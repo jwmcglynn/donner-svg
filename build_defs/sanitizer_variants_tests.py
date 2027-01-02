@@ -297,28 +297,33 @@ class SanitizerVariantsTest(unittest.TestCase):
         self.assertNotIn("shard_count", tests[0])
         self.assertEqual(tests[0]["tags"], ["sanitizer_tsan", "ci-linux-only"])
 
-    def test_editor_render_worker_transitioned_test_uses_thread_sanitizer(self):
-        editor = self.packages["donner/editor/tests"]
+    def test_editor_render_worker_transitioned_tests_use_thread_sanitizer(self):
         rules = {
-            "render_worker_tests": {
-                "name": "render_worker_tests",
+            name: {
+                "name": name,
                 "kind": "_donner_multi_transitioned_test",
                 "tags": [],
                 "shard_count": 4,
-            },
-            "other_editor_test": {
-                "name": "other_editor_test",
-                "kind": "_donner_multi_transitioned_test",
-                "tags": [],
-            },
+            }
+            for name in ("render_worker_tests", "render_worker_compositing_tests",
+                         "render_worker_coordinator_tests", "render_worker_e2e_tests",
+                         "other_editor_test")
         }
-        tests = _declared_tests(
-            self.variants, rules, editor.sanitizers, editor.test_names, editor.shard_count
-        )
-        self.assertEqual([test["name"] for test in tests], ["ci_tsan_render_worker_tests"])
-        self.assertEqual(tests[0]["dep"], ":render_worker_tests")
-        self.assertEqual(tests[0]["shard_count"], 2)
-        self.assertEqual(tests[0]["tags"], ["sanitizer_tsan", "ci-linux-only"])
+        tests = []
+        for policy in self.packages["donner/editor/tests"]:
+            tests += _declared_tests(
+                self.variants, rules, policy.sanitizers, policy.test_names, policy.shard_count
+            )
+        self.assertEqual({test["name"]: test["shard_count"] for test in tests}, {
+            "ci_tsan_render_worker_tests": 2,
+            "ci_tsan_render_worker_compositing_tests": 2,
+            "ci_tsan_render_worker_coordinator_tests": 3,
+            "ci_tsan_render_worker_e2e_tests": 5,
+        })
+        self.assertEqual({test["dep"] for test in tests},
+                         {":" + name for name in rules if name != "other_editor_test"})
+        for test in tests:
+            self.assertEqual(test["tags"], ["sanitizer_tsan", "ci-linux-only"])
 
     def test_routing_tags_are_rejected_with_the_source_label(self):
         for tag in ("ci-linux-hardware-gpu-source", "perf", "local-gpu-isolated", "fuzz_soak"):

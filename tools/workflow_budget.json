@@ -1,7 +1,7 @@
 {
   "tree": {
-    "lines": 5965,
-    "comment_lines": 607,
+    "lines": 5979,
+    "comment_lines": 611,
     "multiline_runs": 70,
     "longest_run": 225,
     "run_expressions": 9,
@@ -49,12 +49,12 @@
       "longest_if": 29
     },
     ".github/workflows/coverage.yml": {
-      "lines": 182,
-      "comment_lines": 47,
+      "lines": 196,
+      "comment_lines": 51,
       "multiline_runs": 2,
       "longest_run": 8,
       "run_expressions": 0,
-      "longest_if": 48
+      "longest_if": 70
     },
     ".github/workflows/deploy_docs.yaml": {
       "lines": 350,

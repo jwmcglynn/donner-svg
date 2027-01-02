@@ -98,11 +98,16 @@ public:
     if (work > kMaximumContextualWork - contextualWork_ ||
         (sharedContextualWork_ && !sharedContextualWork_->reserve(work))) {
       contextualWork_ = kMaximumContextualWork;
+      contextualWorkRefused_ = true;
       return false;
     }
     contextualWork_ += work;
     return true;
   }
+
+  /// Whether a consumer was refused since this budget was made, also before a \ref
+  /// resetContextualWork.
+  bool contextualWorkRefused() const { return contextualWorkRefused_; }
 
   /// Remaining path work for this frame.
   std::size_t remainingGeometryWork() const { return kMaximumGeometryWork - geometryWork_; }
@@ -162,6 +167,18 @@ public:
   /// Whether declaration, source, output or path-work admission rejected the sample.
   bool rejected() const { return rejected_; }
 
+  /// Reject the sample because of a limit that is not one of this budget.
+  void reject() { rejected_ = true; }
+
+  /// Reject the sample because the intervals of its animations could not be resolved.
+  void rejectTimeline() {
+    rejected_ = true;
+    timelineRejected_ = true;
+  }
+
+  /// Whether it is unknown which animations are in effect, see \ref rejectTimeline.
+  bool timelineRejected() const { return timelineRejected_; }
+
 private:
   std::shared_ptr<AnimationContextualWorkBudget> sharedContextualWork_;
   std::size_t contextualWork_ = 0;
@@ -169,6 +186,8 @@ private:
   std::size_t sourceBytes_ = 0;
   std::size_t outputBytes_ = 0;
   bool rejected_ = false;
+  bool timelineRejected_ = false;
+  bool contextualWorkRefused_ = false;
   std::size_t geometryWork_ = 0;
   std::size_t referenceWork_ = 0;
 };

@@ -179,6 +179,9 @@ Line N: {"f":N,"t":seconds,"dt":milliseconds,"mx":X,"my":Y,
 | `resize`        | `w`, `h` (int)                            | `ImGuiIO::DisplaySize` changed           |
 | `focus`         | `on` (0/1)                                | Window focus gained/lost                 |
 
+While there is no mouse position, for example after the window lost the
+focus, `mx` and `my` keep the last one. Before the first one they are -1.
+
 The continuous signal (`mx, my, btn, mod`) is captured every frame;
 discrete events are emitted only on transitions. Replay logic can
 rely on the continuous signal as the source of truth and treat
@@ -191,7 +194,9 @@ discrete events as hints — the next frame's state wins regardless.
 - Mouse position + button state, every frame
 - Mouse wheel deltas
 - Keyboard key transitions (for the curated watchlist — letters,
-  digits, function keys, modifiers, nav, arrow keys, common symbols)
+  digits, function keys, modifiers, nav, arrow keys, common symbols,
+  keypad Enter, `+` and `-`). A held key counts as released when the
+  window loses the focus
 - Character input (everything typed into an `InputText` widget)
 - Window resize / focus
 - Starting SVG path, original filename basename, embedded initial SVG
