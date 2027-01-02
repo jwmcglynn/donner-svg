@@ -3,6 +3,10 @@
 
 #include <cstddef>
 #include <optional>
+#include <ostream>
+#include <string>
+#include <string_view>
+#include <utility>
 
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/script/tests/DomBindingsTestUtils.h"
@@ -12,6 +16,17 @@ using testing::Eq;
 
 namespace donner::script {
 namespace {
+
+/// A script and the name of its test.
+struct ScriptCase {
+  std::string_view name;
+  std::string_view code;
+};
+
+/// Print the name for a failure of the test.
+void PrintTo(const ScriptCase& script, std::ostream* os) {
+  *os << script.name;
+}
 
 /// The variables `text` and `span` are elements. `a`, `b` and `c` are the items of `text.x`.
 class DomListTest : public DomBindingsTest, public testing::WithParamInterface<ExpressionCase> {
@@ -213,6 +228,56 @@ TEST_F(DomListTest, DetachedItemDoesNotKeepItsElement) {
   EXPECT_THAT(document->elementCount(), Eq(withoutElement));
   EXPECT_THAT(evaluate("item.value"), Eq("2"));
 }
+
+/// Math functions of the items have to fit into the memory limit. `value` takes about 8 KB, so 200
+/// of them are more than the limit, and one is not.
+class DomListMemoryTest : public DomBindingsTest, public testing::WithParamInterface<ScriptCase> {
+protected:
+  void SetUp() override {
+    ScriptOptions options = TestOptions();
+    options.limits.memoryBytes = 1024 * 1024;
+    load(R"(<text id="text">A</text>)", std::move(options));
+    ASSERT_THAT(run("const text = document.getElementById('text');"
+                    "const setX = (value) => text.setAttribute('x', value);"
+                    "const value = 'calc(1%' + '*2'.repeat(255) + ')';"
+                    "const readItems = () => Array.from(text.x.baseVal);"),
+                Eq(std::nullopt));
+  }
+};
+
+class DomListTooMuchMemoryTest : public DomListMemoryTest {};
+
+TEST_P(DomListTooMuchMemoryTest, EndsTheScript) {
+  EXPECT_THAT(run(GetParam().code), IsError(ScriptErrorType::MemoryLimit));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Limit, DomListTooMuchMemoryTest,
+    testing::Values(ScriptCase{"NewItems", "setX((value + ' ').repeat(200)); readItems();"},
+                    ScriptCase{"ItemsWithNewValues",
+                               "setX('0 '.repeat(200)); const items = readItems();"
+                               "setX((value + ' ').repeat(200)); text.x.baseVal.length;"},
+                    ScriptCase{"DetachedItems",
+                               "setX('0 '.repeat(200)); const items = readItems(); setX('');"
+                               "for (const item of items) item.valueAsString = value;"}),
+    [](const auto& info) { return std::string(info.param.name); });
+
+class DomListFreedMemoryTest : public DomListMemoryTest {};
+
+TEST_P(DomListFreedMemoryTest, DoesNotCount) {
+  EXPECT_THAT(run(GetParam().code), Eq(std::nullopt));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Limit, DomListFreedMemoryTest,
+    testing::Values(ScriptCase{"ReplacedValues",
+                               "setX('0'); const [item] = readItems(); setX('');"
+                               "for (let i = 0; i < 200; ++i) item.valueAsString = value;"},
+                    ScriptCase{"FreedItems",
+                               "for (let i = 0; i < 200; ++i) {"
+                               "  setX('0'); const [item] = readItems(); setX('');"
+                               "  item.valueAsString = value; }"}),
+    [](const auto& info) { return std::string(info.param.name); });
 
 }  // namespace
 }  // namespace donner::script
