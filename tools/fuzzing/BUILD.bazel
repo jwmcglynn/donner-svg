@@ -1,3 +1,4 @@
+load("//build_defs:rules.bzl", "ci_darwin_targets")
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
 
 py_library(
@@ -34,3 +35,5 @@ _LINUX_TESTS = [
     )
     for test_file in glob(["tests/test_*.py"])
 ]
+
+ci_darwin_targets()
