@@ -120,19 +120,6 @@ def report_kernels(locations, output_root):
         print(marker)
 
 
-def firefox_cases(log):
-    # The pinned list reporter writes the outcome totals last, even on a long diagnostic run.
-    with log.open("rb") as stream:
-        end = stream.seek(0, 2)
-        stream.seek(max(0, end - 65536))
-        trailer = re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", stream.read(65536))
-    counts = re.findall(rb"(?m)^\s*(\d+) passed(?: \([^\r\n]*\))?\s*$", trailer)
-    skipped = re.search(rb"(?m)^\s*[1-9]\d* (?:skipped|did not run|failed|flaky)\b", trailer)
-    if not counts or not int(counts[-1]) or skipped:
-        raise ValueError("Headed Firefox did not report a complete passing case set")
-    return int(counts[-1])
-
-
 class Evidence:
     def __init__(self):
         self.members = {}
@@ -146,7 +133,7 @@ class Evidence:
 
     def _record_test_log(self, result_id, result, shard):
         label = shard[0]
-        if label not in KERNELS and label not in HEADED and label not in EDITOR_BROWSER:
+        if label not in KERNELS and label not in EDITOR_BROWSER:
             return
         uri = next((f.get("uri", "") for f in result.get("testActionOutput", [])
                     if f.get("name") == "test.log"), "")
@@ -183,7 +170,6 @@ class Evidence:
 
 BROWSER_PACKAGE = "//donner/editor/wasm/tests:ci_darwin_"
 ARCHIVE = BROWSER_PACKAGE + "mac_browser_archive_tests"
-HEADED = {BROWSER_PACKAGE + "animation_preview_browser_test", BROWSER_PACKAGE + "canvas_snapshot_browser_test"}
 HOSTED_EDITOR_BROWSER_NAMES = (
     "chromium_editor_smoke_test", "chromium_editor_presentation_test", "chromium_editor_startup_test",
     "firefox_editor_compatibility_test", "webkit_editor_carousel_test",
@@ -193,7 +179,7 @@ EDITOR_BROWSER = {BROWSER_PACKAGE + name for name in HOSTED_EDITOR_BROWSER_NAMES
 EDITOR_BROWSER.add(BROWSER_PACKAGE + "chromium_editor_jspi_startup_test")
 EDITOR_BROWSER.update(BROWSER_PACKAGE + browser + "_script_call_stack_test"
                       for browser in ("chromium", "firefox", "webkit"))
-NATIVE_BROWSER = {ARCHIVE} | HEADED | EDITOR_BROWSER
+NATIVE_BROWSER = {ARCHIVE} | EDITOR_BROWSER
 
 
 def editor_browser_cases(log):
@@ -347,10 +333,6 @@ def _verify_declared_logs(evidence, compatible, output_root):
         cases = sum(editor_browser_cases(log)
                     for log in _declared_logs(label, evidence.test_logs, output_root))
         print(f"{label}: {cases} editor browser cases passed")
-    for label in sorted(compatible & HEADED):
-        cases = sum(firefox_cases(log)
-                    for log in _declared_logs(label, evidence.test_logs, output_root))
-        print(f"{label}: {cases} headed Firefox cases passed")
 
 
 def verify(events, suites, ordinary=(), output_root=None, linux=(), full_graph=False):

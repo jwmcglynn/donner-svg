@@ -63,7 +63,6 @@ import {
   canvasGpuDelayFromEnv,
   expectSurfaceFrameProbeReady,
   findCanvasOwnerWorker,
-  findProbedCanvasApplicationWorker,
   captureQuiescentCanvasFrame,
   holdCanvasCompletionForTest,
   readCanvasActivity,
@@ -2657,9 +2656,7 @@ async function expectCarouselPostPresentationInvariants(
  */
 async function armCarouselCanvasGpuDelay(page: Page, testInfo: TestInfo) {
   if (canvasGpuDelayFromEnv("DONNER_CAROUSEL_CANVAS_GPU_DELAY") === null) return null;
-  await expectSurfaceFrameProbeReady(page);
-  const owner = await findProbedCanvasApplicationWorker(page);
-  if (owner === null) throw new Error("the application canvas owner is unavailable");
+  const owner = await expectSurfaceFrameProbeReady(page);
   return armAttachedCanvasGpuDelay(
     owner,
     "DONNER_CAROUSEL_CANVAS_GPU_DELAY",
@@ -3272,11 +3269,7 @@ test(
   async ({ browserName, page }, testInfo) => {
     test.skip(browserName !== "chromium" || kBackend !== "geode", "controlled browser GPU gate");
     const fatalMessages = await openEditor(page, { postInitializationDwellMs: 0 });
-    await expectSurfaceFrameProbeReady(page);
-    const applicationOwner = await findProbedCanvasApplicationWorker(page);
-    expect(applicationOwner, "the canvas owner must have the completion probe installed").not
-      .toBeNull();
-    if (applicationOwner === null) throw new Error("the application canvas owner is unavailable");
+    const applicationOwner = await expectSurfaceFrameProbeReady(page);
     const canvas = page.locator("canvas#canvas");
     const bounds = await canvas.boundingBox();
     expect(bounds).not.toBeNull();
@@ -5831,9 +5824,7 @@ async function openAnimatedPreview(
   // part of the frame, such as its clear, or nothing at all. Every capture below holds the canvas
   // owner's frames and waits for their GPU work (see createAnimationRegionCapture), so install the
   // completion probe before the sample opens.
-  await expectSurfaceFrameProbeReady(page);
-  const probedOwner = await findProbedCanvasApplicationWorker(page);
-  if (!probedOwner) throw new Error("the application canvas owner is unavailable");
+  const probedOwner = await expectSurfaceFrameProbeReady(page);
   const gpuDelay = await armAnimationCanvasGpuDelay(probedOwner, testInfo);
   const presentedDocuments = async () => (await readPresentedDocuments(page)).count;
   const beforeSample = await presentedDocuments();
@@ -5972,8 +5963,8 @@ async function openAnimatedPreview(
   };
 }
 
-// Declared first so that, in the single-worker animation target, each browser's one-time first-boot
-// cost (browser startup, GPU adapter creation, first shader compiles) lands here, not in the probes.
+// Declared first so that, in the single-worker Firefox lane, the browser's one-time first-boot cost
+// (browser startup, GPU adapter creation, first shader compiles) lands here, not in the probes.
 test(
   "animation preview plays on the browser's first boot",
   async ({ page, browserName }, testInfo) => {
@@ -6189,7 +6180,7 @@ test("page screenshots keep the canvas while hover changes the cursor", async (
   });
   const box = await page.locator("canvas#canvas").boundingBox();
   if (!box) throw new Error("the editor canvas has no bounds");
-  // Open the sample the animation lane uses; its document area sets the editor's own cursor and
+  // Open the sample the animation cases use; its document area sets the editor's own cursor and
   // the inspector panel on the right leaves the cursor to ImGui.
   await page.mouse.click(box.x + box.width * 0.76, box.y + 390);
   const canvasCursor = () =>

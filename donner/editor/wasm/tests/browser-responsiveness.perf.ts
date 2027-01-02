@@ -79,7 +79,6 @@ import {
   armCanvasGpuDelayFromEnv,
   canvasGpuDelayFromEnv,
   expectSurfaceFrameProbeReady,
-  findProbedCanvasApplicationWorker,
 } from "./surface-frame-probe";
 import { kStallGuardMs } from "./test-timing";
 
@@ -1590,9 +1589,7 @@ test.describe("UI presentation diagnosis", () => {
         report.before = await snapshot(page, true);
         let gpuDelay: Awaited<ReturnType<typeof armCanvasGpuDelayFromEnv>> = null;
         if (canvasGpuDelayFromEnv(kHeldDragGpuDelayEnv) !== null) {
-          await expectSurfaceFrameProbeReady(page);
-          const owner = await findProbedCanvasApplicationWorker(page);
-          if (owner === null) throw new Error("the application canvas owner is unavailable");
+          const owner = await expectSurfaceFrameProbeReady(page);
           gpuDelay = await armCanvasGpuDelayFromEnv(owner, kHeldDragGpuDelayEnv);
         }
         checkpoint("sampling held drag");
@@ -2081,9 +2078,7 @@ test.describe("nominal completed-result handoff", () => {
       }).toBe(true);
       let gpuDelay: Awaited<ReturnType<typeof armCanvasGpuDelayFromEnv>> = null;
       if (canvasGpuDelayFromEnv("DONNER_CAROUSEL_CANVAS_GPU_DELAY") !== null) {
-        await expectSurfaceFrameProbeReady(page);
-        const owner = await findProbedCanvasApplicationWorker(page);
-        if (owner === null) throw new Error("the application canvas owner is unavailable");
+        const owner = await expectSurfaceFrameProbeReady(page);
         gpuDelay = await armCanvasGpuDelayFromEnv(owner, "DONNER_CAROUSEL_CANVAS_GPU_DELAY");
       }
       const canvas = await page.locator("canvas#canvas").boundingBox();

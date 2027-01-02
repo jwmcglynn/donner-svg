@@ -203,8 +203,9 @@ This keeps callback opportunities outside document and renderer locks without a 
 every frame. One pending continuation belongs to the worker lifetime; cleanup runs on that worker
 after the suspended yield resumes. The task yield does not guarantee browser task-source fairness.
 `//donner/editor/wasm/tests:raster_task_yield_tests` covers reentry, stale callbacks and port cleanup.
-`//donner/editor/wasm/tests:animation_preview_browser_test` holds timers to verify continued playback,
-then suspends a task yield across Edit/restart and acknowledged shutdown. Timing diagnostics report
+The animation preview cases of `//donner/editor/wasm/tests:chromium_editor_smoke_test` and
+`//donner/editor/wasm/tests:firefox_editor_compatibility_test` hold timers to verify continued playback,
+then suspend a task yield across Edit/restart and acknowledged shutdown. Timing diagnostics report
 the preceding idle pass separately; those intervals can overlap the request's queue latency.
 
 ## Presentation support matrix
