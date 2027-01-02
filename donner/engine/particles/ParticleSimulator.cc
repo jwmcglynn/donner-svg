@@ -202,7 +202,9 @@ void ParticleSystem::initializeEmitters(std::optional<std::uint64_t> seedOverrid
     rt.isSubEmitter = false;
     rt.sourceIndex = i;
     rt.emitting = desc.playOnAwake;
-    const std::uint64_t seed = seedOverride.has_value() ? HashUint64(*seedOverride + i) : desc.seed;
+    const std::uint64_t seed = seedOverride.has_value()
+                                   ? (i == 0 ? *seedOverride : HashUint64(*seedOverride + i))
+                                   : desc.seed;
     rt.rng = ParticleRng(seed);
     rt.delayRemaining = std::max(0.0, desc.startDelay.evaluate(0.0, rt.rng.nextDouble()));
     rt.burstStates.resize(desc.emission.bursts.size());
@@ -424,8 +426,10 @@ void ParticleSystem::emitOneParticle(std::size_t runtimeEmitterIndex,
     const double combined =
         std::fmod(std::max(0.0, startFrac + frameFrac * desc.textureSheet.cycles), 1.0);
     p.textureFrame =
-        totalTiles > 0 ? std::min(totalTiles - 1, static_cast<std::uint32_t>(combined * totalTiles))
-                       : 0;
+        totalTiles > 0
+            ? std::min(totalTiles - 1,
+                       static_cast<std::uint32_t>(std::floor(combined * totalTiles + 1e-9)))
+            : 0;
   }
 
   if (desc.trails.enabled && desc.trails.maxPointsPerParticle > 0 &&
@@ -682,7 +686,8 @@ void ParticleSystem::updateParticles(double dt, std::vector<PendingSubSpawn>& su
         const double frameFrac = desc.textureSheet.frameOverTime.evaluate(normAge, p.curveLerp);
         const double raw = startFrac + frameFrac * desc.textureSheet.cycles;
         const double wrapped = raw - std::floor(raw);
-        p.textureFrame = std::min(totalTiles - 1, static_cast<std::uint32_t>(wrapped * totalTiles));
+        p.textureFrame = std::min(
+            totalTiles - 1, static_cast<std::uint32_t>(std::floor(wrapped * totalTiles + 1e-9)));
       }
     }
 
