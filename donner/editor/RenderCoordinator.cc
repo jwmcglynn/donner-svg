@@ -810,8 +810,20 @@ FrameCostBreakdown::CompositedRender CompositedRenderCostFromStats(
   };
 }
 
-bool IsUnsetTimePoint(std::chrono::steady_clock::time_point timePoint) {
-  return timePoint == std::chrono::steady_clock::time_point{};
+/// Output pixels per document unit. Zoom and device scale change it, panning does not.
+double RasterScale(const EditorRasterViewport& rasterViewport) {
+  return rasterViewport.outputFromDocument.data[0];
+}
+
+/// Whether the camera moved in a way that the next render waits for. With a selection, every change
+/// counts. Without one, only a new scale does: scaled tiles still show the artwork, but panning can
+/// bring artwork into the view that has no sharp tile. The first view of a document is no change.
+bool RestartsViewportSettle(const std::optional<EditorRasterViewport>& previous,
+                            const EditorRasterViewport& current, bool hasSelection) {
+  if (hasSelection) {
+    return !previous.has_value() || !SameRasterViewport(*previous, current);
+  }
+  return previous.has_value() && RasterScale(*previous) != RasterScale(current);
 }
 
 }  // namespace
@@ -851,15 +863,12 @@ std::uint64_t PostReleaseSettleTargetVersion(std::uint64_t currentFrameVersion,
   return currentFrameVersion;
 }
 
-bool ShouldDeferSelectedViewportRefresh(Entity selectedEntity, bool hasActiveDrag,
-                                        std::uint64_t currentVersion,
-                                        std::uint64_t displayedDocVersion,
-                                        bool hasCachedPresentation, bool rasterViewportSettled,
-                                        bool needsOverviewInfill,
-                                        bool pendingSelectedLayerRasterization) {
-  return selectedEntity != entt::null && !hasActiveDrag && currentVersion == displayedDocVersion &&
-         hasCachedPresentation && !rasterViewportSettled && !needsOverviewInfill &&
-         !pendingSelectedLayerRasterization;
+bool ShouldDeferViewportRefresh(bool hasActiveDrag, std::uint64_t currentVersion,
+                                std::uint64_t displayedDocVersion, bool hasCachedPresentation,
+                                bool rasterViewportSettled, bool needsOverviewInfill,
+                                bool pendingSelectedLayerRasterization) {
+  return !hasActiveDrag && currentVersion == displayedDocVersion && hasCachedPresentation &&
+         !rasterViewportSettled && !needsOverviewInfill && !pendingSelectedLayerRasterization;
 }
 
 bool ShouldUseSelectedPrewarmRasterViewport(Entity selectedEntity, bool requestOverviewInfill,
@@ -1335,10 +1344,10 @@ bool RenderCoordinator::pixelCaptureBlocksViewportDefer(bool captureNeeded) cons
            (requestedPixelCapture_.has_value() && !documentPixelCapture_.has_value())));
 }
 
-bool RenderCoordinator::shouldDeferViewportRender(bool selectedViewportDeferred,
+bool RenderCoordinator::shouldDeferViewportRender(bool viewportRefreshDeferred,
                                                   bool needsOverviewInfill,
                                                   bool captureNeeded) const {
-  return selectedViewportDeferred && !needsOverviewInfill && !pendingPresentationRefresh_ &&
+  return viewportRefreshDeferred && !needsOverviewInfill && !pendingPresentationRefresh_ &&
          !presentationNeedsRender_ && !pixelCaptureBlocksViewportDefer(captureNeeded);
 }
 
@@ -1368,9 +1377,9 @@ void RenderCoordinator::recordPixelCaptureRequest(const RenderRequest& request,
   }
 }
 
-void RenderCoordinator::noteSelectedViewportDeferral(bool deferred) {
+void RenderCoordinator::noteViewportDeferral(bool deferred) {
   if (deferred) {
-    // This deferral must settle even if the canvas-size deadline has already elapsed.
+    // INVARIANT: This deferral must settle even if the canvas-size deadline has already elapsed.
     viewportSettleDue_ = pendingRasterViewportSince_ + kCanvasSizeCommitDelay;
   }
 }
@@ -2232,12 +2241,12 @@ void RenderCoordinator::configurePresentationRepair(RenderRequest& request) cons
 }
 
 RenderCoordinator::CanvasCommitPlan RenderCoordinator::prepareCanvasCommit(
-    const EditorRasterViewport& rasterViewport, Vector2i actualDocumentCanvas, bool hasActiveDrag,
-    bool pendingCanvasSelectionPress) {
-  // Camera zoom and DPR change the raster target, never the document's resolved SVG viewport.
-  // Keep the existing commit bookkeeping for callers/diagnostics without changing layout here.
+    const EditorRasterViewport& rasterViewport, Vector2i actualDocumentCanvas, bool hasSelection,
+    bool hasActiveDrag, bool pendingCanvasSelectionPress) {
+  // INVARIANT: Camera zoom and DPR change the raster target, never the document's resolved SVG
+  // viewport. Keep the commit bookkeeping for callers and diagnostics without changing layout here.
   const Vector2i desiredCanvasSize = actualDocumentCanvas;
-  // Compare desired size against the live document size. Document replacement
+  // INVARIANT: Compare desired size against the live document size. Document replacement
   // can reset the stored canvas size, and LayoutSystem readback can round by a
   // pixel, so a separate last-set tracker is not authoritative here.
   const auto now = schedulingNow();
@@ -2245,22 +2254,20 @@ RenderCoordinator::CanvasCommitPlan RenderCoordinator::prepareCanvasCommit(
     pendingCanvasSize_ = desiredCanvasSize;
     pendingCanvasSizeSince_ = now;
   }
-  if (!pendingRasterViewport_.has_value() ||
-      !SameRasterViewport(*pendingRasterViewport_, rasterViewport)) {
-    pendingRasterViewport_ = rasterViewport;
+  if (RestartsViewportSettle(pendingRasterViewport_, rasterViewport, hasSelection)) {
     pendingRasterViewportSince_ = now;
   }
+  pendingRasterViewport_ = rasterViewport;
   const bool throttleElapsed = (now - pendingCanvasSizeSince_) >= kCanvasSizeCommitDelay;
-  const bool rasterViewportSettled = !IsUnsetTimePoint(pendingRasterViewportSince_) &&
-                                     now - pendingRasterViewportSince_ >= kCanvasSizeCommitDelay;
+  const bool rasterViewportSettled = now - pendingRasterViewportSince_ >= kCanvasSizeCommitDelay;
   const bool firstCommit = actualDocumentCanvas == Vector2i::Zero();
   const bool closeEnough = std::abs(pendingCanvasSize_.x - actualDocumentCanvas.x) <= 1 &&
                            std::abs(pendingCanvasSize_.y - actualDocumentCanvas.y) <= 1;
   const bool wouldChange = !closeEnough;
-  // During active drag the presenter can transform the existing promoted tile in lockstep with
-  // the overlay. Committing a zoom-driven canvas size here invalidates the render tree and can
-  // rerasterize every cached span before the next pointer frame; defer that crisp refresh until
-  // mouse-up unless the document still needs its first canvas.
+  // INVARIANT: During active drag the presenter can transform the existing promoted tile in
+  // lockstep with the overlay. Committing a zoom-driven canvas size here invalidates the render
+  // tree and can rerasterize every cached span before the next pointer frame; defer that crisp
+  // refresh until mouse-up unless the document still needs its first canvas.
   const bool deferCanvasCommitForActiveDrag =
       (hasActiveDrag || pendingCanvasSelectionPress) && !firstCommit;
   updateCanvasCommitWakes(wouldChange, firstCommit, deferCanvasCommitForActiveDrag);
@@ -2307,16 +2314,16 @@ bool RenderCoordinator::needsOverviewForRender(EditorApp& app, const ViewportSta
          (textures != nullptr && rasterViewport.viewportBounded && willCommitCanvas);
 }
 
-bool RenderCoordinator::canPostViewportRender(bool selectedViewportDeferred,
+bool RenderCoordinator::canPostViewportRender(bool viewportRefreshDeferred,
                                               bool needsOverviewInfill, bool captureNeeded,
                                               bool supersedeInFlight) {
-  if (shouldDeferViewportRender(selectedViewportDeferred, needsOverviewInfill, captureNeeded)) {
+  if (shouldDeferViewportRender(viewportRefreshDeferred, needsOverviewInfill, captureNeeded)) {
     if (renderWorker_.worker.isBusy()) {
       renderWorker_.worker.cancelInFlight();
     }
     return false;
   }
-  // Speculative warmup only wakes callers that register their pending demand.
+  // INVARIANT: Speculative warmup only wakes callers that register their pending demand.
   const bool busy = renderWorker_.worker.isBusyOrHasUnpolledResultWithIdleWake();
   return !busy || supersedeInFlight;
 }
@@ -2451,13 +2458,14 @@ bool RenderCoordinator::maybeRequestRender(EditorApp& app, SelectTool& selectToo
   const EditorRasterViewport rasterViewport = viewport.rasterViewport();
   const Vector2i actualDocumentCanvas = app.document().presentedDocument().canvasSize();
   const auto dragPreview = previewWithPresentationEpoch(selectTool.activeDragPreview());
-  const CanvasCommitPlan canvas = prepareCanvasCommit(
-      rasterViewport, actualDocumentCanvas, dragPreview.has_value(), pendingCanvasSelectionPress);
+  SelectedRenderDemand selection;
+  selection.entity = selectedCompositedEntity(app);
+  const CanvasCommitPlan canvas =
+      prepareCanvasCommit(rasterViewport, actualDocumentCanvas, selection.entity != entt::null,
+                          dragPreview.has_value(), pendingCanvasSelectionPress);
   const auto currentVersion = app.document().currentFrameVersion();
   DocumentPixelCaptureIdentity desiredCapture;
   bool captureNeeded = preparePixelCaptureRequest(app, viewport, &desiredCapture);
-  SelectedRenderDemand selection;
-  selection.entity = selectedCompositedEntity(app);
   selection.useVisibleRaster = selectedPrewarmFallbackApplies(app.document().documentGeneration(),
                                                               selection.entity, rasterViewport);
   const bool requestOverviewInfill =
@@ -2465,12 +2473,12 @@ bool RenderCoordinator::maybeRequestRender(EditorApp& app, SelectTool& selectToo
                              canvas.willCommit, selection);
   selection.forceRasterization = selection.entity != entt::null &&
                                  selection.entity == pendingSelectedLayerRasterizationEntity_;
-  const bool deferSelectedViewportRefresh = ShouldDeferSelectedViewportRefresh(
-      selection.entity, dragPreview.has_value(), currentVersion, displayedDocVersion_,
+  const bool deferViewportRefresh = ShouldDeferViewportRefresh(
+      dragPreview.has_value(), currentVersion, displayedDocVersion_,
       compositedPresentation_.hasCachedTextures(), canvas.rasterViewportSettled,
       requestOverviewInfill, selection.forceRasterization || selectedPrewarmRecoveryPending_);
-  noteSelectedViewportDeferral(deferSelectedViewportRefresh);
-  if (!canPostViewportRender(deferSelectedViewportRefresh, requestOverviewInfill, captureNeeded,
+  noteViewportDeferral(deferViewportRefresh);
+  if (!canPostViewportRender(deferViewportRefresh, requestOverviewInfill, captureNeeded,
                              supersedeInFlight)) {
     return false;
   }
@@ -2487,7 +2495,7 @@ bool RenderCoordinator::maybeRequestRender(EditorApp& app, SelectTool& selectToo
   prepareRenderPresentation(app, viewport, textures, input);
   input.activeDragLayerUnavailable =
       activeDragLayerUnavailable(app.document().documentGeneration(), currentVersion, dragPreview);
-  // A paced retry retains the render demand consumed by the failed post.
+  // INVARIANT: A paced retry retains the render demand consumed by the failed post.
   input.forcePresentationRefresh = input.forcePresentationRefresh || requestOverviewInfill ||
                                    nothingToPresentRetry_.retryScheduled();
   const PresentationRenderScheduleDecision schedule =

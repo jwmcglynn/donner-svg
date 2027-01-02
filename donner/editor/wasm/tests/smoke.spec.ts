@@ -6178,7 +6178,10 @@ test(
 // paints the page without the canvas. While the pointer is over the ImGui panels, the GLFW backend
 // sets the OS cursor from the canvas owner on every frame, so keep the pointer moving over a panel
 // and require every page capture to include the canvas.
-test("page screenshots keep the canvas while hover changes the cursor", async ({ page }, testInfo) => {
+test("page screenshots keep the canvas while hover changes the cursor", async (
+  { page, browserName },
+  testInfo,
+) => {
   const fatalMessages = await openEditor(page, { postInitializationDwellMs: 0 });
   await expectSampleThumbnailsToSettle(page, {
     message: "thumbnail work is drained before the captures",
@@ -6219,9 +6222,10 @@ test("page screenshots keep the canvas while hover changes the cursor", async ({
     .not.toMatch(/^url\(/);
   const captures: Array<Record<string, unknown>> = [];
   // A frame's cursor call meets a screenshot on well under one capture in a hundred on a fast
-  // host, so take enough captures that the unfixed deadlock is likely within one run;
-  // main_thread_proxy_tests pins the fix itself deterministically.
-  const kCaptures = 300;
+  // host, so Firefox takes 300 captures to hit the unfixed deadlock; main_thread_proxy_tests pins
+  // the fix itself deterministically. Chromium does not wait on the canvas worker during a
+  // snapshot, so 20 captures are enough to check the canvas and ImGui cursor.
+  const kCaptures = browserName === "firefox" ? 300 : 20;
   // Each capture is a bounded step: a stalled one returns flat after the browser's snapshot
   // timeout. Extend the case by one second per capture, several times the loaded-host cost.
   testInfo.setTimeout(testInfo.timeout + kCaptures * 1000);
