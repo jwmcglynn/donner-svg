@@ -6,12 +6,17 @@ donner_cc_library(
         "Animator.cc",
         "Clip.cc",
         "Curve.cc",
+        "JsonReader.cc",
+        "RigFormat.cc",
         "Skeleton2D.cc",
     ],
     hdrs = [
+        "AnimLimits.h",
         "Animator.h",
         "Clip.h",
         "Curve.h",
+        "JsonReader.h",
+        "RigFormat.h",
         "Skeleton2D.h",
     ],
     visibility = ["//visibility:public"],
@@ -37,6 +42,15 @@ donner_cc_test(
     deps = [
         ":anim",
         "//donner/svg",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "rig_format_tests",
+    srcs = ["tests/RigFormat_tests.cc"],
+    deps = [
+        ":anim",
         "@com_google_gtest//:gtest_main",
     ],
 )
