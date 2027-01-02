@@ -39,3 +39,26 @@ donner_cc_library(
         "//donner/base",
     ],
 )
+
+donner_cc_library(
+    name = "audio",
+    srcs = [
+        "AudioEngine.cc",
+        "MiniaudioOutput.cc",
+        "NullAudioOutput.cc",
+        "WebAudioOutput.cc",
+    ],
+    hdrs = [
+        "AudioEngine.h",
+        "MiniaudioOutput.h",
+        "NullAudioOutput.h",
+        "WebAudioOutput.h",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":audio_core",
+        ":audio_mixer",
+        "//donner/base",
+        "//third_party/miniaudio",
+    ],
+)
