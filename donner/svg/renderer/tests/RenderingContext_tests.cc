@@ -2463,22 +2463,24 @@ TEST_F(RenderingContextTest, ElementsOfARectangleQueryShareThePathWork) {
   auto document = ParseSVG(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
       <path id="fill" d="M0 0 C0 60 40 100 100 100Z"/>
-      <path id="stroke" d="M0 0 C0 60 40 100 100 100" fill="none" stroke="black"/>
+      <path id="stroke" d="M0 0 L100 100" fill="none" stroke="black"/>
     </svg>
   )svg");
   RenderingContext ctx(document.registry());
   ctx.findIntersecting(Vector2d(0, 0));  // Prepares the render tree.
-  const auto workOf = [&](std::string_view id, RectQueryBudget& budget) {
+  const auto workOf = [&](std::string_view id, const Box2d& rect, RectQueryBudget& budget) {
     const std::size_t before = budget.paths.remaining();
-    ctx.matchesRect(document.querySelector(id)->unsafeEntityHandle().entity(),
-                    Box2d::FromXYWH(80, 10, 10, 10), Transform2d(), RectMatch::Intersects, budget);
+    ctx.matchesRect(document.querySelector(id)->unsafeEntityHandle().entity(), rect, Transform2d(),
+                    RectMatch::Intersects, budget);
     return before - budget.paths.remaining();
   };
   RectQueryBudget budget;
-  const std::size_t workOfFill = workOf("#fill", budget);
+  const Box2d besideTheCurve = Box2d::FromXYWH(80, 10, 10, 10);
+  const std::size_t workOfFill = workOf("#fill", besideTheCurve, budget);
   EXPECT_THAT(workOfFill, Gt(0u));
-  EXPECT_THAT(workOf("#fill", budget), Eq(workOfFill));
-  EXPECT_THAT(workOf("#stroke", budget), Gt(0u));
+  EXPECT_THAT(workOf("#fill", besideTheCurve, budget), Eq(workOfFill));
+  // Only a rectangle that an edge of the outline can cross needs the comparison of paths.
+  EXPECT_THAT(workOf("#stroke", Box2d::FromXYWH(40, 40, 10, 10), budget), Gt(0u));
 }
 
 /// A path that turns at every one of its \p segments lines, between y = 100 and y = 200.
