@@ -2237,11 +2237,15 @@ void InsertTextWithNewlines(EditorApp& app, TextTool& tool, std::u32string_view 
 }
 
 void MoveCaretToIndex(EditorApp& app, TextTool& tool, std::size_t target) {
-  while (tool.caretIndex() > target) {
+  const std::size_t maxSteps = tool.sessionContent().size() + 1u;
+  std::size_t steps = 0u;
+  while (tool.caretIndex() > target && steps < maxSteps) {
     tool.moveCaret(app, TextTool::CaretMove::Left);
+    ++steps;
   }
-  while (tool.caretIndex() < target) {
+  while (tool.caretIndex() < target && steps < maxSteps) {
     tool.moveCaret(app, TextTool::CaretMove::Right);
+    ++steps;
   }
   ASSERT_THAT(tool.caretIndex(), Eq(target));
 }
@@ -2459,6 +2463,39 @@ TEST_F(TextToolTest, MixedDirectionBoxTextCaretAndClickMatchCharacterEdges) {
   svg::SVGTextElement element = text();
   VerifyMixedDirectionCaretSelectionAndClick(app, tool, element,
                                              "box mixed (ab U+05D0 U+05D1 / U+05D0 U+05D1 ab)");
+}
+
+TEST_F(TextToolExistingTextTest, ClickOnPerCharacterYTextPlacesCaretAtClickedCharacter) {
+  constexpr std::string_view kStaggeredYSvg =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400">
+           <text id="t" x="20 60 100" y="40 80 120" font-size="20"
+                 font-family="sans-serif">ABC</text>
+         </svg>)";
+  ASSERT_TRUE(app.loadFromString(kStaggeredYSvg));
+
+  svg::SVGTextElement element = text();
+  ASSERT_THAT(element.getNumberOfChars(), Eq(3));
+  const Vector2d firstStart = CharStartPos(element, 0u);
+  const Vector2d secondStart = CharStartPos(element, 1u);
+  const Vector2d thirdStart = CharStartPos(element, 2u);
+  ASSERT_THAT(secondStart.y - firstStart.y, testing::Gt(30.0));
+  ASSERT_THAT(thirdStart.y - secondStart.y, testing::Gt(30.0));
+
+  clickAt(pointInChar(1u, /*rightHalf=*/false));
+  ASSERT_TRUE(tool.isEditing());
+  EXPECT_THAT(tool.sessionContent(), Eq(U"ABC"));
+  EXPECT_THAT(tool.caretIndex(), Eq(1u));
+
+  ASSERT_TRUE(tool.commit(app));
+
+  clickAt(pointInChar(2u, /*rightHalf=*/false));
+  ASSERT_TRUE(tool.isEditing());
+  EXPECT_THAT(tool.sessionContent(), Eq(U"ABC"));
+  EXPECT_THAT(tool.caretIndex(), Eq(2u));
+
+  clickAt(pointInChar(1u, /*rightHalf=*/false));
+  EXPECT_TRUE(tool.isEditing());
+  EXPECT_THAT(tool.caretIndex(), Eq(1u));
 }
 
 }  // namespace
