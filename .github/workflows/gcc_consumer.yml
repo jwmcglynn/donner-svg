@@ -57,8 +57,9 @@ on:
 # Only opened, synchronize and reopened events share the per-PR group.
 #
 # Pushes to main share one group, so one run at a time tests the newest commit. A push replaces the
-# run that still waits; a run that has started always finishes. Every other run (another branch,
-# schedule, dispatch, rerun, or a call from an edit) has its own group and is never cancelled.
+# run that still waits. A run first waits two minutes for more merges, and main_settle.yml cancels it
+# if one comes; after that it always finishes. Every other run (another branch, schedule, dispatch,
+# rerun, or a call from an edit) has its own group and is never cancelled.
 # tools/ci_concurrency_policy_tests.py owns this exact setting.
 concurrency:
   group: ${{ github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize' || github.event.action == 'reopened') && format('ci-{0}-pr-{1}', github.workflow, github.event.pull_request.number) || github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && format('ci-{0}-main', github.workflow) || format('ci-{0}-{1}', github.workflow, github.run_id) }}
@@ -70,11 +71,21 @@ permissions:
 jobs:
   gcc-consumer:
     runs-on: ubuntu-26.04
-    timeout-minutes: 20
+    # On main, the wait for more merges takes up to five of these minutes.
+    timeout-minutes: 25
+    permissions:
+      actions: read
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Several merges in a row are tested once: tools/ci/main_settle.py explains the wait.
+      - name: Wait for more merges
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/ci/main_settle.py wait
       - uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
         with:
           bazelisk-cache: true

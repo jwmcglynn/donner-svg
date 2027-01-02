@@ -1474,18 +1474,22 @@ bool EditorControlSession::tryStartSelectedBoundsRedrag(const Vector2d& document
   }
 
   const std::span<const svg::SVGElement> selection(app_.selectedElements());
-  const std::vector<Box2d> selectionBoundsDoc = SnapshotSelectionWorldBounds(selection);
-  if (selectionBoundsDoc.empty()) {
+  const std::vector<Box2d> shapeBoundsDoc =
+      SnapshotSelectionWorldBounds(selection, BoundsCoverage::Shape);
+  if (shapeBoundsDoc.empty()) {
     return false;
   }
+  const std::vector<Box2d> paintBoundsDoc =
+      SnapshotSelectionWorldBounds(selection, BoundsCoverage::Paint);
+  const SelectionBoxes selectionBoxes{shapeBoundsDoc, paintBoundsDoc};
   const SelectionTransformHandleIntent handleIntent = HitTestSelectionTransformHandles(
-      selectionBoundsDoc, documentPoint, modifiers.pixelsPerDocUnit, /*includeRotate=*/true);
+      selectionBoxes, documentPoint, modifiers.pixelsPerDocUnit, /*includeRotate=*/true);
   if (handleIntent.kind != SelectionTransformHandleKind::None) {
     return false;
   }
 
   const std::vector<Box2d> occludingBoundsDoc = SnapshotSelectionOccludingWorldBounds(selection);
-  return selectTool_->tryStartRedragOnSelected(app_, documentPoint, modifiers, selectionBoundsDoc,
+  return selectTool_->tryStartRedragOnSelected(app_, documentPoint, modifiers, selectionBoxes,
                                                occludingBoundsDoc);
 }
 

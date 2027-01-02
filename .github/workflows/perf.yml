@@ -38,16 +38,31 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Two macOS rows, because one job for both came too close to its time limit. Their scopes
+          # are complements, so each perf target runs in exactly one of them.
           - os: xcode-27
+            row: browser
             target_tag: perf
+            scope: //donner/editor/wasm/...
+            cache: perf-browser
             # The interaction latency gates miss their targets on this hosted runner (#1666), so
             # this job records them without failing on a miss. Every other run enforces them.
             latency_gates: report
             # Likewise the tracked completion checks, each only in its report scope in
             # latency-gates.mjs, until their fixes (#1675, #1676, #2106).
             completion_checks: report
+          - os: xcode-27
+            row: native
+            target_tag: perf
+            scope: //... except //donner/editor/wasm/...
+            cache: perf
+            latency_gates: report
+            completion_checks: report
           - os: ubuntu-24.04
+            row: linux
             target_tag: perf_linux
+            scope: //...
+            cache: perf
             latency_gates: enforce
             completion_checks: enforce
     runs-on: ${{ matrix.os }}
@@ -92,36 +107,31 @@ jobs:
       - name: Restore Bazel action cache
         uses: ./.github/actions/cache-bazel-actions
         with:
-          namespace: perf
+          namespace: ${{ matrix.cache }}
 
       - name: Discover perf-tagged test targets
         id: discover
         shell: bash
         env:
           TARGET_TAG: ${{ matrix.target_tag }}
+          TARGET_SCOPE: ${{ matrix.scope }}
         run: |
           set -euo pipefail
 
           targets="$(
-            bazelisk query "tests(//...) intersect attr(\"tags\", \"${TARGET_TAG}\", //...)" |
+            bazelisk query "tests(//...) intersect attr(\"tags\", \"${TARGET_TAG}\", //...) intersect (${TARGET_SCOPE})" |
               python3 -c 'import sys; print(" ".join(line.strip() for line in sys.stdin if line.strip()))'
           )"
 
           if [[ -z "$targets" ]]; then
-            if [[ "$TARGET_TAG" == "perf_linux" ]]; then
-              echo "No Linux GPU perf targets found; the nightly lane must measure recording and Vulkan."
-              exit 1
-            fi
-            echo "No perf-tagged test targets found."
-            echo "targets=" >> "$GITHUB_OUTPUT"
-            exit 0
+            echo "No $TARGET_TAG target found in $TARGET_SCOPE; every row must measure something."
+            exit 1
           fi
 
           echo "targets=$targets" >> "$GITHUB_OUTPUT"
 
       # Finish compilation before measuring.
       - name: Build perf-tagged targets
-        if: steps.discover.outputs.targets != ''
         run: bazelisk build $PERF_FLAGS ${{ steps.discover.outputs.targets }}
 
       # Before the tests, so a run that reaches the job limit while testing still leaves its build
@@ -129,20 +139,19 @@ jobs:
       - name: Save Bazel action cache before the tests
         uses: ./.github/actions/cache-bazel-actions
         with:
-          namespace: perf
+          namespace: ${{ matrix.cache }}
           mode: save
 
       # One uncached test at a time.
       - name: Test perf-tagged targets
         id: perf
-        if: steps.discover.outputs.targets != ''
         run: >-
           bazelisk test $PERF_FLAGS
           --test_output=all --local_test_jobs=1 --nocache_test_results
           ${{ steps.discover.outputs.targets }}
 
       - name: Summarize interaction latency gates
-        if: ${{ !cancelled() && matrix.target_tag == 'perf' && steps.perf.outcome != 'skipped' }}
+        if: ${{ !cancelled() && matrix.row == 'browser' && steps.perf.outcome != 'skipped' }}
         shell: bash
         env:
           PERF_OUTCOME: ${{ steps.perf.outcome }}
@@ -163,12 +172,12 @@ jobs:
             "$logs/browser_responsiveness_perf_test_firefox_dpr1" \
             >> "$GITHUB_STEP_SUMMARY"
 
-      # Both matrix entries run this job, so artifact names carry the entry's target tag.
+      # Every matrix entry runs this job, so artifact names carry the entry's row.
       - name: Upload perf test failure artifacts
         if: failure() && steps.perf.outcome == 'failure'
         uses: ./.github/actions/upload-bazel-test-artifacts
         with:
-          name: perf-test-failure-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ matrix.target_tag }}
+          name: perf-test-failure-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ matrix.row }}
 
       # A passing browser responsiveness run prints more than Bazel's console limit, so its
       # measured values are kept only in its test log; retain passing runs' logs as well.
@@ -176,4 +185,4 @@ jobs:
         if: ${{ !cancelled() && steps.perf.outcome == 'success' }}
         uses: ./.github/actions/upload-bazel-test-artifacts
         with:
-          name: perf-test-logs-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ matrix.target_tag }}
+          name: perf-test-logs-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ matrix.row }}

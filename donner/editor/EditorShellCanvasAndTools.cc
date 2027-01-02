@@ -141,6 +141,13 @@ bool CanAttemptSelectedRedrag(bool selectToolActive, bool cacheMatchesSelection,
          handleIntent.kind == SelectionTransformHandleKind::None;
 }
 
+/// Selection boxes of the displayed frame, or of the next one while nothing is displayed.
+SelectionBoxes PressableSelectionBoxes(const SelectionBoundsCache& cache) {
+  return cache.displayedBoundsDoc.empty()
+             ? SelectionBoxes{cache.pendingBoundsDoc, cache.pendingPaintBoundsDoc}
+             : SelectionBoxes{cache.displayedBoundsDoc, cache.displayedPaintBoundsDoc};
+}
+
 bool IsOccludedSelectedBoundsPress(const Vector2d& documentPoint,
                                    std::span<const Box2d> selectionBoundsDoc,
                                    std::span<const Box2d> occludingBoundsDoc,
@@ -1476,11 +1483,8 @@ SelectionTransformHandleIntent EditorShell::cachedSelectionHandleIntentAt(
   if (boundsCache.lastSelection != app_.selectedElements()) {
     return SelectionTransformHandleIntent{};
   }
-  const std::vector<Box2d>& boundsDoc = !boundsCache.displayedBoundsDoc.empty()
-                                            ? boundsCache.displayedBoundsDoc
-                                            : boundsCache.pendingBoundsDoc;
-  return HitTestSelectionTransformHandles(boundsDoc, documentPoint, pointerHitTestPixelsPerDocUnit,
-                                          includeRotate);
+  return HitTestSelectionTransformHandles(PressableSelectionBoxes(boundsCache), documentPoint,
+                                          pointerHitTestPixelsPerDocUnit, includeRotate);
 }
 
 void EditorShell::applyTextFrameCursor(const SelectionTransformHandleIntent& textFrameIntent) {
@@ -1526,9 +1530,6 @@ EditorShell::BufferedClickIntent EditorShell::prepareBufferedClickIntent(
   const auto& pendingClick = *interactionController_.pendingClick();
   const auto& boundsCache = renderCoordinator_.selectionBoundsCache();
   const bool cacheMatchesSelection = boundsCache.lastSelection == app_.selectedElements();
-  const std::vector<Box2d>& redragBoundsDoc = !boundsCache.displayedBoundsDoc.empty()
-                                                  ? boundsCache.displayedBoundsDoc
-                                                  : boundsCache.pendingBoundsDoc;
   const std::vector<Box2d>& redragOccludingBoundsDoc =
       !boundsCache.displayedOccludingBoundsDoc.empty() ? boundsCache.displayedOccludingBoundsDoc
                                                        : boundsCache.pendingOccludingBoundsDoc;
@@ -1544,8 +1545,8 @@ EditorShell::BufferedClickIntent EditorShell::prepareBufferedClickIntent(
   const bool selectDragIntent = pendingClick.releasedDragPoint.has_value() ||
                                 ImGui::IsMouseDragging(ImGuiMouseButton_Left, 2.0f);
   const bool occludedSelectedPress = IsOccludedSelectedBoundsPress(
-      pendingClick.documentPoint, redragBoundsDoc, redragOccludingBoundsDoc,
-      pointerHitTestPixelsPerDocUnit, redragEligible);
+      pendingClick.documentPoint, PressableSelectionBoxes(boundsCache).paintDoc,
+      redragOccludingBoundsDoc, pointerHitTestPixelsPerDocUnit, redragEligible);
   return {pendingHandleIntent, redragEligible, leftMouseDown, selectDragIntent,
           occludedSelectedPress};
 }
@@ -1570,12 +1571,11 @@ bool EditorShell::tryBufferedSelectionRedrag(const BufferedClickIntent& intent,
   }
   documentSyncController_.flushPendingTextEdits(app_, textEditor_);
   const auto& boundsCache = renderCoordinator_.selectionBoundsCache();
-  const std::span<const Box2d> redragBoundsDoc =
-      ActiveRedragBounds(boundsCache.displayedBoundsDoc, boundsCache.pendingBoundsDoc);
+  const SelectionBoxes redragBoxes = PressableSelectionBoxes(boundsCache);
   const std::span<const Box2d> redragOccludingBoundsDoc = ActiveRedragBounds(
       boundsCache.displayedOccludingBoundsDoc, boundsCache.pendingOccludingBoundsDoc);
   if (selectTool_.tryStartRedragOnSelected(app_, pendingClick.documentPoint, pendingClick.modifiers,
-                                           redragBoundsDoc, redragOccludingBoundsDoc)) {
+                                           redragBoxes, redragOccludingBoundsDoc)) {
     return true;
   }
   if (!intent.selectDragIntent) {
@@ -1584,7 +1584,7 @@ bool EditorShell::tryBufferedSelectionRedrag(const BufferedClickIntent& intent,
   // INVARIANT: A held drag of selected artwork keeps priority over broader later-painted bounds.
   // An un-moved click still reaches normal hit testing.
   return selectTool_.tryStartRedragOnSelected(app_, pendingClick.documentPoint,
-                                              pendingClick.modifiers, redragBoundsDoc,
+                                              pendingClick.modifiers, redragBoxes,
                                               std::span<const Box2d>());
 }
 

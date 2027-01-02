@@ -40,6 +40,7 @@ struct DotLottieError {
     DecompressionFailed,
     CrcMismatch,
     MissingManifest,
+    ManifestTooComplex,
     AnimationNotFound,
   };
 
@@ -62,6 +63,7 @@ inline std::ostream& operator<<(std::ostream& os, DotLottieError::Code code) {
     case DotLottieError::Code::DecompressionFailed: return os << "DecompressionFailed";
     case DotLottieError::Code::CrcMismatch: return os << "CrcMismatch";
     case DotLottieError::Code::MissingManifest: return os << "MissingManifest";
+    case DotLottieError::Code::ManifestTooComplex: return os << "ManifestTooComplex";
     case DotLottieError::Code::AnimationNotFound: return os << "AnimationNotFound";
   }
   return os << "Unknown";
