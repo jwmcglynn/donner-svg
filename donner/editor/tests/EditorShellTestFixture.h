@@ -51,7 +51,6 @@
 #include "donner/editor/EmbeddedSvgIcon.h"
 #include "donner/editor/FillStrokeWidget.h"
 #include "donner/editor/ImGuiInternalIncludes.h"
-#include "donner/editor/InMemoryClipboard.h"
 #include "donner/editor/LayersPanel.h"
 #include "donner/editor/PresentedFrameComposer.h"
 #include "donner/editor/gui/EditorWindow.h"
@@ -63,6 +62,7 @@
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/editor/tests/CompositorDebugPanelTestAccess.h"
 #include "donner/editor/tests/ImGuiPopupTestUtils.h"
+#include "donner/editor/tests/InMemoryClipboard.h"
 #include "donner/editor/tests/PreviewScriptTestUtils.h"
 #include "donner/editor/tests/RenderCoordinatorTestAccess.h"
 #include "donner/svg/SVGGeometryElement.h"
@@ -1422,7 +1422,7 @@ public:
                                      const Box2d& selectionBounds) {
     const std::array<Box2d, 1> bounds = {selectionBounds};
     return shell.selectTool_.tryStartRedragOnSelected(shell.app_, documentPoint, MouseModifiers{},
-                                                      bounds);
+                                                      SelectionBoxes{bounds, bounds});
   }
 
   static bool MoveSelectedShapeDrag(EditorShell& shell, const Vector2d& documentPoint) {

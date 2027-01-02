@@ -222,6 +222,49 @@ class TestMinimizeTarget:
         assert "seed" in persistent_files
         assert "found" in persistent_files
 
+    def test_passes_runfiles_dir_and_declared_corpus_files(self, tmp_path):
+        """minimize_target sets RUNFILES_DIR and includes target.corpus_files."""
+        seed_file = tmp_path / "other_pkg" / "cff-letter.otf"
+        seed_file.parent.mkdir(parents=True)
+        seed_file.write_bytes(b"OTTO")
+
+        run_corpus = tmp_path / "run_corpus"
+        run_corpus.mkdir()
+        (run_corpus / "found").write_bytes(b"found_data")
+
+        persistent = tmp_path / "persistent"
+        persistent.mkdir()
+
+        fake_merge = tmp_path / "font_decoder_fuzzer_bin"
+        runfiles_dir = tmp_path / "font_decoder_fuzzer_bin.runfiles"
+        (runfiles_dir / "donner").mkdir(parents=True)
+        (runfiles_dir / "donner" / "font.ttf").write_bytes(b"font")
+        fake_merge.write_text(
+            '#!/bin/bash\n'
+            'if [ -z "${RUNFILES_DIR:-}" ] || [ ! -f "${RUNFILES_DIR}/donner/font.ttf" ]; then\n'
+            '    echo "missing runfiles" >&2\n'
+            '    exit 1\n'
+            'fi\n'
+            'OUTPUT_DIR="$2"\n'
+            'shift 2\n'
+            'for dir in "$@"; do\n'
+            '    cp "$dir"/* "$OUTPUT_DIR/" 2>/dev/null || true\n'
+            'done\n'
+        )
+        fake_merge.chmod(0o755)
+
+        target = FuzzerTarget(
+            label="//donner/svg/text:font_decoder_fuzzer_bin",
+            name="font_decoder_fuzzer",
+            binary_path=fake_merge,
+            corpus_files=[seed_file],
+        )
+        result = minimize_target(target, run_corpus, persistent)
+        assert result["status"] == "ok"
+        persistent_files = {f.name for f in (persistent / "font_decoder_fuzzer").iterdir()}
+        assert "cff-letter.otf" in persistent_files
+        assert "found" in persistent_files
+
     def test_binary_failure(self, tmp_path):
         run_corpus = tmp_path / "run_corpus"
         run_corpus.mkdir()

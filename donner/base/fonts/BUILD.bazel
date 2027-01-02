@@ -36,6 +36,13 @@ donner_cc_fuzzer(
     deps = [":sfnt_utils"],
 )
 
+# A font with CFF outlines and the letter `A`, with a local and a global subroutine. Its tables and
+# its outline were written for this corpus, without data of another font.
+exports_files(
+    ["tests/sfnt_utils_corpus/cff-letter.otf"],
+    visibility = ["//donner/svg/text:__pkg__"],
+)
+
 exports_files(
     ["testdata/valid-001.woff"],
     visibility = ["//donner:__subpackages__"],

@@ -47,6 +47,7 @@
 #include "donner/svg/core/MarkerOrient.h"
 #include "donner/svg/core/MarkerUnits.h"
 #include "donner/svg/core/NonScalingStroke.h"
+#include "donner/svg/core/TransformReferenceBoxProvider.h"
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/properties/ClipPath.h"
 #include "donner/svg/properties/PropertyRegistry.h"
@@ -228,7 +229,7 @@ public:
   /// unbounded.
   static constexpr std::size_t kMaximumNestedReferenceWork = 1 << 14;
 
-  explicit BoundingBoxQuery(Registry& registry) : registry_(registry) {
+  explicit BoundingBoxQuery(Registry& registry) : registry_(registry), referenceBoxPass_(registry) {
     if (const auto* document = registry.ctx().find<SVGDocumentContext>()) {
       userLanguages_ = document->userLanguages;
       supportedExtensions_ = document->supportedExtensions;
@@ -581,6 +582,12 @@ private:
         sizeInstancedElement(EntityHandle(registry_, entity));
       }
       shapes_.instantiateShadowComputedPaths(registry_, instance, warningSink_);
+      // INVARIANT: The `use` now has content, which can change its box and those of the groups
+      // around it. All other boxes stay, so that a `use` on each level does not measure them again.
+      for (Entity around = use.entity(); around != entt::null;
+           around = registry_.get<TreeComponent>(around).parent()) {
+        referenceBoxPass_.forgetBoxesOf(around);
+      }
     });
   }
 
@@ -1177,6 +1184,8 @@ private:
   }
 
   Registry& registry_;
+  /// Shares the reference boxes of transforms between the elements of this query.
+  ScopedTransformReferenceBoxPass referenceBoxPass_;
   LayoutSystem layout_;
   ShapeSystem shapes_;
   ParseWarningSink warningSink_ = ParseWarningSink::Disabled();

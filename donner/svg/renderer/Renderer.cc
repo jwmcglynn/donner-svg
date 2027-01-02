@@ -1392,16 +1392,16 @@ void AcquireAtlasWriteLocksWithPrefetch(
     if (anyCallerLocked) {
       break;
     }
-    auto pending = CollectPendingAtlasResources(lockOrder);
+    const auto pending = CollectPendingAtlasResources(lockOrder);
     if (!pending) {
       // INVARIANT: Return with every lock held. A release before the render lets another thread add
       // a resource that this loop did not fetch.
       break;
     }
-    // INVARIANT: Release every document before loading. The resource loader and the SVG parser are
-    // client code and can wait for one of these locks.
+    // INVARIANT: Release every document before loading. The resource loader is client code and can
+    // wait for one of these locks.
     accessGuards.reset();
-    RendererDriver::loadPendingExternalResources(std::move(*pending));
+    RendererDriver::loadPendingExternalResources(*pending);
   }
 }
 
