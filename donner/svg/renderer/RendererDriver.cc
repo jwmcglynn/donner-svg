@@ -3707,11 +3707,14 @@ bool IsRefusedUseOrShape(Registry& registry, const components::RenderingInstance
          IsVisibleRefusedShape(registry, instance, style);
 }
 
-/// Whether \p paint comes from an ancestor, and its place depends on a box that lacks refused
-/// content.
-bool IsPaintPlacedByIncompleteBox(const components::ResolvedPaintServer& paint) {
+/// Whether the place of \p paint depends on a box that lacks refused content. That is the box of an
+/// ancestor if the paint comes from it, or else the own box of the element, which lacks content if
+/// \p ownBoxLacksContent.
+bool IsPaintPlacedByIncompleteBox(const components::ResolvedPaintServer& paint,
+                                  bool ownBoxLacksContent = false) {
   const auto* ref = std::get_if<components::PaintResolvedReference>(&paint);
-  if (ref == nullptr || !ref->contextRemap || !ref->contextRemap->lacksRefusedContent) {
+  if (ref == nullptr ||
+      !(ref->contextRemap ? ref->contextRemap->lacksRefusedContent : ownBoxLacksContent)) {
     return false;
   }
   const EntityHandle server = ref->reference.handle;
@@ -8339,28 +8342,30 @@ bool SpanGlyphsCanLeaveMark(const PaintParams& paint, const components::Computed
          TextRunStrokeCanLeaveMark(paint, text, index);
 }
 
-/// Whether span \p index of \p text shows a paint that is placed by an incomplete box.
+/// Whether span \p index of \p text shows a paint that is placed by an incomplete box. The box of
+/// the text is incomplete if \p textLacksPath.
 bool SpanShowsPaintOfIncompleteBox(const PaintParams& paint,
-                                   const components::ComputedTextComponent& text,
-                                   std::size_t index) {
+                                   const components::ComputedTextComponent& text, std::size_t index,
+                                   bool textLacksPath) {
   bool result = false;
   ForEachPaintShownBySpan(paint, text, index,
                           [&](const components::ResolvedPaintServer& server, bool /*forStroke*/,
                               const std::optional<std::uint64_t>& /*slot*/) {
-                            result = result || IsPaintPlacedByIncompleteBox(server);
+                            result = result || IsPaintPlacedByIncompleteBox(server, textLacksPath);
                           });
   return result;
 }
 
 /// Whether a draw of \p text with \p params lacks something of its span \p index, or shows it in
-/// the wrong place, because of a limit.
+/// the wrong place, because of a limit. \p textLacksPath tells whether a span of the text lacks the
+/// path that it is on.
 bool LosesSpan(const PaintParams& paint, const components::ComputedTextComponent& text,
-               const TextParams& params, std::size_t index) {
+               const TextParams& params, std::size_t index, bool textLacksPath) {
   const components::ComputedTextComponent::TextSpan& span = text.spans[index];
   if (span.opacity <= 0.0 || !DrawsSpan(span, params)) {
     return false;
   }
-  return span.lostDecorations || SpanShowsPaintOfIncompleteBox(paint, text, index) ||
+  return span.lostDecorations || SpanShowsPaintOfIncompleteBox(paint, text, index, textLacksPath) ||
          (span.textPathRefused && SpanGlyphsCanLeaveMark(paint, text, index));
 }
 #endif
@@ -8428,9 +8433,11 @@ void RendererDriver::recordLostTextContent(const PaintParams& paint,
                                            const TextParams& params,
                                            const std::optional<ShownTextPatterns>& rendered) {
 #ifdef DONNER_TEXT_ENABLED
+  const bool textLacksPath = std::ranges::any_of(
+      text.spans, &components::ComputedTextComponent::TextSpan::textPathRefused);
   bool lost = false;
   for (std::size_t i = 0; i < text.spans.size(); ++i) {
-    lost = lost || LosesSpan(paint, text, params, i);
+    lost = lost || LosesSpan(paint, text, params, i, textLacksPath);
   }
   ForEachPatternShownByText(
       paint, text, params,

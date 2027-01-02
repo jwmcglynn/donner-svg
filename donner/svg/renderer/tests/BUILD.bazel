@@ -737,6 +737,9 @@ donner_cc_test(
     srcs = ["RendererDrawAccess_tests.cc"],
     data = ["//third_party/web-platform-tests:fonts/Ahem.ttf"],
     opens_gpu_device = True,
+    # Slow only on software Vulkan; the short Darwin run stays in one process.
+    shard_count = 2,
+    tags = ["ci-darwin-unsharded"],
     target_compatible_with = select({
         "//donner/base:threading_disabled": ["@platforms//:incompatible"],
         "//conditions:default": [],
@@ -1448,7 +1451,9 @@ donner_cc_test(
     name = "nesting_limit_tests",
     srcs = ["NestingLimit_tests.cc"],
     opens_gpu_device = True,
-    shard_count = 4,
+    # Slow only on software Vulkan; the short Darwin run stays in one process.
+    shard_count = 8,
+    tags = ["ci-darwin-unsharded"],
     variants = [
         "tiny",
         "no_text",
@@ -1462,6 +1467,7 @@ donner_cc_test(
         "//donner/base/encoding:base64",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg",
+        "//donner/svg/components:components_core",
         "//donner/svg/parser",
         "//donner/svg/renderer",
         "//donner/svg/tests:parser_test_utils",
@@ -1474,6 +1480,9 @@ donner_cc_test(
     name = "external_paint_server_tests",
     srcs = ["ExternalPaintServer_tests.cc"],
     opens_gpu_device = True,
+    # Slow only on software Vulkan; the short Darwin run stays in one process.
+    shard_count = 3,
+    tags = ["ci-darwin-unsharded"],
     variants = [
         "tiny",
         "no_text",
@@ -1562,7 +1571,7 @@ donner_cc_test(
     # 58.9 s and 59.0 s under ASan on the hosted nightly runner, then timed out at the 60 s
     # `size = "small"` ceiling while still passing case by case. Sharding splits the work so each
     # shard keeps wide headroom under the same limit; the variants inherit the shard count.
-    shard_count = 4,
+    shard_count = 8,
     variants = [
         "tiny",
         "no_text",
@@ -3668,6 +3677,9 @@ donner_cc_test(
     name = "filter_function_region_tests",
     srcs = ["FilterFunctionRegion_tests.cc"],
     opens_gpu_device = True,
+    # Slow only on software Vulkan; the short Darwin run stays in one process.
+    shard_count = 2,
+    tags = ["ci-darwin-unsharded"],
     variants = ["geode"],
     deps = [
         ":image_comparison_test_fixture",
@@ -4212,6 +4224,7 @@ donner_cc_test(
         "//donner/base",
         "//donner/base/encoding:base64",
         "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/lottie:lottie_core",
         "//donner/svg",
         "//donner/svg/components",
         "//donner/svg/components:document_resource_family_budget",

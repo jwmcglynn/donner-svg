@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <cstddef>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -46,9 +47,9 @@ std::vector<Entity> CollectAnimationEntities(
 /// @return False for foreign, unbound-prefix, or excessively deep ancestry.
 bool IsAnimationInSvgNamespace(Registry& registry, Entity entity);
 
-/// Elements with the result of \ref IsAnimationInSvgNamespace for them. Valid until the document
-/// changes.
-using SvgNamespaceResults = std::unordered_map<Entity, bool>;
+/// Elements with the number of elements from each to the root, both included, or with zero if one
+/// of them is not in the SVG namespace. Valid until the document changes.
+using SvgNamespaceResults = std::unordered_map<Entity, std::size_t>;
 
 /// Whether \p animation can have an effect at some time: it and its ancestors are in the SVG
 /// namespace, and its own conditional processing attributes pass.

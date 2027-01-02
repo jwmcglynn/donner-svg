@@ -997,7 +997,9 @@ TEST_P(SVGUseElementOutsideDocumentTests, IsMeasured) {
   const std::vector<SVGElement> sources = {document.querySelector("#r").value()};
 
   const auto bounds = BoxEq(Vector2d(15, 11), Vector2d(37, 33));
+  const auto fillBounds = BoxEq(Vector2d(16, 12), Vector2d(36, 32));
   EXPECT_THAT(use.worldBounds(), Optional(bounds));
+  EXPECT_THAT(use.worldFillBounds(), Optional(fillBounds));
   EXPECT_THAT(use.elementFromWorld(), TransformIs(0.0, 1.0, -1.0, 0.0, 46.0, 2.0));
   const auto reference = use.instanceReference();
   ASSERT_THAT(reference, Ne(std::nullopt));
@@ -1014,6 +1016,11 @@ TEST_P(SVGUseElementOutsideDocumentTests, IsMeasured) {
   EXPECT_THAT(
       controller.sharedOccurrenceWorldBounds(use, sources),
       testing::ElementsAre(Optional(bounds), Optional(BoxEq(Vector2d(109, 9), Vector2d(131, 31)))));
+  EXPECT_THAT(controller.occurrenceWorldBounds(use, sources, /*includeStroke=*/false),
+              testing::ElementsAre(Optional(fillBounds)));
+  EXPECT_THAT(controller.sharedOccurrenceWorldBounds(use, sources, /*includeStroke=*/false),
+              testing::ElementsAre(Optional(fillBounds),
+                                   Optional(BoxEq(Vector2d(110, 10), Vector2d(130, 30)))));
 
   // The box of a parent depends on the instance, and with it the place of the parent's children.
   group.setAttribute("style", "transform-box: fill-box; transform-origin: right bottom");
