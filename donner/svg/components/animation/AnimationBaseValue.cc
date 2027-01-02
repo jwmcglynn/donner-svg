@@ -301,6 +301,153 @@ std::string SerializeTextUnderlineOffset(const TextUnderlineOffset& value) {
   return std::string(std::string_view(value.value.toRcString()));
 }
 
+std::string SerializeTextDecorationThickness(const TextDecorationThickness& value) {
+  if (value.kind == TextDecorationThickness::Kind::Auto) {
+    return "auto";
+  }
+  if (value.kind == TextDecorationThickness::Kind::FromFont) {
+    return "from-font";
+  }
+  return std::string(std::string_view(value.value.toRcString()));
+}
+
+std::string SerializeLineHeight(const LineHeight& value) {
+  if (value.isNormal()) {
+    return "normal";
+  }
+  if (value.isNumber()) {
+    return value.number.expr ? std::string(std::string_view(value.number.expr->toCssText()))
+                             : donner::detail::FormatNumberForSVG(value.number.constantValue);
+  }
+  return std::string(std::string_view(value.length.toRcString()));
+}
+
+std::string SerializeClipRect(const ClipRect& value) {
+  if (value.isAuto) {
+    return "auto";
+  }
+  const auto side = [](const std::optional<Lengthd>& length) {
+    return length ? std::string(std::string_view(length->toRcString())) : std::string("auto");
+  };
+  return "rect(" + side(value.top) + ", " + side(value.right) + ", " + side(value.bottom) + ", " +
+         side(value.left) + ")";
+}
+
+void AppendQuotedCssString(std::string& out, std::string_view text) {
+  out.push_back('"');
+  for (const char ch : text) {
+    if (ch == '"' || ch == '\\') {
+      out.push_back('\\');
+    }
+    out.push_back(ch);
+  }
+  out.push_back('"');
+}
+
+std::optional<std::string> SerializeColorScheme(const SupportedColorSchemes& value,
+                                                AnimationResourceBudget* budget) {
+  std::size_t bytes = 16;
+  if (value.names) {
+    for (const RcString& name : *value.names) {
+      if (name.size() + 1 > AnimationResourceBudget::kMaximumSourceBytes - bytes) {
+        return std::nullopt;
+      }
+      bytes += name.size() + 1;
+    }
+  }
+  if (budget && !budget->reserveSourceBytes(bytes)) {
+    return std::nullopt;
+  }
+  return StreamValueToString(
+      [](std::ostream& out, const void* ptr) {
+        out << *static_cast<const SupportedColorSchemes*>(ptr);
+      },
+      &value);
+}
+
+std::optional<std::string> SerializeFontVariationSettings(const FontVariationSettings& value,
+                                                          AnimationResourceBudget* budget) {
+  if (value.empty()) {
+    return std::string("normal");
+  }
+  if (budget && !budget->reserveSourceBytes(value.size() * 32)) {
+    return std::nullopt;
+  }
+  std::string out;
+  for (std::size_t i = 0; i < value.size(); ++i) {
+    if (i > 0) {
+      out += ", ";
+    }
+    const uint32_t tag = value[i].tag;
+    const char chars[4] = {static_cast<char>((tag >> 24) & 0xff),
+                           static_cast<char>((tag >> 16) & 0xff),
+                           static_cast<char>((tag >> 8) & 0xff), static_cast<char>(tag & 0xff)};
+    AppendQuotedCssString(out, std::string_view(chars, 4));
+    out.push_back(' ');
+    out += donner::detail::FormatNumberForSVG(value[i].value);
+  }
+  return out;
+}
+
+std::optional<std::string> SerializeTextEmphasisStyle(const TextEmphasisStyle& value,
+                                                      AnimationResourceBudget* budget) {
+  if (value.kind == TextEmphasisStyle::Kind::String) {
+    const std::string_view text(value.text);
+    if (text.size() > (AnimationResourceBudget::kMaximumSourceBytes - 4) / 2 ||
+        (budget && !budget->reserveSourceBytes(text.size() * 2 + 2))) {
+      return std::nullopt;
+    }
+    std::string out;
+    AppendQuotedCssString(out, text);
+    return out;
+  }
+  return StreamValueToString(
+      [](std::ostream& out, const void* ptr) {
+        out << *static_cast<const TextEmphasisStyle*>(ptr);
+      },
+      &value);
+}
+
+std::string SerializeBaselineShift(const BaselineShift& value, bool requireCssUnit = false) {
+  if (value.keyword != BaselineShiftKeyword::Length) {
+    return StreamValueToString(
+        [](std::ostream& out, const void* ptr) { out << *static_cast<const BaselineShift*>(ptr); },
+        &value);
+  }
+  if (requireCssUnit && !value.length.hasMathExpr() && value.length.unit == Lengthd::Unit::None &&
+      value.length.value != 0.0) {
+    return donner::detail::FormatNumberForSVG(value.length.value) + "px";
+  }
+  return std::string(std::string_view(value.length.toRcString()));
+}
+
+template <typename T>
+std::optional<std::string> SerializeCssStructValue(
+    [[maybe_unused]] const T& value, [[maybe_unused]] AnimationResourceBudget* budget) {
+  if constexpr (std::is_same_v<T, TextDecorationThickness>) {
+    return SerializeTextDecorationThickness(value);
+  } else if constexpr (std::is_same_v<T, LineHeight>) {
+    return SerializeLineHeight(value);
+  } else if constexpr (std::is_same_v<T, ClipRect>) {
+    return SerializeClipRect(value);
+  } else if constexpr (std::is_same_v<T, SupportedColorSchemes>) {
+    return SerializeColorScheme(value, budget);
+  } else if constexpr (std::is_same_v<T, FontVariationSettings>) {
+    return SerializeFontVariationSettings(value, budget);
+  } else if constexpr (std::is_same_v<T, TextEmphasisStyle>) {
+    return SerializeTextEmphasisStyle(value, budget);
+  } else if constexpr (std::is_same_v<T, TextEmphasisPosition>) {
+    return StreamValueToString(
+        [](std::ostream& out, const void* ptr) {
+          out << *static_cast<const TextEmphasisPosition*>(ptr);
+        },
+        &value);
+  } else if constexpr (std::is_same_v<T, BaselineShift>) {
+    return SerializeBaselineShift(value);
+  }
+  return std::nullopt;
+}
+
 std::optional<std::string> SerializeTextShadowList(const std::vector<TextShadow>& value,
                                                    const AnimationValueContext& context,
                                                    AnimationResourceBudget* budget) {
@@ -397,7 +544,7 @@ std::optional<std::string> SerializeValue(const T& value, const AnimationValueCo
   } else if constexpr (std::is_same_v<T, std::vector<MaskSize>>) {
     return SerializeMaskSizeList(value, budget);
   }
-  return std::nullopt;
+  return SerializeCssStructValue(value, budget);
 }
 
 template <typename Properties>
@@ -883,6 +1030,25 @@ void ConfigureNumericContext(Registry& registry, Entity target, std::string_view
   }
 }
 
+template <typename Value>
+std::optional<std::string> UnsetStylePropertyFallback(
+    [[maybe_unused]] std::string_view name, [[maybe_unused]] const AnimationValueContext& context) {
+  if constexpr (std::is_same_v<Value, StrokeDasharray> || std::is_same_v<Value, Reference> ||
+                std::is_same_v<Value, std::vector<TextShadow>>) {
+    return "none";
+  } else if constexpr (std::is_same_v<Value, Lengthd>) {
+    if (name == "inline-size") {
+      return "auto";
+    }
+    return name == "path-length" ? std::optional<std::string>("none") : std::nullopt;
+  } else if constexpr (std::is_same_v<Value, css::Color>) {
+    return (name == "text-decoration-color" || name == "text-emphasis-color")
+               ? std::optional<std::string>(context.currentColor.toHexString())
+               : std::nullopt;
+  }
+  return std::nullopt;
+}
+
 /// Share readers for repeated property types across the expanded registry tuple.
 template <typename PropertyType>
 [[gnu::noinline]] void ReadStyleProperty(const PropertyType& property,
@@ -895,14 +1061,7 @@ template <typename PropertyType>
     result = SerializeValue(*value, context, &budget);
   } else {
     using Value = std::remove_cvref_t<decltype(*property.getStoredValue())>;
-    if constexpr (std::is_same_v<Value, StrokeDasharray> || std::is_same_v<Value, Reference> ||
-                  std::is_same_v<Value, std::vector<TextShadow>>) {
-      result = "none";
-    } else if constexpr (std::is_same_v<Value, Lengthd>) {
-      if (property.name == "inline-size") {
-        result = "auto";
-      }
-    }
+    result = UnsetStylePropertyFallback<Value>(property.name, context);
   }
 }
 
@@ -994,19 +1153,124 @@ std::optional<std::string> SerializeMaskShorthand(const PropertyRegistry& proper
   return out;
 }
 
+std::string_view VerticalAlignBaselineKeyword(DominantBaseline baseline) {
+  switch (baseline) {
+    case DominantBaseline::TextBottom: return "text-bottom";
+    case DominantBaseline::Alphabetic: return "alphabetic";
+    case DominantBaseline::Ideographic: return "ideographic";
+    case DominantBaseline::Middle: return "middle";
+    case DominantBaseline::Central: return "central";
+    case DominantBaseline::Mathematical: return "mathematical";
+    case DominantBaseline::TextTop: return "text-top";
+    default: return {};
+  }
+}
+
+std::string SerializeVerticalAlignShorthand(const PropertyRegistry& properties) {
+  const std::string_view alignment = VerticalAlignBaselineKeyword(
+      properties.alignmentBaseline.get().value_or(DominantBaseline::Auto));
+  const BaselineShift shift = properties.baselineShift.get().value_or(BaselineShift());
+  const bool shiftIsZero = shift.keyword == BaselineShiftKeyword::Length &&
+                           !shift.length.hasMathExpr() && shift.length.value == 0.0;
+  if (alignment.empty() && shiftIsZero) {
+    return "baseline";
+  }
+  if (shiftIsZero) {
+    return std::string(alignment);
+  }
+  const std::string shiftText = SerializeBaselineShift(shift, /*requireCssUnit=*/true);
+  return alignment.empty() ? shiftText : std::string(alignment) + " " + shiftText;
+}
+
+std::optional<std::string> SerializeTextEmphasisShorthand(const PropertyRegistry& properties,
+                                                          const AnimationValueContext& context,
+                                                          AnimationResourceBudget* budget) {
+  auto style = SerializeTextEmphasisStyle(
+      properties.textEmphasisStyle.get().value_or(TextEmphasisStyle()), budget);
+  if (!style) {
+    return std::nullopt;
+  }
+  if (const auto color = properties.textEmphasisColor.get()) {
+    *style += " ";
+    *style += color->resolve(context.currentColor, 1).toHexString();
+  }
+  return style;
+}
+
+bool SameOptionalReference(const std::optional<Reference>& lhs,
+                           const std::optional<Reference>& rhs) {
+  return lhs.has_value() == rhs.has_value() && (!lhs || lhs->href == rhs->href);
+}
+
+std::optional<std::string> SerializeMarkerShorthand(const PropertyRegistry& properties,
+                                                    AnimationResourceBudget* budget) {
+  const auto start = properties.markerStart.get();
+  const auto mid = properties.markerMid.get();
+  const auto end = properties.markerEnd.get();
+  if (!SameOptionalReference(start, mid) || !SameOptionalReference(mid, end)) {
+    return std::string{};
+  }
+  return start ? SerializeReference(*start, budget) : std::optional<std::string>("none");
+}
+
+std::string_view CanonicalStylePropertyName(std::string_view attribute) {
+  if (attribute == "text-decoration-line") {
+    return "text-decoration";
+  }
+  if (attribute == "font-variant-caps") {
+    return "font-variant";
+  }
+  if (attribute == "word-wrap") {
+    return "overflow-wrap";
+  }
+  return attribute;
+}
+
+bool SerializeSpecialStyleProperty(const PropertyRegistry& properties, std::string_view attribute,
+                                   const AnimationValueContext& context,
+                                   AnimationResourceBudget& budget,
+                                   std::optional<std::string>& result) {
+  if (attribute == "mask") {
+    result = SerializeMaskShorthand(properties, context, &budget);
+    return true;
+  }
+  if (attribute == "vertical-align") {
+    result = SerializeVerticalAlignShorthand(properties);
+    return true;
+  }
+  if (attribute == "text-emphasis") {
+    result = SerializeTextEmphasisShorthand(properties, context, &budget);
+    return true;
+  }
+  if (attribute == "marker") {
+    result = SerializeMarkerShorthand(properties, &budget);
+    return true;
+  }
+  if (attribute == "font") {
+    result = std::string{};
+    return true;
+  }
+  if (attribute == "font-optical-sizing") {
+    result = properties.fontOpticalSizing.get().value_or(true) ? "auto" : "none";
+    return true;
+  }
+  return false;
+}
+
 /// Not inlined, because browsers limit the size of one WebAssembly function.
 [[gnu::noinline]] std::optional<std::string> StyleValue(const PropertyRegistry& properties,
                                                         std::string_view attribute,
                                                         const AnimationValueContext& context,
                                                         AnimationResourceBudget& budget) {
-  if (attribute == "mask") {
-    return SerializeMaskShorthand(properties, context, &budget);
-  }
   std::optional<std::string> result;
+  if (SerializeSpecialStyleProperty(properties, attribute, context, budget, result)) {
+    return result;
+  }
+  const std::string_view canonicalName = CanonicalStylePropertyName(attribute);
   const auto all = properties.allProperties();
   PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto index) {
     const auto& property = std::get<index>(all);
-    if (property.name != attribute) {
+    if (property.name != canonicalName) {
       return;
     }
     ReadStyleProperty(property, context, budget, result);
@@ -1082,17 +1346,33 @@ void ConfigureAnimationStyleContext(Registry& registry, Entity target,
   }
 }
 
+bool PreservesCalcPercentage(std::string_view attribute) {
+  static constexpr std::array<std::string_view, 9> kNames = {
+      "stroke-width",  "stroke-dasharray",      "stroke-dashoffset", "mask-size",
+      "mask-position", "text-underline-offset", "text-indent",       "text-decoration-thickness",
+      "line-height"};
+  return std::ranges::find(kNames, attribute) != kNames.end();
+}
+
+bool EmitsPxForMixedLengths(std::string_view attribute) {
+  static constexpr std::array<std::string_view, 7> kNames = {"mask-size",
+                                                             "mask-position",
+                                                             "text-underline-offset",
+                                                             "text-decoration-thickness",
+                                                             "text-indent",
+                                                             "path-length",
+                                                             "line-height"};
+  return std::ranges::find(kNames, attribute) != kNames.end();
+}
+
 void ConfigureValueKinds(Registry& registry, Entity target, std::string_view attribute,
                          const AnimationAttributeTraits& traits, AnimationValueContext& context) {
   context.angleValue =
       HasTrait(traits, AttributeTrait::MarkerAngle) && registry.all_of<MarkerComponent>(target);
   context.referenceValue = HasTrait(traits, AttributeTrait::Reference);
   const bool isMaskLengthList = attribute == "mask-size" || attribute == "mask-position";
-  const bool isUnderlineOffset = attribute == "text-underline-offset";
-  context.preserveCalcPercentage = attribute == "stroke-width" || attribute == "stroke-dasharray" ||
-                                   attribute == "stroke-dashoffset" || isMaskLengthList ||
-                                   isUnderlineOffset;
-  context.emitPxForMixedLengths = isMaskLengthList || isUnderlineOffset;
+  context.preserveCalcPercentage = PreservesCalcPercentage(attribute);
+  context.emitPxForMixedLengths = EmitsPxForMixedLengths(attribute);
   context.preserveCommaLayers = isMaskLengthList;
   context.textShadowValue = attribute == "text-shadow";
   context.numberPair = HasTrait(traits, AttributeTrait::NumberPair);
@@ -1106,9 +1386,12 @@ void ConfigureValueKinds(Registry& registry, Entity target, std::string_view att
 /// Whether the animated value of \p attribute is read by a parser that takes `calc()`, so that its
 /// font-relative units can be converted there.
 bool ReadsAnimatedMath(Registry& registry, Entity target, std::string_view attribute) {
-  static constexpr std::array<std::string_view, 6> kStyle = {
-      "stroke-width",   "stroke-dasharray", "stroke-dashoffset",
-      "letter-spacing", "word-spacing",     "text-underline-offset"};
+  static constexpr std::array<std::string_view, 10> kStyle = {
+      "stroke-width",      "stroke-dasharray",
+      "stroke-dashoffset", "letter-spacing",
+      "word-spacing",      "text-underline-offset",
+      "text-indent",       "text-decoration-thickness",
+      "path-length",       "line-height"};
   static constexpr std::array<std::string_view, 4> kSize = {"x", "y", "width", "height"};
   return std::find(kStyle.begin(), kStyle.end(), attribute) != kStyle.end() ||
          (std::find(kSize.begin(), kSize.end(), attribute) != kSize.end() &&

@@ -6325,39 +6325,13 @@ ParseResult<bool> PropertyRegistry::parsePresentationAttribute(std::string_view 
   return false;
 }
 
-namespace {
-
-bool IsAnimatedCssProperty(std::string_view name) {
-  static constexpr std::array<std::string_view, 14> kAnimatedCssProperties = {
-      "mask-image",
-      "mask-mode",
-      "mask-repeat",
-      "mask-position",
-      "mask-clip",
-      "mask-origin",
-      "mask-size",
-      "mask-composite",
-      "text-shadow",
-      "text-underline-offset",
-      "text-underline-position",
-      "text-emphasis-color",
-      "text-emphasis-style",
-      "text-emphasis-position",
-  };
-  return std::ranges::find(kAnimatedCssProperties, name) != kAnimatedCssProperties.end();
-}
-
-}  // namespace
-
 bool PropertyRegistry::parseAnimatedCssProperty(std::string_view name, std::string_view value) {
-  if (!IsAnimatedCssProperty(name)) {
-    return false;
-  }
   const PropertyParseFn* parseFn = kProperties.find(name);
   if (parseFn == nullptr) {
     return false;
   }
-  parser::PropertyParseFnParams params = parser::PropertyParseFnParams::CreateForAttribute(value);
+  parser::PropertyParseFnParams params =
+      parser::PropertyParseFnParams::CreateForAttribute(StringUtils::TrimCssWhitespace(value));
   params.specificity = css::Specificity::Animation();
   params.parseBehavior = parser::PropertyParseBehavior::Default;
   return !(*parseFn)(*this, params).has_value();

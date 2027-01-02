@@ -707,12 +707,15 @@ std::optional<std::vector<LengthSum>> SumsOf(const std::vector<Lengthd>& lengths
 }
 
 /// Write one sum: a plain length if one term is left without the zeros, otherwise `calc()`.
-std::string SumText(LengthSum sum) {
+std::string SumText(LengthSum sum, bool emitPx = false) {
   std::erase_if(sum, [](const Lengthd& term) { return term.value == 0; });
   if (sum.empty()) {
     return "0";
   }
   if (sum.size() == 1) {
+    if (emitPx && sum.front().unit == Lengthd::Unit::None) {
+      sum.front().unit = Lengthd::Unit::Px;
+    }
     return std::string(std::string_view(sum.front().toRcString()));
   }
   std::string output = "calc(";
@@ -730,7 +733,8 @@ std::string SumText(LengthSum sum) {
 
 std::optional<std::string> CombineLengthSums(const std::vector<LengthSum>& first,
                                              const std::vector<LengthSum>& second,
-                                             double firstWeight, double secondWeight) {
+                                             double firstWeight, double secondWeight,
+                                             bool emitPx = false) {
   if (first.size() != second.size()) {
     return std::nullopt;
   }
@@ -750,7 +754,7 @@ std::optional<std::string> CombineLengthSums(const std::vector<LengthSum>& first
     if (i != 0) {
       output.push_back(' ');
     }
-    output += SumText(std::move(sum));
+    output += SumText(std::move(sum), emitPx);
   }
   return output;
 }
@@ -776,11 +780,12 @@ bool NeedsLengthSums(const std::optional<std::vector<Lengthd>>& a,
 std::optional<std::string> CombineFontUnits(std::string_view first, std::string_view second,
                                             const std::optional<std::vector<Lengthd>>& a,
                                             const std::optional<std::vector<Lengthd>>& b,
-                                            double firstWeight, double secondWeight) {
+                                            double firstWeight, double secondWeight,
+                                            bool emitPx = false) {
   const auto firstSums = a ? SumsOf(*a) : ReadSumList(first);
   const auto secondSums = b ? SumsOf(*b) : ReadSumList(second);
   return firstSums && secondSums
-             ? CombineLengthSums(*firstSums, *secondSums, firstWeight, secondWeight)
+             ? CombineLengthSums(*firstSums, *secondSums, firstWeight, secondWeight, emitPx)
              : std::nullopt;
 }
 
@@ -915,7 +920,8 @@ std::optional<std::string> TryCombineLengthOrCalcValues(std::string_view first,
   ExpandNumberPair(a, context.numberPair);
   ExpandNumberPair(b, context.numberPair);
   if (NeedsLengthSums(a, b, context)) {
-    if (auto combined = CombineFontUnits(first, second, a, b, firstWeight, secondWeight)) {
+    if (auto combined = CombineFontUnits(first, second, a, b, firstWeight, secondWeight,
+                                         context.emitPxForMixedLengths)) {
       return combined;
     }
   }
@@ -938,7 +944,7 @@ bool CanParseAnimationLengthSum(std::string_view input) {
 }
 
 bool AnimationValueIsNonNegative(std::string_view attribute) {
-  static constexpr std::array<std::string_view, 12> kNonNegative = {"width",
+  static constexpr std::array<std::string_view, 14> kNonNegative = {"width",
                                                                     "height",
                                                                     "r",
                                                                     "rx",
@@ -949,7 +955,9 @@ bool AnimationValueIsNonNegative(std::string_view attribute) {
                                                                     "font-size",
                                                                     "markerWidth",
                                                                     "markerHeight",
-                                                                    "stroke-miterlimit"};
+                                                                    "stroke-miterlimit",
+                                                                    "path-length",
+                                                                    "line-height"};
   return std::find(kNonNegative.begin(), kNonNegative.end(), attribute) != kNonNegative.end();
 }
 
