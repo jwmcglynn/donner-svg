@@ -66,6 +66,16 @@ class TriggerTestCase(ToolTestCase):
         return result.stdout
 
 
+class TestHelp(TriggerTestCase):
+    def test_help_names_every_setting(self):
+        """The help is the whole comment at the top of the script, without its code."""
+        output = self.trigger("--help")
+        self.assertIn("Trigger script for continuous fuzzing of Donner.", output)
+        self.assertIn("FUZZ_STEAL_THRESHOLD", output)
+        self.assertNotIn("set -euo pipefail", output)
+        self.assertNotIn("#", output)
+
+
 class TestRateLimit(TriggerTestCase):
     def test_first_run_passes_rate_limit(self):
         """First run (no timestamp file) should pass rate limit check."""
@@ -157,6 +167,28 @@ class TestQuietHours(TriggerTestCase):
     def test_steal_time_logged(self):
         """CPU steal time should be checked and logged."""
         self.assertRegex(self.trigger_on_idle_host(), r"CPU steal time \d+% \(threshold: 101%\)")
+
+    def steal_time(self, user: int, steal: int, guest: int) -> str:
+        """What the trigger logs if the host spends this time between its two samples."""
+        tools = self.tmp_path / "bin"
+        tools.mkdir(exist_ok=True)
+        count = self.tmp_path / "samples"
+        # cpu user nice system idle iowait irq softirq steal guest guest_nice
+        (tools / "head").write_text(
+            f"""#!/bin/sh
+if [ -e '{count}' ]; then echo 'cpu {100 + user} 0 0 100 0 0 0 {100 + steal} {100 + guest} 0'
+else echo 'cpu 100 0 0 100 0 0 0 100 100 0'; touch '{count}'; fi
+""")
+        (tools / "head").chmod(0o755)
+        return self.trigger_on_idle_host()
+
+    def test_steal_time_is_the_share_of_the_hypervisor(self):
+        """A quarter of the time was stolen. Guest time is a part of the user time."""
+        self.assertIn("CPU steal time 25% ", self.steal_time(user=75, steal=25, guest=50))
+
+    def test_guest_time_is_no_steal_time(self):
+        """The virtual machines of this host do not steal time from it."""
+        self.assertIn("CPU steal time 0% ", self.steal_time(user=100, steal=0, guest=100))
 
     def test_high_steal_triggers_quiet(self):
         """Steal threshold of 0% should always trigger quiet mode."""
