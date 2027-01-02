@@ -1,6 +1,7 @@
 #pragma once
 
 #include <concepts>
+#include <cstddef>
 #include <functional>
 #include <limits>
 #include <span>
@@ -155,7 +156,8 @@ inline void StripImportantAndTrailingWhitespace(Declaration& declaration) {
     declaration.important = true;
     declaration.authored.importantStart = RelativeDeclarationOffset(
         declaration.sourceOffset, declaration.values[*bangIndex].sourceOffset());
-    declaration.values.resize(*bangIndex);
+    declaration.values.erase(declaration.values.begin() + static_cast<std::ptrdiff_t>(*bangIndex),
+                             declaration.values.end());
   }
 
   while (!declaration.values.empty() && declaration.values.back().isToken<Token::Whitespace>()) {

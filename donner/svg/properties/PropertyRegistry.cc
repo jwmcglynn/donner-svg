@@ -2621,7 +2621,7 @@ ParseResult<FilterEffect> ParseFilterFunction(const css::Function& function, boo
 ParseResult<FilterEffect> ParseFilterComponent(const css::ComponentValue& component,
                                                bool allowUserUnits) {
   if (auto url = ParseUrlComponent(component)) {
-    return FilterEffect::ElementReference(std::move(*url));
+    return FilterEffect(FilterEffect::ElementReference(std::move(*url)));
   }
 
   if (component.is<css::Function>()) {
