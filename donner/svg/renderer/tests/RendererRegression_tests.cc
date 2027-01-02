@@ -22117,11 +22117,13 @@ void AddFacesBeforeYellowtail(SVGDocument& document, int count) {
     face.sources.push_back(std::move(source));
     return face;
   };
+  // A font of 26 KB without letters. It is loaded many times, and a larger one makes the test slow.
+  constexpr std::string_view kSmallFont =
+      "case-scoped/text/color-font/svg-font/TwitterColorEmoji.subset.ttf";
   std::vector<css::FontFace> faces;
   for (int i = 0; i < count; ++i) {
     // The padding keeps equal font files from sharing one loaded face.
-    faces.push_back(makeFace("NotoSansArabic-Regular.ttf",
-                             i == 0 ? "First" : "F" + std::to_string(i),
+    faces.push_back(makeFace(kSmallFont, i == 0 ? "First" : "F" + std::to_string(i),
                              4u * static_cast<std::size_t>(i)));
   }
   faces.push_back(makeFace("Yellowtail-Regular.ttf", "Yellowtail", 0));
