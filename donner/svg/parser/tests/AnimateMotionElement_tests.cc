@@ -130,6 +130,82 @@ TEST(SVGAnimateMotionElement, AnimationHrefPrecedesXlinkHref) {
   EXPECT_THAT(MotionAt(document, 1, "#legacy"), testing::Eq(std::nullopt));
 }
 
+// https://w3c.github.io/svgwg/specs/animations/#ValuesAttribute
+TEST(SVGAnimateMotionElement, EmptyItemInValuesDisablesAnimation) {
+  auto document = ParseMotion(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <rect id="empty"><animateMotion values="0 0;;100 0" dur="2s"/></rect>
+      <rect id="final"><animateMotion values="0 0;100 0;" dur="2s"/></rect>
+    </svg>)svg");
+  EXPECT_THAT(MotionAt(document, 1, "#empty"), testing::Eq(std::nullopt));
+  EXPECT_THAT(MotionAt(document, 1, "#final"),
+              testing::Optional(testing::StrEq("translate(50, 0)")));
+}
+
+// The default calcMode of animateMotion is paced, which ignores keySplines.
+TEST(SVGAnimateMotionElement, MalformedKeySplinesAreIgnoredInPacedMode) {
+  auto document = ParseMotion(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <rect id="paced"><animateMotion path="M0 0L100 0" keySplines="bad" dur="2s"/></rect>
+      <rect id="spline">
+        <animateMotion path="M0 0L100 0" keySplines="bad" calcMode="spline" dur="2s"/>
+      </rect>
+    </svg>)svg");
+  EXPECT_THAT(MotionAt(document, 1, "#paced"),
+              testing::Optional(testing::StrEq("translate(50, 0)")));
+  EXPECT_THAT(MotionAt(document, 1, "#spline"), testing::Eq(std::nullopt));
+}
+
+// SVG Animations Level 2, 'animateMotion': "Each coordinate represents a <length>", so from, to, by
+// and values can use unit identifiers.
+// https://w3c.github.io/svgwg/specs/animations/#AnimateMotionElement
+TEST(SVGAnimateMotionElement, CoordinatesAcceptUnits) {
+  constexpr double kPixelsPerMillimeter = 96 / 25.4;
+  struct Case {
+    std::string_view operands;
+    Vector2d expected;
+  };
+  for (const Case& test : {
+           Case{"values='10mm,20mm;30mm,20mm'", Vector2d(20, 20) * kPixelsPerMillimeter},
+           Case{"from='1in 0.5in' to='3in 0.5in'", Vector2d(192, 48)},
+           Case{"from='1in,0' by='96,0'", Vector2d(144, 0)},
+           Case{"by='100px 2in'", Vector2d(50, 96)},
+           Case{"from='0 0' to='2em 0'", Vector2d(16, 0)},
+           Case{"from='0 0' to='50% 50%'", Vector2d(50, 25)},
+           Case{"from='0 0' to='100,1in'", Vector2d(50, 48)},
+       }) {
+    SCOPED_TRACE(test.operands);
+    auto document = ParseMotion(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='100' viewBox='0 0 200 100'>"
+        "<rect id='r'><animateMotion dur='2s' " +
+        std::string(test.operands) + "/></rect></svg>");
+    ExpectMotionTransformNear(document, 1, test.expected, {1, 0});
+  }
+}
+
+TEST(SVGAnimateMotionElement, CoordinatePairsNeedTwoLengths) {
+  for (const std::string_view to : {"", "10", "10mm", "1 2 3", "1mm 2mm 3mm", "1mm,,2mm",
+                                    "1mm,2mm,", "1foo 2", "1mm red", "1e999 0", "1e999mm 0"}) {
+    SCOPED_TRACE(to);
+    auto document = ParseMotion(
+        "<svg xmlns='http://www.w3.org/2000/svg'><rect id='r'>"
+        "<animateMotion dur='2s' from='0 0' to='" +
+        std::string(to) + "'/></rect></svg>");
+    EXPECT_THAT(MotionAt(document, 1), testing::Eq(std::nullopt));
+  }
+}
+
+TEST(SVGAnimateMotionElement, CoordinateSeparatorsStayOptional) {
+  for (const std::string_view to : {"100 -50", "100,-50", " 100 , -50 ", "100-50", "1e2-.5e2"}) {
+    SCOPED_TRACE(to);
+    auto document = ParseMotion(
+        "<svg xmlns='http://www.w3.org/2000/svg'><rect id='r'>"
+        "<animateMotion dur='2s' from='0 0' to='" +
+        std::string(to) + "'/></rect></svg>");
+    ExpectMotionTransformNear(document, 1, {50, -25}, {1, 0});
+  }
+}
+
 TEST(SVGAnimateMotionElement, KeyPointsAndTimesControlPathProgress) {
   auto document = ParseMotion(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg"><rect id="r">
