@@ -1962,5 +1962,88 @@ TEST(RendererAnimationPresentation, RemovingAnimatedFilterImageHrefPreservesAspe
   EXPECT_EQ(image->preserveAspectRatio, PreserveAspectRatio::None());
 }
 
+TEST(RendererAnimationPresentation, AnimatedMixBlendModeUpdatesRenderedBlend) {
+  auto document = ParsePresentation(R"svg(
+    <rect width="16" height="16" fill="#00ffff"/>
+    <rect width="16" height="16" fill="#ff00ff">
+      <set attributeName="mix-blend-mode" to="multiply" begin="1s" dur="2s"/>
+    </rect>)svg");
+  auto normalExpected = ParsePresentation(R"svg(
+    <rect width="16" height="16" fill="#00ffff"/>
+    <rect width="16" height="16" fill="#ff00ff" style="mix-blend-mode: normal"/>)svg");
+  auto multiplyExpected = ParsePresentation(R"svg(
+    <rect width="16" height="16" fill="#00ffff"/>
+    <rect width="16" height="16" fill="#ff00ff" style="mix-blend-mode: multiply"/>)svg");
+
+  document.setTime(0.5);
+  const auto beforeImage = RenderDocumentWithActiveBackend(document);
+  EXPECT_THAT(test::PixelAt(beforeImage, 8, 8), test::Rgba(255, 0, 255, 255));
+  editor::tests::CompareBitmapToBitmap(beforeImage, RenderDocumentWithActiveBackend(normalExpected),
+                                       "animated-mix-blend-mode-before",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  document.setTime(1.5);
+  const auto activeImage = RenderDocumentWithActiveBackend(document);
+  EXPECT_THAT(test::PixelAt(activeImage, 8, 8), test::Rgba(0, 0, 255, 255));
+  editor::tests::CompareBitmapToBitmap(
+      activeImage, RenderDocumentWithActiveBackend(multiplyExpected),
+      "animated-mix-blend-mode-active", editor::tests::PixelmatchIdentityParams());
+
+  document.setTime(3.5);
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(normalExpected),
+      "animated-mix-blend-mode-reverted", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(RendererAnimationPresentation, AnimatedIsolationUpdatesRenderedBackdropIsolation) {
+  auto document = ParsePresentation(R"svg(
+    <rect width="16" height="16" fill="#ff0000"/>
+    <g>
+      <set attributeName="isolation" to="isolate" begin="1s" dur="2s"/>
+      <rect width="16" height="16" fill="#ffffff" style="mix-blend-mode: difference"/>
+    </g>)svg");
+  auto autoExpected = ParsePresentation(R"svg(
+    <rect width="16" height="16" fill="#ff0000"/>
+    <g style="isolation: auto">
+      <rect width="16" height="16" fill="#ffffff" style="mix-blend-mode: difference"/>
+    </g>)svg");
+  auto isolatedExpected = ParsePresentation(R"svg(
+    <rect width="16" height="16" fill="#ff0000"/>
+    <g style="isolation: isolate">
+      <rect width="16" height="16" fill="#ffffff" style="mix-blend-mode: difference"/>
+    </g>)svg");
+
+  document.setTime(0.5);
+  const auto beforeImage = RenderDocumentWithActiveBackend(document);
+  EXPECT_THAT(test::PixelAt(beforeImage, 8, 8), test::Rgba(0, 255, 255, 255));
+  editor::tests::CompareBitmapToBitmap(beforeImage, RenderDocumentWithActiveBackend(autoExpected),
+                                       "animated-isolation-auto",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  document.setTime(1.5);
+  const auto isolatedImage = RenderDocumentWithActiveBackend(document);
+  EXPECT_THAT(test::PixelAt(isolatedImage, 8, 8), test::Rgba(255, 255, 255, 255));
+  editor::tests::CompareBitmapToBitmap(
+      isolatedImage, RenderDocumentWithActiveBackend(isolatedExpected),
+      "animated-isolation-isolate", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(RendererAnimationPresentation, AnimatedTextDecorationLonghandsMatchAuthoredStyle) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  auto document = ParsePresentation(R"svg(
+    <text x="1" y="12" font-size="10" fill="black">A
+      <set attributeName="text-decoration-line" to="underline" begin="0s"/>
+      <animate attributeName="text-decoration-color" from="red" to="blue" dur="2s"/>
+      <set attributeName="text-decoration-thickness" to="2px" begin="0s"/>
+    </text>)svg");
+  auto expected = ParsePresentation(R"svg(
+    <text x="1" y="12" font-size="10" fill="black"
+          style="text-decoration-line: underline; text-decoration-color: #800080; text-decoration-thickness: 2px">A</text>)svg");
+  document.setTime(1.0);
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(expected),
+      "animated-text-decoration-longhands", editor::tests::PixelmatchIdentityParams());
+}
+
 }  // namespace
 }  // namespace donner::svg

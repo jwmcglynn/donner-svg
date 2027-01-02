@@ -1242,17 +1242,21 @@ TEST(SVGAnimationElementTests, MaskLonghandSetAnimationAppliesToComputedStyle) {
   ASSERT_THAT(maskImages, Optional(testing::SizeIs(1)));
   EXPECT_THAT((*maskImages)[0].value, testing::VariantWith<Reference>(Reference("#m")));
 
-  // Raw XML presentation-attribute parsing must still reject CSS-only mask longhands, and
-  // non-presentation CSS shorthands like `font` must remain ignored by animation overrides.
+  // Raw XML presentation-attribute parsing must still reject CSS-only properties, while
+  // animation overrides accept valid CSS syntax and reject unknown names or unitless CSS lengths.
   PropertyRegistry rawAttr;
   EXPECT_THAT(rawAttr.parsePresentationAttribute("mask-image", "url(#m)"), ParseResultIs(false));
-  EXPECT_FALSE(rawAttr.parseAnimatedCssProperty("font", "24px serif"));
+  EXPECT_THAT(rawAttr.parsePresentationAttribute("mix-blend-mode", "multiply"),
+              ParseResultIs(false));
+  EXPECT_THAT(rawAttr.parsePresentationAttribute("font", "24px serif"), ParseResultIs(false));
+  EXPECT_THAT(rawAttr.parseAnimatedCssProperty("not-a-property", "value"), Eq(false));
+  EXPECT_THAT(rawAttr.parseAnimatedCssProperty("font", "24 serif"), Eq(false));
+  EXPECT_THAT(rawAttr.parseAnimatedCssProperty("font", "24px serif"), Eq(true));
 }
 
-// Donner animates only presentation attributes and the mask longhands, so an animation that names
-// `vertical-align` has no effect yet. SVG Animations allows any CSS property here. An animated
-// longhand still overrides the value the shorthand declared.
-TEST(SVGAnimationElementTests, VerticalAlignAnimatesThroughItsLonghandsOnly) {
+// SVG Animations allows any CSS property in `attributeName`, including the `vertical-align`
+// shorthand as well as its longhands.
+TEST(SVGAnimationElementTests, VerticalAlignShorthandAndLonghandsAnimate) {
   auto document = ParseContent(R"svg(
     <style>tspan { vertical-align: middle 3px }</style>
     <text>
@@ -1267,15 +1271,18 @@ TEST(SVGAnimationElementTests, VerticalAlignAnimatesThroughItsLonghandsOnly) {
       components::AnimationStyleContext{.enabled = true});
   components::AnimationSystem().advance(document.registry(), 1.0);
 
-  for (const auto& [selector, shift] : {std::pair{"#shorthand", Lengthd(3.0, Lengthd::Unit::Px)},
-                                        std::pair{"#longhand", Lengthd(7.0, Lengthd::Unit::Px)}}) {
-    SCOPED_TRACE(selector);
-    const auto element = document.querySelector(selector);
-    ASSERT_THAT(element, Optional(testing::_));
-    const PropertyRegistry& computed = element->getComputedStyle();
-    EXPECT_THAT(computed.alignmentBaseline.get(), Optional(DominantBaseline::Middle));
-    EXPECT_THAT(computed.baselineShift.get(), Optional(BaselineShift(shift)));
-  }
+  const auto shorthand = document.querySelector("#shorthand");
+  const auto longhand = document.querySelector("#longhand");
+  ASSERT_THAT(shorthand, Optional(testing::_));
+  ASSERT_THAT(longhand, Optional(testing::_));
+  EXPECT_THAT(shorthand->getComputedStyle().alignmentBaseline.get(),
+              Optional(DominantBaseline::TextTop));
+  EXPECT_THAT(shorthand->getComputedStyle().baselineShift.get(),
+              Optional(BaselineShift(Lengthd(7.0, Lengthd::Unit::Px))));
+  EXPECT_THAT(longhand->getComputedStyle().alignmentBaseline.get(),
+              Optional(DominantBaseline::Middle));
+  EXPECT_THAT(longhand->getComputedStyle().baselineShift.get(),
+              Optional(BaselineShift(Lengthd(7.0, Lengthd::Unit::Px))));
 }
 
 // CSS cannot interpolate between `auto` and a length, so the value changes at half the duration.
@@ -1715,6 +1722,305 @@ TEST(SVGAnimationElementTests, MaskSizeMismatchedLayerStructureStaysDiscrete) {
       Optional(ElementsAre(
           MaskSize{MaskSize::Mode::Lengths, Lengthd(30.0, Lengthd::Unit::Px), std::nullopt},
           MaskSize{MaskSize::Mode::Lengths, Lengthd(40.0, Lengthd::Unit::Px), std::nullopt})));
+}
+
+namespace {
+
+PropertyRegistry SampleAnimatedCssStyle(std::string_view content, std::string_view selector,
+                                        double time) {
+  auto document = ParseContent(content);
+  document.registry().ctx().erase<components::AnimationStyleContext>();
+  document.registry().ctx().emplace<components::AnimationStyleContext>(
+      components::AnimationStyleContext{.enabled = true});
+  const auto element = document.querySelector(selector);
+  EXPECT_THAT(element, Optional(testing::_));
+  if (!element.has_value()) {
+    return PropertyRegistry{};
+  }
+  // Populate ComputedStyleComponent before advancing so AnimationBaseValue reads cascaded bases.
+  std::ignore = element->getComputedStyle();
+  components::AnimationSystem().advance(document.registry(), time);
+  document.registry().clear<components::ComputedStyleComponent>();
+  return element->getComputedStyle();
+}
+
+}  // namespace
+
+TEST(SVGAnimationElementTests, CssOnlyDiscretePropertiesAnimateAndRespectCascade) {
+  const std::string_view svg = R"svg(
+    <style>
+      #important { mix-blend-mode: screen !important; }
+      #blend { mix-blend-mode: difference; }
+    </style>
+    <defs><marker id="m"><path d="M0 0L1 1"/></marker></defs>
+    <rect id="important" width="10" height="10">
+      <set attributeName="mix-blend-mode" to="multiply" begin="0s"/>
+    </rect>
+    <g id="blend">
+      <set attributeName="mix-blend-mode" to="multiply" begin="0s"/>
+      <set attributeName="isolation" to="isolate" begin="0s"/>
+      <set attributeName="color-scheme" to="dark" begin="0s"/>
+      <set attributeName="clip" to="rect(1px, 2px, 3px, 4px)" begin="0s"/>
+      <set attributeName="marker" to="url(#m)" begin="0s"/>
+      <set attributeName="font-kerning" to="none" begin="0s"/>
+      <set attributeName="font-optical-sizing" to="none" begin="0s"/>
+      <set attributeName="font-synthesis-small-caps" to="none" begin="0s"/>
+      <set attributeName="font-synthesis-style" to="none" begin="0s"/>
+      <set attributeName="font-variant-caps" to="small-caps" begin="0s"/>
+      <set attributeName="font-variation-settings" to='"wght" 700' begin="0s"/>
+      <set attributeName="overflow-wrap" to="anywhere" begin="0s"/>
+      <set attributeName="text-transform" to="full-width" begin="0s"/>
+      <set attributeName="white-space-collapse" to="preserve" begin="0s"/>
+      <set attributeName="text-emphasis" to="open dot red" begin="0s"/>
+      <text id="child">a
+        <set attributeName="word-wrap" to="break-word" begin="0s"/>
+        <set attributeName="text-decoration-line" to="underline line-through" begin="0s"/>
+        <set attributeName="text-decoration-style" to="wavy" begin="0s"/>
+      </text>
+    </g>)svg";
+
+  const PropertyRegistry important = SampleAnimatedCssStyle(svg, "#important", 0.5);
+  EXPECT_THAT(important.mixBlendMode.get(), Optional(MixBlendMode::Screen));
+
+  const PropertyRegistry group = SampleAnimatedCssStyle(svg, "#blend", 0.5);
+  EXPECT_THAT(group.mixBlendMode.get(), Optional(MixBlendMode::Multiply));
+  EXPECT_THAT(group.isolation.get(), Optional(Isolation::Isolate));
+  EXPECT_THAT(group.colorScheme.get(),
+              Optional(testing::Field(&SupportedColorSchemes::supported,
+                                      SupportedColorSchemes::Supported::Dark)));
+  EXPECT_THAT(group.clip.get(), Optional(ClipRect{.isAuto = false,
+                                                  .top = Lengthd(1.0, Lengthd::Unit::Px),
+                                                  .right = Lengthd(2.0, Lengthd::Unit::Px),
+                                                  .bottom = Lengthd(3.0, Lengthd::Unit::Px),
+                                                  .left = Lengthd(4.0, Lengthd::Unit::Px)}));
+  EXPECT_THAT(group.markerStart.get(), Optional(Reference("#m")));
+  EXPECT_THAT(group.markerMid.get(), Optional(Reference("#m")));
+  EXPECT_THAT(group.markerEnd.get(), Optional(Reference("#m")));
+
+  const PropertyRegistry child = SampleAnimatedCssStyle(svg, "#child", 0.5);
+  EXPECT_THAT(child.fontKerning.get(), Optional(FontKerning::None));
+  EXPECT_THAT(child.fontOpticalSizing.get(), Optional(Eq(false)));
+  EXPECT_THAT(child.fontSynthesisSmallCaps.get(), Optional(FontSynthesisSmallCaps::None));
+  EXPECT_THAT(child.fontSynthesisStyle.get(), Optional(FontSynthesisStyle::None));
+  EXPECT_THAT(child.fontVariant.get(), Optional(FontVariant::SmallCaps));
+  ASSERT_THAT(child.fontVariationSettings.get(), Optional(testing::_));
+  constexpr uint32_t kWghtTag = 0x77676874u;
+  EXPECT_THAT(child.fontVariationSettings.get()->value(kWghtTag), Optional(Eq(700.0)));
+  EXPECT_THAT(child.overflowWrap.get(), Optional(OverflowWrap::BreakWord));
+  EXPECT_THAT(group.overflowWrap.get(), Optional(OverflowWrap::Anywhere));
+  EXPECT_THAT(child.textTransform.get(), Optional(TextTransform::FullWidth));
+  EXPECT_THAT(child.whiteSpaceCollapse.get(), Optional(WhiteSpaceCollapse::Preserve));
+  EXPECT_THAT(child.textEmphasisStyle.get(),
+              Optional(testing::Field(&TextEmphasisStyle::kind, TextEmphasisStyle::Kind::OpenDot)));
+  EXPECT_THAT(child.textEmphasisColor.get(), Optional(css::Color(css::RGBA(255, 0, 0, 255))));
+  EXPECT_THAT(child.textDecoration.get(),
+              Optional(TextDecoration::Underline | TextDecoration::LineThrough));
+  EXPECT_THAT(child.textDecorationStyle.get(), Optional(TextDecorationStyle::Wavy));
+}
+
+TEST(SVGAnimationElementTests, CssOnlyColorPropertiesInterpolateAndUseBaseValue) {
+  const std::string_view svg = R"svg(
+    <rect id="bgFromTo" width="10" height="10">
+      <animate attributeName="background-color" from="red" to="blue" dur="2s"/>
+    </rect>
+    <rect id="bgToOnly" width="10" height="10" style="background-color: red">
+      <animate attributeName="background-color" to="blue" dur="2s"/>
+    </rect>
+    <text id="decorFromTo">a
+      <animate attributeName="text-decoration-color" from="red" to="blue" dur="2s"/>
+    </text>
+    <text id="decorToOnly" style="color: red">a
+      <animate attributeName="text-decoration-color" to="blue" dur="2s"/>
+    </text>)svg";
+
+  const css::Color kPurple(css::RGBA(128, 0, 128, 255));
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#bgFromTo", 1.0).backgroundColor.get(),
+              Optional(kPurple));
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#bgToOnly", 1.0).backgroundColor.get(),
+              Optional(kPurple));
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#decorFromTo", 1.0).textDecorationColor.get(),
+              Optional(kPurple));
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#decorToOnly", 1.0).textDecorationColor.get(),
+              Optional(kPurple));
+}
+
+TEST(SVGAnimationElementTests, CssOnlyLengthPropertiesInterpolateMixedUnitsAndPreserveCalc) {
+  const std::string_view svg = R"svg(
+    <text id="thicknessPxIn">a
+      <animate attributeName="text-decoration-thickness" from="10px" to="1in" dur="2s"/>
+    </text>
+    <text id="thicknessPxPct">a
+      <animate attributeName="text-decoration-thickness" from="10px" to="100%" dur="2s"/>
+    </text>
+    <text id="thicknessToOnly" style="text-decoration-thickness: 4px">a
+      <animate attributeName="text-decoration-thickness" to="8px" dur="2s"/>
+    </text>
+    <text id="indentPxIn">a
+      <animate attributeName="text-indent" from="10px" to="1in" dur="2s"/>
+    </text>
+    <text id="indentPxPct">a
+      <animate attributeName="text-indent" from="10px" to="100%" dur="2s"/>
+    </text>
+    <path id="pathLenPxIn" d="M0 0H10">
+      <animate attributeName="path-length" from="10px" to="1in" dur="2s"/>
+    </path>
+    <path id="pathLenFromNone" d="M0 0H10">
+      <animate attributeName="path-length" to="20px" dur="2s"/>
+    </path>
+    <text id="lhNumber">a
+      <animate attributeName="line-height" from="1.2" to="2.0" dur="2s"/>
+    </text>
+    <text id="lhPxIn">a
+      <animate attributeName="line-height" from="10px" to="1in" dur="2s"/>
+    </text>
+    <text id="lhToOnly" style="line-height: 1.0">a
+      <animate attributeName="line-height" to="2.0" dur="2s"/>
+    </text>)svg";
+
+  PropertyRegistry unitlessCheck;
+  EXPECT_THAT(unitlessCheck.parseAnimatedCssProperty("text-decoration-thickness", "4"), Eq(false));
+  EXPECT_THAT(unitlessCheck.parseAnimatedCssProperty("path-length", "20"), Eq(false));
+
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#thicknessPxIn", 1.0).textDecorationThickness.get(),
+              Optional(TextDecorationThickness{TextDecorationThickness::Kind::Length,
+                                               Lengthd(53.0, Lengthd::Unit::Px)}));
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#thicknessToOnly", 1.0).textDecorationThickness.get(),
+              Optional(TextDecorationThickness{TextDecorationThickness::Kind::Length,
+                                               Lengthd(6.0, Lengthd::Unit::Px)}));
+  const auto thicknessPct =
+      SampleAnimatedCssStyle(svg, "#thicknessPxPct", 1.0).textDecorationThickness.get();
+  ASSERT_THAT(thicknessPct, Optional(testing::_));
+  EXPECT_THAT(thicknessPct->kind, Eq(TextDecorationThickness::Kind::Length));
+  EXPECT_THAT(thicknessPct->value.usesPercentage(), Eq(true));
+  const FontMetrics metrics;
+  EXPECT_THAT(thicknessPct->value.toPixels(Box2d{{0, 0}, {100, 100}}, metrics, Lengthd::Extent::X),
+              testing::DoubleNear(55.0, 1e-6));
+
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#indentPxIn", 1.0).textIndent.get(),
+              Optional(Lengthd(53.0, Lengthd::Unit::Px)));
+  const auto indentPct = SampleAnimatedCssStyle(svg, "#indentPxPct", 1.0).textIndent.get();
+  ASSERT_THAT(indentPct, Optional(testing::_));
+  EXPECT_THAT(indentPct->usesPercentage(), Eq(true));
+  EXPECT_THAT(indentPct->toPixels(Box2d{{0, 0}, {100, 100}}, metrics, Lengthd::Extent::X),
+              testing::DoubleNear(55.0, 1e-6));
+
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#pathLenPxIn", 1.0).pathLength.get(),
+              Optional(Lengthd(53.0, Lengthd::Unit::Px)));
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#pathLenFromNone", 0.5).pathLength.get(),
+              Eq(std::nullopt));
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#pathLenFromNone", 1.5).pathLength.get(),
+              Optional(Lengthd(20.0, Lengthd::Unit::Px)));
+
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#lhNumber", 1.0).lineHeight.get(),
+              Optional(LineHeight::Number(1.6)));
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#lhPxIn", 1.0).lineHeight.get(),
+              Optional(LineHeight::Length(Lengthd(53.0, Lengthd::Unit::Px))));
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#lhToOnly", 1.0).lineHeight.get(),
+              Optional(LineHeight::Number(1.5)));
+}
+
+TEST(SVGAnimationElementTests, CssOnlyFontShorthandAnimatesAndPreservesBaseOnToOnly) {
+  const std::string_view svg = R"svg(
+    <style>
+      #importantSize { font-size: 16px !important; }
+      #toOnly { font-size: 18px; font-kerning: none; }
+    </style>
+    <text id="importantSize">a
+      <set attributeName="font" to="italic bold 24px serif" begin="0s"/>
+    </text>
+    <text id="toOnly">b
+      <animate attributeName="font" to="24px serif" dur="2s"/>
+    </text>)svg";
+
+  const PropertyRegistry important = SampleAnimatedCssStyle(svg, "#importantSize", 0.5);
+  EXPECT_THAT(important.fontStyle.get(), Optional(FontStyleValue(FontStyle::Italic)));
+  EXPECT_THAT(important.fontWeight.get(), Optional(Eq(700)));
+  EXPECT_THAT(important.fontSize.get(), Optional(Lengthd(16.0, Lengthd::Unit::Px)));
+  EXPECT_THAT(important.fontFamily.get(), Optional(ElementsAre(RcString("serif"))));
+
+  const PropertyRegistry beforeMid = SampleAnimatedCssStyle(svg, "#toOnly", 0.5);
+  EXPECT_THAT(beforeMid.fontSize.get(), Optional(Lengthd(18.0, Lengthd::Unit::Px)));
+  EXPECT_THAT(beforeMid.fontKerning.get(), Optional(FontKerning::None));
+
+  const PropertyRegistry afterMid = SampleAnimatedCssStyle(svg, "#toOnly", 1.5);
+  EXPECT_THAT(afterMid.fontSize.get(), Optional(Lengthd(24.0, Lengthd::Unit::Px)));
+  EXPECT_THAT(afterMid.fontKerning.get(), Optional(FontKerning::Auto));
+}
+
+TEST(SVGAnimationElementTests, CssOnlyToOnlyDiscreteAnimationsHoldCascadedBase) {
+  const std::string_view svg = R"svg(
+    <defs>
+      <marker id="m1"><path d="M0 0L1 1"/></marker>
+      <marker id="m2"><path d="M0 0L2 2"/></marker>
+    </defs>
+    <text id="target"
+          style="mix-blend-mode: screen; isolation: isolate; font-optical-sizing: none;
+                 text-decoration-line: underline; font-variant-caps: small-caps;
+                 word-wrap: anywhere; color-scheme: dark; clip: rect(1px, 2px, 3px, 4px);
+                 font-variation-settings: 'wght' 700; vertical-align: middle 3px;
+                 text-emphasis: filled dot red; marker: url(#m1)">a
+      <animate attributeName="mix-blend-mode" to="multiply" dur="2s"/>
+      <animate attributeName="isolation" to="auto" dur="2s"/>
+      <animate attributeName="font-optical-sizing" to="auto" dur="2s"/>
+      <animate attributeName="text-decoration-line" to="overline" dur="2s"/>
+      <animate attributeName="font-variant-caps" to="normal" dur="2s"/>
+      <animate attributeName="word-wrap" to="normal" dur="2s"/>
+      <animate attributeName="color-scheme" to="light" dur="2s"/>
+      <animate attributeName="clip" to="auto" dur="2s"/>
+      <animate attributeName="font-variation-settings" to="normal" dur="2s"/>
+      <animate attributeName="vertical-align" to="text-top 7px" dur="2s"/>
+      <animate attributeName="text-emphasis" to="open circle blue" dur="2s"/>
+      <animate attributeName="marker" to="url(#m2)" dur="2s"/>
+    </text>)svg";
+
+  constexpr uint32_t kWghtTag = 0x77676874u;
+  const PropertyRegistry firstHalf = SampleAnimatedCssStyle(svg, "#target", 0.5);
+  EXPECT_THAT(firstHalf.mixBlendMode.get(), Optional(MixBlendMode::Screen));
+  EXPECT_THAT(firstHalf.isolation.get(), Optional(Isolation::Isolate));
+  EXPECT_THAT(firstHalf.fontOpticalSizing.get(), Optional(Eq(false)));
+  EXPECT_THAT(firstHalf.textDecoration.get(), Optional(TextDecoration::Underline));
+  EXPECT_THAT(firstHalf.fontVariant.get(), Optional(FontVariant::SmallCaps));
+  EXPECT_THAT(firstHalf.overflowWrap.get(), Optional(OverflowWrap::Anywhere));
+  EXPECT_THAT(firstHalf.colorScheme.get(),
+              Optional(testing::Field(&SupportedColorSchemes::supported,
+                                      SupportedColorSchemes::Supported::Dark)));
+  EXPECT_THAT(firstHalf.clip.get(), Optional(ClipRect{.isAuto = false,
+                                                      .top = Lengthd(1.0, Lengthd::Unit::Px),
+                                                      .right = Lengthd(2.0, Lengthd::Unit::Px),
+                                                      .bottom = Lengthd(3.0, Lengthd::Unit::Px),
+                                                      .left = Lengthd(4.0, Lengthd::Unit::Px)}));
+  ASSERT_THAT(firstHalf.fontVariationSettings.get(), Optional(testing::_));
+  EXPECT_THAT(firstHalf.fontVariationSettings.get()->value(kWghtTag), Optional(Eq(700.0)));
+  EXPECT_THAT(firstHalf.alignmentBaseline.get(), Optional(DominantBaseline::Middle));
+  EXPECT_THAT(firstHalf.baselineShift.get(),
+              Optional(BaselineShift(Lengthd(3.0, Lengthd::Unit::Px))));
+  EXPECT_THAT(
+      firstHalf.textEmphasisStyle.get(),
+      Optional(testing::Field(&TextEmphasisStyle::kind, TextEmphasisStyle::Kind::FilledDot)));
+  EXPECT_THAT(firstHalf.textEmphasisColor.get(), Optional(css::Color(css::RGBA(255, 0, 0, 255))));
+  EXPECT_THAT(firstHalf.markerStart.get(), Optional(Reference("#m1")));
+
+  const PropertyRegistry secondHalf = SampleAnimatedCssStyle(svg, "#target", 1.5);
+  EXPECT_THAT(secondHalf.mixBlendMode.get(), Optional(MixBlendMode::Multiply));
+  EXPECT_THAT(secondHalf.isolation.get(), Optional(Isolation::Auto));
+  EXPECT_THAT(secondHalf.fontOpticalSizing.get(), Optional(Eq(true)));
+  EXPECT_THAT(secondHalf.textDecoration.get(), Optional(TextDecoration::Overline));
+  EXPECT_THAT(secondHalf.fontVariant.get(), Optional(FontVariant::Normal));
+  EXPECT_THAT(secondHalf.overflowWrap.get(), Optional(OverflowWrap::Normal));
+  EXPECT_THAT(secondHalf.colorScheme.get(),
+              Optional(testing::Field(&SupportedColorSchemes::supported,
+                                      SupportedColorSchemes::Supported::Light)));
+  EXPECT_THAT(secondHalf.clip.get(), Optional(ClipRect{}));
+  ASSERT_THAT(secondHalf.fontVariationSettings.get(), Optional(testing::_));
+  EXPECT_THAT(secondHalf.fontVariationSettings.get()->empty(), Eq(true));
+  EXPECT_THAT(secondHalf.alignmentBaseline.get(), Optional(DominantBaseline::TextTop));
+  EXPECT_THAT(secondHalf.baselineShift.get(),
+              Optional(BaselineShift(Lengthd(7.0, Lengthd::Unit::Px))));
+  EXPECT_THAT(
+      secondHalf.textEmphasisStyle.get(),
+      Optional(testing::Field(&TextEmphasisStyle::kind, TextEmphasisStyle::Kind::OpenCircle)));
+  EXPECT_THAT(secondHalf.textEmphasisColor.get(), Optional(css::Color(css::RGBA(0, 0, 255, 255))));
+  EXPECT_THAT(secondHalf.markerStart.get(), Optional(Reference("#m2")));
 }
 
 }  // namespace donner::svg
