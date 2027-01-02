@@ -15,7 +15,7 @@ from python.runfiles import runfiles
 
 # The range that the scheduler accepts, a signed 32-bit number without its negative half.
 _LARGEST = 2**31 - 1
-_OLDER, _YOUNGER = "2027-01-01T16:53:00Z", "2027-01-01T16:54:00Z"
+_OLDER, _YOUNGER = "2027-01-01T16:53:24Z", "2027-01-01T16:53:25Z"
 _NOW = datetime.datetime(2027, 1, 1, 17, 0, tzinfo=datetime.timezone.utc)
 
 
@@ -34,8 +34,8 @@ class RemotePriorityTest(unittest.TestCase):
                 self.assertEqual(1, _number(_OLDER, run_class) - _number(_YOUNGER, run_class))
 
     def test_a_higher_band_goes_first_whatever_the_times(self):
-        first = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
-        last = datetime.datetime(2150, 1, 1, tzinfo=datetime.timezone.utc)
+        first = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
+        last = datetime.datetime(2041, 1, 1, tzinfo=datetime.timezone.utc)
         bands = (remote_priority.OTHER, remote_priority.HEAVY, remote_priority.LIGHT,
                  remote_priority.LABELLED)
         for lower, higher in zip(bands, bands[1:]):
@@ -60,7 +60,7 @@ class RemotePriorityTest(unittest.TestCase):
                         _number(_YOUNGER))
 
     def test_a_time_outside_the_band_is_refused(self):
-        for year in (1969, 2200):
+        for year in (2025, 2042):
             with self.subTest(year=year), self.assertRaisesRegex(ValueError, "out of range"):
                 remote_priority.priority(remote_priority.HEAVY,
                                          datetime.datetime(year, 1, 1, tzinfo=datetime.timezone.utc))
