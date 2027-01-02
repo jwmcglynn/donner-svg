@@ -24,6 +24,24 @@ donner_cc_library(
     ],
 )
 
+donner_cc_library(
+    name = "editor_panels",
+    srcs = [
+        "EditorPanels.cc",
+        "EngineDockLayout.cc",
+    ],
+    hdrs = [
+        "EditorPanels.h",
+        "EngineDockLayout.h",
+    ],
+    deps = [
+        ":editor_model",
+        "//donner/editor:editor_theme",
+        "//donner/editor:imgui_headers",
+        "@imgui",
+    ],
+)
+
 donner_cc_test(
     name = "editor_model_tests",
     srcs = [
@@ -32,5 +50,19 @@ donner_cc_test(
     deps = [
         ":editor_model",
         "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "editor_panels_tests",
+    srcs = [
+        "tests/EditorPanels_tests.cc",
+    ],
+    deps = [
+        ":editor_panels",
+        "//donner/editor:editor_theme",
+        "//donner/editor:imgui_headers",
+        "@com_google_gtest//:gtest_main",
+        "@imgui",
     ],
 )
