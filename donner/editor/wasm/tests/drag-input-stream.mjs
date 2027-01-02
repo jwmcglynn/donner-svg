@@ -85,6 +85,7 @@ export async function streamDragInputs({
   let observing = true;
   let sampleId = 0;
   let sampleTimeoutId = 0;
+  let checkRelease = () => {};
   // Samples the current frame when it differs from the last sample. The stream keeps at most 256
   // samples before the final one, which follows the release wait, so it holds the release frame
   // whenever that completed in time.
@@ -123,6 +124,7 @@ export async function streamDragInputs({
   // bounded completion snapshot as well so a later completion cannot erase evidence of the first.
   const observeCompletion = () => {
     sample(false);
+    checkRelease();
     if (observing) sampleTimeoutId = setTimeout(observeCompletion, presentationSamplePollMs);
   };
   const startedAtMs = performance.now();
@@ -160,7 +162,7 @@ export async function streamDragInputs({
     if (state.__donnerPresentationQueueStats) {
       const deadline = releasedAtMs + releaseFrameTimeoutMs;
       await new Promise((resolve) => {
-        const finish = () => {
+        checkRelease = () => {
           const frame = state.__donnerPresentationQueueStats;
           const viewport = state.__donnerViewportStats;
           if (
@@ -176,9 +178,8 @@ export async function streamDragInputs({
             releaseFrame = { ...frame };
             resolve();
           } else if (performance.now() >= deadline) resolve();
-          else setTimeout(finish, 8);
         };
-        finish();
+        checkRelease();
       });
     }
     observing = false;

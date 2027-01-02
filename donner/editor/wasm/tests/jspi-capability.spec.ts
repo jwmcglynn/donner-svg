@@ -70,11 +70,14 @@ async function expectUnsupportedBeforeModuleRequest(page: Page, reason: string):
     }
   });
 
-  await page.goto(`${baseUrl}/index.html`, { waitUntil: "networkidle" });
+  await page.goto(`${baseUrl}/index.html`, { waitUntil: "domcontentloaded" });
   await expect.poll(() => probeOutcome(page), { timeout: kStartTimeoutMs })
     .toBe(`unsupported: ${reason}`);
   await expect(page.locator("#capability-error")).toBeVisible();
   await expect(page.locator("#capability-error-detail")).toContainText("standard editor package");
+  // Only the bootstrap requests the module, and the page adds it in the same task that reports the
+  // outcome. Without it no request can come later.
+  await expect(page.locator("script[src*=\"editor-bootstrap.js\"]")).toHaveCount(0);
   expect(editorRequests).toHaveLength(0);
 }
 

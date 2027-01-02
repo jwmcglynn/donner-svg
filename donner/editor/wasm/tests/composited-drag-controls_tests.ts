@@ -1211,11 +1211,21 @@ describe("old read-backs", () => {
       },
       __donnerDrawnDragPositions: [{ frameId: 4_096 + 3 }],
     };
-    setTimeout(() => {
-      (page.__donnerDrawnDragPositions as object[]).push({ frameId: 4_096 + 4 });
-    }, 50);
+    let frames = 0;
+    const nextFrame = (callback: () => void) =>
+      queueMicrotask(() => {
+        if (++frames === 3) {
+          (page.__donnerDrawnDragPositions as object[]).push({ frameId: 4_096 + 4 });
+        }
+        callback();
+      });
     const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    const previousFrame = Object.getOwnPropertyDescriptor(globalThis, "requestAnimationFrame");
     Object.defineProperty(globalThis, "window", { configurable: true, value: page });
+    Object.defineProperty(globalThis, "requestAnimationFrame", {
+      configurable: true,
+      value: nextFrame,
+    });
     try {
       const result = await stopCompositedProbe(
         { evaluate: (callback: () => unknown) => callback() } as unknown as Page,
@@ -1226,9 +1236,15 @@ describe("old read-backs", () => {
         null,
       );
       expect(result.drawnDragPositions).toHaveLength(2);
+      expect(frames, "the wait ends in the frame that records the picture").toBe(3);
     } finally {
       if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);
       else Reflect.deleteProperty(globalThis, "window");
+      if (previousFrame) {
+        Object.defineProperty(globalThis, "requestAnimationFrame", previousFrame);
+      } else {
+        Reflect.deleteProperty(globalThis, "requestAnimationFrame");
+      }
     }
   });
 });

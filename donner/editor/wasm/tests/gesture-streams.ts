@@ -1,4 +1,5 @@
 import { type Page } from "@playwright/test";
+import { kStallGuardMs } from "./test-timing";
 
 /**
  * Realistic trackpad gesture streams for the editor's browser suites.
@@ -206,8 +207,8 @@ export interface BurstZoomStormOptions {
   bursts: number;
   /** Coarse notches per burst. */
   notchesPerBurst: number;
-  /** Settle time between bursts. */
-  settleMs: number;
+  /** Animation frames in a row that the editor must be settled for after each burst. */
+  settledFrames: number;
   /** Notch magnitude in `deltaY` pixels. Defaults to 250. */
   notchDeltaY?: number;
 }
@@ -669,6 +670,35 @@ export async function dragStream(
     });
   }
 
+  // Hover, then press. The render pane classifies pointer input only while it is the hovered
+  // window, and a press that arrives without a hover frame in front of it is absorbed as a click:
+  // the selection lands, the moves arrive, and the document never advances. Measured at 204c60176
+  // on hardware Chromium: without this the same stream produced one presented frame across a 1.8 s
+  // drag; with it, dozens.
+  await page.evaluate((from: GesturePoint) => {
+    const target = document.getElementById("canvas");
+    if (target === null) {
+      throw new Error("drag stream: canvas#canvas not found");
+    }
+    const init = {
+      bubbles: true,
+      button: 0,
+      buttons: 0,
+      cancelable: true,
+      clientX: from.x,
+      clientY: from.y,
+      isPrimary: true,
+      pointerId: 1,
+      pointerType: "mouse",
+    };
+    target.dispatchEvent(new PointerEvent("pointermove", init));
+    target.dispatchEvent(new MouseEvent("mousemove", init));
+  }, from);
+  await waitForAppliedPointer(page, from, {
+    timeoutMs: kStallGuardMs,
+    message: "drag stream: hover before the press",
+  });
+
   return page.evaluate(
     async (plan: {
       points: Array<{ x: number; y: number }>;
@@ -703,15 +733,6 @@ export async function dragStream(
           : "mousemove";
         target.dispatchEvent(new MouseEvent(mouseType, init));
       };
-
-      // Hover, settle, then press. The render pane classifies pointer input
-      // only while it is the hovered window, and a press that arrives without
-      // a hover frame in front of it is absorbed as a click: the selection
-      // lands, the moves arrive, and the document never advances. Measured at
-      // 204c60176 on hardware Chromium: without this the same stream produced
-      // one presented frame across a 1.8 s drag; with it, dozens.
-      emit("pointermove", plan.from.x, plan.from.y, 0);
-      await new Promise((resolve) => setTimeout(resolve, 100));
 
       const trace: Array<[number, number, number]> = [];
       const intervals: number[] = [];
@@ -770,7 +791,8 @@ export async function dragStream(
  *
  * Unlike the paced streams, the settle here is real: the point of the burst is
  * the transition into and out of quiescence, so the sampled window has to
- * include the quiet part.
+ * include the quiet part. It is counted in animation frames of a settled
+ * editor, so a slow host gets the same transitions and the same quiet frames.
  */
 export async function burstZoomStorm(
   page: Page,
@@ -808,6 +830,10 @@ export async function burstZoomStorm(
           pointerMove: notch === 0,
         });
       }
+      const zoomBefore = await page.evaluate(() =>
+        (window as unknown as { __donnerViewportStats?: { zoom?: number } })
+          .__donnerViewportStats?.zoom ?? null
+      );
       const result = await runStreamPlan(page, { events, intervalMs: 0, x: at.x, y: at.y });
       totals.activeWheelEvents += result.activeWheelEvents;
       totals.pointerEvents += result.pointerEvents;
@@ -815,7 +841,7 @@ export async function burstZoomStorm(
       totals.totalDeltaY += result.totalDeltaY;
       totals.encodedScale *= result.encodedScale;
       totals.maxIntervalMs = Math.max(totals.maxIntervalMs, result.maxIntervalMs);
-      await page.waitForTimeout(options.settleMs);
+      await waitForZoomToSettle(page, zoomBefore, options.settledFrames);
     }
   }
   totals.elapsedMs = Date.now() - started;
@@ -823,6 +849,75 @@ export async function burstZoomStorm(
   totals.meanIntervalMs = dispatched === 0 ? 0 : totals.elapsedMs / dispatched;
   return totals;
 }
+
+/**
+ * Wait until the editor has zoomed away from `zoomBefore` and then stays settled for
+ * `settledFrames` animation frames in a row: the zoom holds, no viewport commit and no document
+ * render is due, the worker is idle and the GPU has finished every frame.
+ *
+ * Wheels that the page has dispatched but the editor has not applied yet do not show in this state.
+ * The zoom changes with the first of them, and each later one changes it again or keeps the viewport
+ * commit due, which starts the count again.
+ */
+async function waitForZoomToSettle(
+  page: Page,
+  zoomBefore: number | null,
+  settledFrames: number,
+): Promise<void> {
+  const unsettled = await page.evaluate(
+    (plan: { zoomBefore: number | null; settledFrames: number; timeoutMs: number }) =>
+      new Promise<object | null>((resolve) => {
+        const state = window as unknown as {
+          __donnerInteractionStats?: {
+            viewportSettlePending?: boolean;
+            renderRequestPending?: boolean;
+            workerBusy?: boolean;
+          };
+          __donnerPresentationQueueStats?: { framesInFlight?: number };
+          __donnerViewportStats?: { zoom?: number };
+        };
+        const deadline = performance.now() + plan.timeoutMs;
+        let previousZoom: number | null = null;
+        let count = 0;
+        const check = (): void => {
+          const interaction = state.__donnerInteractionStats;
+          const zoom = state.__donnerViewportStats?.zoom ?? null;
+          const current = {
+            zoom,
+            viewportSettlePending: interaction?.viewportSettlePending,
+            renderRequestPending: interaction?.renderRequestPending,
+            workerBusy: interaction?.workerBusy,
+            framesInFlight: state.__donnerPresentationQueueStats?.framesInFlight,
+          };
+          const settled = zoom !== null && zoom !== plan.zoomBefore && zoom === previousZoom
+            && current.viewportSettlePending === false
+            && current.renderRequestPending === false
+            && current.workerBusy === false
+            && current.framesInFlight === 0;
+          previousZoom = zoom;
+          count = settled ? count + 1 : 0;
+          if (count >= plan.settledFrames) {
+            resolve(null);
+          } else if (performance.now() >= deadline) {
+            resolve(current);
+          } else {
+            requestAnimationFrame(check);
+          }
+        };
+        check();
+      }),
+    { zoomBefore, settledFrames, timeoutMs: kStallGuardMs },
+  );
+  if (unsettled !== null) {
+    throw new Error(
+      `burst zoom storm: the editor did not settle after a burst from zoom ${zoomBefore}; `
+        + `last state ${JSON.stringify(unsettled)}`,
+    );
+  }
+}
+
+/** How long an unapplied pointer move is waited for before it is sent again. */
+const kPointerRepeatMs = 250;
 
 /**
  * Wait until the editor's input processing has the pointer at `target`, in
@@ -845,35 +940,46 @@ export async function waitForAppliedPointer(
   target: { x: number; y: number },
   options: { timeoutMs: number; message: string },
 ): Promise<void> {
-  const deadline = Date.now() + options.timeoutMs;
-  let applied = { x: -1, y: -1 };
-  let lastDispatchAt = Date.now();
+  const deadline = performance.now() + options.timeoutMs;
   for (;;) {
-    applied = await page.evaluate(() => {
-      const stats = (window as unknown as {
-        __donnerInteractionStats?: { pointerX?: number; pointerY?: number };
-      }).__donnerInteractionStats;
-      return { x: stats?.pointerX ?? -1, y: stats?.pointerY ?? -1 };
-    });
-    if (Math.hypot(applied.x - target.x, applied.y - target.y) <= 1.5) {
+    const applied = await page.evaluate(
+      (plan: { target: GesturePoint; waitMs: number }) =>
+        new Promise<{ x: number; y: number; reached: boolean }>((resolve) => {
+          const end = performance.now() + plan.waitMs;
+          const check = (): void => {
+            const stats = (window as unknown as {
+              __donnerInteractionStats?: { pointerX?: number; pointerY?: number };
+            }).__donnerInteractionStats;
+            const x = stats?.pointerX ?? -1;
+            const y = stats?.pointerY ?? -1;
+            const reached = Math.hypot(x - plan.target.x, y - plan.target.y) <= 1.5;
+            if (reached || performance.now() >= end) {
+              resolve({ x, y, reached });
+            } else {
+              requestAnimationFrame(check);
+            }
+          };
+          check();
+        }),
+      {
+        target: { x: target.x, y: target.y },
+        waitMs: Math.max(0, Math.min(kPointerRepeatMs, deadline - performance.now())),
+      },
+    );
+    if (applied.reached) {
       return;
     }
-    if (Date.now() >= deadline) {
-      break;
+    if (performance.now() >= deadline) {
+      throw new Error(
+        `${options.message}: the editor never applied the pointer move to `
+          + `(${target.x}, ${target.y}); last applied pointer (${applied.x}, ${applied.y})`,
+      );
     }
     // A real pointer emits a stream of moves, so no single event is
     // load-bearing; only a synthetic pointer jumps somewhere in exactly one
     // event. Re-dispatch the move while waiting so one event lost in a
     // congested pipeline cannot leave the pointer parked at its previous
     // position forever.
-    if (Date.now() - lastDispatchAt >= 250) {
-      await page.mouse.move(target.x, target.y);
-      lastDispatchAt = Date.now();
-    }
-    await page.waitForTimeout(16);
+    await page.mouse.move(target.x, target.y);
   }
-  throw new Error(
-    `${options.message}: the editor never applied the pointer move to `
-      + `(${target.x}, ${target.y}); last applied pointer (${applied.x}, ${applied.y})`,
-  );
 }
