@@ -144,9 +144,15 @@ with the span's primary face (its first available family) first. Only when that 
 joined codepoints, never splitting a cluster the shaper merged, such as an Indic syllable. Each
 cluster the primary face cannot render takes the first face that covers every codepoint in it,
 trying the span's remaining families and then every registered face at the span's weight, style
-and stretch. Coverage is checked by shaping single codepoints, memoized per face and codepoint for
-each text element and bounded by a grant of 32 queries per byte of text, raised for each element to
-at least one query per fallback candidate plus one, so a short span can try every face once.
+and stretch. If no face covers a whole cluster, the face that covers the longest part from its start
+draws that part, with the listed families before the others, and each codepoint after it is matched
+alone. A cluster is not split if the embedded fallback can draw it with a precomposed glyph.
+Coverage is checked by shaping single codepoints. The queries for whole clusters are memoized per
+face and codepoint for each text element and bounded by a grant of 32 queries per byte of text,
+raised for each element to at least one query per fallback candidate plus one, so a short span can
+try every face once. The queries for parts of clusters have a grant of their own with the same size
+and are not memoized. When a grant is spent and a character was not looked up in every face, its
+missing glyph marks the run as refused, so a mask with this text hides its element.
 Joiners and variation selectors never force a fallback. Adjacent clusters that share a face are
 shaped together, each as one part of its chunk: the chunk is HarfBuzz's pre- and post-context, so
 joining continues across faces. A range with no script of its own takes the chunk's direction,

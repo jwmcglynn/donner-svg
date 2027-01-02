@@ -2660,6 +2660,14 @@ hb_direction_t GlyphOrderDirection(std::span<const ShapedGlyphInfo> glyphs,
   return isAllSideways ? sidewaysDirection : direction;
 }
 
+/// Shapes a mark at the start of \p buffer without a dotted circle if \p context says that another
+/// face draws its base.
+void SetClusterContinuation(hb_buffer_t* buffer, const TextBackend::ShapingContext* context) {
+  if (context && context->continuesCluster) {
+    hb_buffer_set_flags(buffer, HB_BUFFER_FLAG_DO_NOT_INSERT_DOTTED_CIRCLE);
+  }
+}
+
 }  // namespace
 
 TextBackend::ShapedRun TextBackendFull::shapeRunImpl(
@@ -2731,6 +2739,7 @@ TextBackend::ShapedRun TextBackendFull::shapeRunImpl(
                                             spanText, byteOffset, shapingContext);
       hb_buffer_set_script(range.buffer.get(), detectedScript);
       hb_buffer_set_language(range.buffer.get(), detectedLanguage);
+      SetClusterContinuation(range.buffer.get(), featureContext);
       return range;
     };
 

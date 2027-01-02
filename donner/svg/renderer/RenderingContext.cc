@@ -2089,19 +2089,40 @@ public:
   }
 
 #ifdef DONNER_TEXT_ENABLED
+  /// Whether the text of \p source can be visible in a clip.
+  static bool clipTextIsVisible(const Registry& registry, Entity source) {
+    const auto* style = registry.try_get<ComputedStyleComponent>(source);
+    return style == nullptr || clipChildIsVisible(*style->properties(), true);
+  }
+
+  /// Whether a limit refused a run of \p geometry that can be visible in a clip.
+  static bool clipLacksTextRun(const Registry& registry,
+                               const ComputedTextGeometryComponent& geometry) {
+    // INVARIANT: The index of a run is not that of its span, because layout can divide a span after
+    // the first line.
+    const std::size_t runCount = std::min(geometry.runs.size(), geometry.sourceEntityByRun.size());
+    for (std::size_t run = 0; run < runCount; ++run) {
+      if (geometry.runs[run].refused &&
+          clipTextIsVisible(registry, geometry.sourceEntityByRun[run])) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /// Whether a part of \p text that can be visible is not in a clip because a limit refused it or
   /// the path it is on.
   static bool clipLacksTextContent(EntityHandle text) {
+    const Registry& registry = *text.registry();
     const auto& computed = text.get<ComputedTextComponent>();
-    return computed.lacksContent ||
-           std::ranges::any_of(computed.spans, [&](const ComputedTextComponent::TextSpan& span) {
-             if (!span.textPathRefused || span.start == span.end) {
-               return false;
-             }
-             const auto* style =
-                 text.registry()->try_get<ComputedStyleComponent>(span.sourceEntity);
-             return style == nullptr || clipChildIsVisible(*style->properties(), true);
-           });
+    const auto* geometry = text.try_get<ComputedTextGeometryComponent>();
+    const bool layoutRefused = geometry != nullptr && geometry->layoutRefused;
+    const auto isRefused = [&](const ComputedTextComponent::TextSpan& span) {
+      return (layoutRefused || span.textPathRefused) && span.start != span.end &&
+             clipTextIsVisible(registry, span.sourceEntity);
+    };
+    return computed.lacksContent || std::ranges::any_of(computed.spans, isRefused) ||
+           (geometry != nullptr && clipLacksTextRun(registry, *geometry));
   }
 #endif
 

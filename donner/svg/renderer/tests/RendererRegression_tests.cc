@@ -26,6 +26,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -19295,16 +19296,21 @@ SVGDocument DocumentWithMask(std::string_view maskContent) {
   return ParseSvg(SourceWithMask(maskContent));
 }
 
-/// Draws \p document three times with one renderer, and expects \p expected in the middle. The
+/// Draws \p document three times with \p renderer, and expects \p expected in the middle. The
 /// later frames draw from what the renderer kept of the first.
-void ExpectMiddlePixelInEachFrame(SVGDocument& document, const std::array<uint8_t, 4>& expected) {
-  const std::unique_ptr<RendererInterface> renderer =
-      CreateRendererInstance(ActiveRendererBackend());
+void ExpectMiddlePixelInEachFrame(RendererInterface& renderer, SVGDocument& document,
+                                  const std::array<uint8_t, 4>& expected) {
   for (int frame = 0; frame < 3; ++frame) {
     SCOPED_TRACE(testing::Message() << "frame=" << frame);
-    renderer->draw(document);
-    EXPECT_THAT(PixelAt(renderer->takeSnapshot(), 32, 32), testing::ElementsAreArray(expected));
+    renderer.draw(document);
+    EXPECT_THAT(PixelAt(renderer.takeSnapshot(), 32, 32), testing::ElementsAreArray(expected));
   }
+}
+
+/// The same with a renderer of its own.
+void ExpectMiddlePixelInEachFrame(SVGDocument& document, const std::array<uint8_t, 4>& expected) {
+  ExpectMiddlePixelInEachFrame(*CreateRendererInstance(ActiveRendererBackend()), document,
+                               expected);
 }
 
 /// Draws \p document, whose mask has a black box at the right, three times with one renderer.
@@ -22303,6 +22309,130 @@ TEST_F(RendererRegressionTests, MaskWithAnInvisibleTextThatIsNotLaidOutShowsItsC
            ImageElementOf(TextElementInAMask("visibility=\"hidden\"", tooLong))},
       },
       {0, 128, 0, 255});
+}
+
+/// Adds \p count faces without Latin letters, of which the first is "First", and Yellowtail, which
+/// has Latin letters.
+void AddFacesBeforeYellowtail(SVGDocument& document, int count) {
+  const auto makeFace = [](std::string_view file, const std::string& family, std::size_t padding) {
+    const std::filesystem::path path = ResvgResourceRoot() / "fonts" / file;
+    std::error_code error;
+    const std::uintmax_t size = std::filesystem::file_size(path, error);
+    EXPECT_FALSE(error) << path << ": " << error.message();
+    // Read at once: one byte at a time takes longer than all drawing of the test.
+    std::vector<uint8_t> bytes(error ? 0u : static_cast<std::size_t>(size));
+    std::ifstream stream(path, std::ios::binary);
+    EXPECT_TRUE(stream.read(reinterpret_cast<char*>(bytes.data()),
+                            static_cast<std::streamsize>(bytes.size())))
+        << path;
+    bytes.resize(bytes.size() + padding, 0);
+    css::FontFaceSource source;
+    source.kind = css::FontFaceSource::Kind::Data;
+    source.payload = std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
+    source.trusted = true;
+    css::FontFace face;
+    face.familyName = RcString(family);
+    face.sources.push_back(std::move(source));
+    return face;
+  };
+  // A small font without letters, because it is loaded many times.
+  constexpr std::string_view kSmallFont =
+      "case-scoped/text/color-font/svg-font/TwitterColorEmoji.subset.ttf";
+  std::vector<css::FontFace> faces;
+  for (int i = 0; i < count; ++i) {
+    // The padding keeps equal font files from sharing one loaded face.
+    faces.push_back(makeFace(kSmallFont, i == 0 ? "First" : "F" + std::to_string(i),
+                             4u * static_cast<std::size_t>(i)));
+  }
+  faces.push_back(makeFace("Yellowtail-Regular.ttf", "Yellowtail", 0));
+  document.registry().ctx().get<components::ResourceManagerContext>().addFontFaces(faces);
+}
+
+/// A text can ask its fonts a limited number of times whether they have its characters. With 40
+/// faces before the one with Latin letters, two letters need more than that, so the second one has
+/// no glyph. The mask does not know what it hides, and shows nothing.
+TEST_F(RendererRegressionTests, MaskWithATextPastTheLimitOfFontQueriesDoesNotShowWhatItHides) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::array<uint8_t, 4> kShown = {0, 128, 0, 255};
+  constexpr std::array<uint8_t, 4> kHidden = {0, 0, 0, 0};
+  const auto text = [](std::string_view content, std::string_view attributes = "") {
+    return TextElementInAMask("font-family=\"First\" " + std::string(attributes), content);
+  };
+  const auto clippedTo = [](const std::string& clipText) {
+    return "<clipPath id=\"c\">" + clipText +
+           R"svg(</clipPath><rect y="50" width="64" height="14" clip-path="url(#c)"/>)svg";
+  };
+  const std::string clipped = clippedTo(text("BC"));
+  // The rule divides the text after its first line, "BBB ". Each part adds to the limit by its
+  // length, so the first one has all its glyphs, and only the last letters have none.
+  const std::string clippedSecondLine =
+      "<style>text::first-line { letter-spacing: 1px }</style>" +
+      clippedTo(text("BBB CDEFGHIJKLM", "style=\"inline-size: 1px\""));
+  struct Case {
+    std::string_view label;
+    int faces;
+    std::string content;
+    std::array<uint8_t, 4> expected;
+  };
+  // One renderer for all documents, because a new one on the GPU takes longer than the frames.
+  const std::unique_ptr<RendererInterface> renderer =
+      CreateRendererInstance(ActiveRendererBackend());
+  for (const Case& c : {
+           Case{"two letters", 40, text("BC"), kHidden},
+           Case{"second letter in a part", 40, text("B<tspan>C</tspan>"), kHidden},
+           Case{"two letters in a clip path", 40, clipped, kHidden},
+           Case{"second line in a clip path", 40, clippedSecondLine, kHidden},
+           Case{"two letters with fewer faces", 2, text("BC"), kShown},
+           Case{"two letters in a clip path with fewer faces", 2, clipped, kShown},
+           Case{"second line in a clip path with fewer faces", 2, clippedSecondLine, kShown},
+           Case{"one letter", 40, text("B"), kShown},
+           Case{"a character that no face has", 40, text("&#x4E00;"), kShown},
+           Case{"two hidden letters", 40, text("BC", "visibility=\"hidden\""), kShown},
+           Case{"two letters that are not displayed", 40, text("BC", "display=\"none\""), kShown},
+           Case{"two transparent letters", 40, text("BC", "opacity=\"0\""), kShown},
+           Case{"two letters under an empty clip", 40,
+                "<clipPath id=\"e\"/>" + text("BC", "clip-path=\"url(#e)\""), kShown},
+           Case{"second letter in a hidden part", 40,
+                text("B<tspan visibility=\"hidden\">C</tspan>"), kShown},
+       }) {
+    SCOPED_TRACE(c.label);
+    SVGDocument document =
+        DocumentWithMask(R"svg(<rect width="64" height="64" fill="white"/>)svg" + c.content);
+    AddFacesBeforeYellowtail(document, c.faces);
+    ExpectMiddlePixelInEachFrame(*renderer, document, c.expected);
+  }
+}
+
+/// A text in a clip path that is not laid out at all, here because its font variations need more
+/// work than the limit.
+TEST_F(RendererRegressionTests, MaskWithAClippedTextThatIsNotLaidOutDoesNotShowWhatItHides) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const std::string content =
+      "<style>" +
+      EmbeddedFaceRule("VarFont",
+                       "case-scoped/text/font-variation-settings/RobotoFlex.subset.ttf") +
+      "</style><rect width=\"64\" height=\"64\" fill=\"white\"/><clipPath id=\"c\">" +
+      TextElementInAMask("style=\"font-family: VarFont; font-variation-settings: 'wght' 700\"",
+                         "M") +
+      R"svg(</clipPath><rect y="50" width="64" height="14" clip-path="url(#c)"/>)svg";
+  const std::unique_ptr<RendererInterface> renderer =
+      CreateRendererInstance(ActiveRendererBackend());
+  for (const bool refused : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "refused=" << refused);
+    SVGDocument document = DocumentWithMask(content);
+    if (!IsFullTextBuiltIn()) {
+      TrustDocumentFontFacesForTesting(document);
+    }
+    TextEngine::ensureDocumentFontsPrepared(document.registry());
+    auto* textEngine = document.registry().ctx().find<TextEngine>();
+    ASSERT_THAT(textEngine, testing::NotNull());
+    if (refused) {
+      textEngine->setVariationWorkLimitForTesting(0);
+    }
+    ExpectMiddlePixelInEachFrame(
+        *renderer, document,
+        refused ? std::array<uint8_t, 4>{0, 0, 0, 0} : std::array<uint8_t, 4>{0, 128, 0, 255});
+  }
 }
 
 /// A span with more bytes than the layout can break into lines at any place, but not too many
