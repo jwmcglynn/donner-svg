@@ -36,6 +36,51 @@ using xml::XMLQualifiedNameRef;
 
 namespace {
 
+std::string FormatAncestors(const FakeElement& element) {
+  std::vector<xml::XMLQualifiedName> ancestors;
+  for (std::optional<FakeElement> parent = element.parentElement(); parent.has_value();
+       parent = parent->parentElement()) {
+    ancestors.push_back(parent->tagName());
+  }
+  if (ancestors.empty()) {
+    return "(root)";
+  }
+
+  std::ostringstream out;
+  for (auto it = ancestors.rbegin(); it != ancestors.rend(); ++it) {
+    if (it != ancestors.rbegin()) {
+      out << " > ";
+    }
+    out << *it;
+  }
+  return out.str();
+}
+
+std::string FormatSiblingPosition(const FakeElement& element) {
+  std::size_t position = 1;
+  for (std::optional<FakeElement> prev = element.previousSibling(); prev.has_value();
+       prev = prev->previousSibling()) {
+    ++position;
+  }
+
+  std::size_t total = position;
+  for (std::optional<FakeElement> next = element.nextSibling(); next.has_value();
+       next = next->nextSibling()) {
+    ++total;
+  }
+
+  std::ostringstream out;
+  out << position << " of " << total;
+  return out.str();
+}
+
+std::string DescribeElementForFailure(const FakeElement& element) {
+  std::ostringstream out;
+  out << "element: " << element << "; ancestors: " << FormatAncestors(element)
+      << "; sibling: " << FormatSiblingPosition(element);
+  return out.str();
+}
+
 class SelectorElementMatcher {
 public:
   using is_gtest_matcher = void;
@@ -43,12 +88,27 @@ public:
   SelectorElementMatcher(std::string_view selector, bool expectMatch)
       : selector_(selector), expectMatch_(expectMatch) {}
 
-  bool MatchAndExplain(const FakeElement& element,
-                       testing::MatchResultListener* /*listener*/) const {
+  bool MatchAndExplain(const FakeElement& element, testing::MatchResultListener* listener) const {
     const auto maybeSelector = SelectorParser::Parse(selector_);
-    const bool matched =
-        !maybeSelector.hasError() && maybeSelector.result().matches(element).matched;
-    return matched == expectMatch_;
+    if (maybeSelector.hasError()) {
+      if (listener->IsInterested()) {
+        *listener << "selector \"" << selector_ << "\" failed to parse: " << maybeSelector.error()
+                  << " (for " << DescribeElementForFailure(element) << ")";
+      }
+      return false;
+    }
+
+    const bool matched = maybeSelector.result().matches(element).matched;
+    if (matched == expectMatch_) {
+      return true;
+    }
+
+    if (listener->IsInterested()) {
+      *listener << "selector \"" << selector_ << "\" "
+                << (matched ? "matched unexpectedly" : "did not match") << " ("
+                << DescribeElementForFailure(element) << ")";
+    }
+    return false;
   }
 
   void DescribeTo(std::ostream* os) const {
@@ -78,16 +138,6 @@ testing::Matcher<const FakeElement&> NotMatchedBy(std::string_view selector) {
 
 class SelectorTests : public testing::Test {
 protected:
-  bool matches(std::string_view selector, const FakeElement& element) {
-    auto maybeSelector = SelectorParser::Parse(selector);
-    EXPECT_THAT(maybeSelector, NoParseError());
-    if (maybeSelector.hasError()) {
-      return false;
-    }
-
-    return maybeSelector.result().matches(element).matched;
-  }
-
   bool dependsOnPseudoTreePosition(std::string_view name) {
     CompoundSelector compound;
     compound.entries.emplace_back(PseudoClassSelector(RcString(name)));
@@ -116,16 +166,6 @@ protected:
     }
 
     return maybeSelector.result().dependsOnTextContent();
-  }
-
-  bool doesNotMatch(std::string_view selector, const FakeElement& element) {
-    auto maybeSelector = SelectorParser::Parse(selector);
-    EXPECT_THAT(maybeSelector, NoParseError());
-    if (maybeSelector.hasError()) {
-      return false;
-    }
-
-    return !maybeSelector.result().matches(element).matched;
   }
 };
 
@@ -173,11 +213,11 @@ TEST_F(SelectorTests, HasRelativeSiblingArguments) {
        {":has(+ a)", ":has(~ b)", ":has(+ a inner)", ":has(+ a > inner > leaf)", ":has(+ a + b)",
         ":has(+ a:is(a))", ":has(+ :where(a))"}) {
     SCOPED_TRACE(selector);
-    EXPECT_TRUE(matches(selector, anchor));
+    EXPECT_THAT(anchor, MatchedBy(selector));
   }
-  EXPECT_FALSE(matches(":has(+ b)", anchor));
-  EXPECT_FALSE(matches(":has(+ a > leaf)", anchor));
-  EXPECT_FALSE(matches(":has(~ anchor)", b));
+  EXPECT_THAT(anchor, NotMatchedBy(":has(+ b)"));
+  EXPECT_THAT(anchor, NotMatchedBy(":has(+ a > leaf)"));
+  EXPECT_THAT(b, NotMatchedBy(":has(~ anchor)"));
 }
 
 TEST_F(SelectorTests, HasAnchorsTheLeadingCompound) {
@@ -191,10 +231,10 @@ TEST_F(SelectorTests, HasAnchorsTheLeadingCompound) {
   a.appendChild(nestedA);
   nestedA.appendChild(b);
 
-  EXPECT_FALSE(matches(":has(> a b)", root));
-  EXPECT_TRUE(matches(":has(> a b)", branch));
-  EXPECT_TRUE(matches(":has(a > b)", root));
-  EXPECT_TRUE(matches(":has(> branch a > b)", root));
+  EXPECT_THAT(root, NotMatchedBy(":has(> a b)"));
+  EXPECT_THAT(branch, MatchedBy(":has(> a b)"));
+  EXPECT_THAT(root, MatchedBy(":has(a > b)"));
+  EXPECT_THAT(root, MatchedBy(":has(> branch a > b)"));
 }
 
 TEST_F(SelectorTests, SupportedPseudoClassesSurviveForgivingLists) {
@@ -205,11 +245,11 @@ TEST_F(SelectorTests, SupportedPseudoClassesSurviveForgivingLists) {
        {":is(:not(.missing))", ":where(:defined)", ":is(:has(> a))", ":has(> :is(a))",
         ":has(> :where(a))", ":has(:is(:has(a), a))", ":has(:is(::before, a))"}) {
     SCOPED_TRACE(selector);
-    EXPECT_TRUE(matches(selector, root));
+    EXPECT_THAT(root, MatchedBy(selector));
   }
-  EXPECT_TRUE(matches(":nth-child(1 of :is(a))", a));
-  EXPECT_TRUE(matches(":is(.missing, :root)", root));
-  EXPECT_FALSE(matches(":is(:not(:unsupported))", root));
+  EXPECT_THAT(a, MatchedBy(":nth-child(1 of :is(a))"));
+  EXPECT_THAT(root, MatchedBy(":is(.missing, :root)"));
+  EXPECT_THAT(root, NotMatchedBy(":is(:not(:unsupported))"));
 }
 
 TEST_F(SelectorTests, HasSiblingTraversalSharesTheWorkBudget) {
@@ -268,16 +308,16 @@ TEST_F(SelectorTests, ClassAndIncludesUseCssWhitespace) {
     const std::string tokens = std::string("first") + separator + "second";
     element.setClassName(RcString(tokens));
     element.setAttribute("tokens", RcString(tokens));
-    EXPECT_TRUE(matches(".second", element));
-    EXPECT_TRUE(matches("[tokens~=second]", element));
-    EXPECT_TRUE(matches("[tokens~=SECOND i]", element));
+    EXPECT_THAT(element, MatchedBy(".second"));
+    EXPECT_THAT(element, MatchedBy("[tokens~=second]"));
+    EXPECT_THAT(element, MatchedBy("[tokens~=SECOND i]"));
   }
   element.setClassName("first\vsecond");
   element.setAttribute("tokens", "first\vsecond");
-  EXPECT_FALSE(matches(".second", element));
-  EXPECT_FALSE(matches("[tokens~=second]", element));
+  EXPECT_THAT(element, NotMatchedBy(".second"));
+  EXPECT_THAT(element, NotMatchedBy("[tokens~=second]"));
   element.setAttribute("tokens", "");
-  EXPECT_FALSE(matches("[tokens~='']", element));
+  EXPECT_THAT(element, NotMatchedBy("[tokens~='']"));
 }
 
 TEST_F(SelectorTests, ForgivingScopeFunctionsKeepAncestorContext) {
@@ -308,26 +348,26 @@ TEST_F(SelectorTests, TypeMatch) {
 
   SCOPED_TRACE(testing::Message() << "*** Tree structure:\n" << root.printAsTree() << "\n");
 
-  EXPECT_TRUE(matches("rect", root));
-  EXPECT_TRUE(matches("a", child1));
-  EXPECT_FALSE(matches("rect", child1));
+  EXPECT_THAT(root, MatchedBy("rect"));
+  EXPECT_THAT(child1, MatchedBy("a"));
+  EXPECT_THAT(child1, NotMatchedBy("rect"));
 
-  EXPECT_TRUE(matches("*", root));
-  EXPECT_TRUE(matches("*", child1));
+  EXPECT_THAT(root, MatchedBy("*"));
+  EXPECT_THAT(child1, MatchedBy("*"));
 
   // Namespace matching.
-  EXPECT_TRUE(matches("|a", child1));
-  EXPECT_FALSE(matches("|a", child2));
+  EXPECT_THAT(child1, MatchedBy("|a"));
+  EXPECT_THAT(child2, NotMatchedBy("|a"));
 
-  EXPECT_TRUE(matches("|elm", child2));
-  EXPECT_FALSE(matches("my-namespace|elm", child2));
+  EXPECT_THAT(child2, MatchedBy("|elm"));
+  EXPECT_THAT(child2, NotMatchedBy("my-namespace|elm"));
 
-  EXPECT_FALSE(matches("|elm", child3));
-  EXPECT_TRUE(matches("my-namespace|elm", child3));
+  EXPECT_THAT(child3, NotMatchedBy("|elm"));
+  EXPECT_THAT(child3, MatchedBy("my-namespace|elm"));
 
   // Wildcards match both.
-  EXPECT_TRUE(matches("*|elm", child2));
-  EXPECT_TRUE(matches("*|elm", child3));
+  EXPECT_THAT(child2, MatchedBy("*|elm"));
+  EXPECT_THAT(child3, MatchedBy("*|elm"));
 }
 
 TEST_F(SelectorTests, Combinators) {
@@ -346,15 +386,15 @@ TEST_F(SelectorTests, Combinators) {
 
   SCOPED_TRACE(testing::Message() << "*** Tree structure:\n" << root.printAsTree() << "\n");
 
-  EXPECT_TRUE(matches("root a", childA));
-  EXPECT_FALSE(matches("root > a", childA));
-  EXPECT_TRUE(matches("root > mid", mid));
-  EXPECT_TRUE(matches("a + b", childB));
-  EXPECT_FALSE(matches("a + c", childC));
-  EXPECT_TRUE(matches("a ~ c", childC));
-  EXPECT_TRUE(matches("b ~ c", childC));
-  EXPECT_TRUE(matches("root > mid a + b ~ d", childD));
-  EXPECT_FALSE(matches("root > mid a + b ~ d", childC));
+  EXPECT_THAT(childA, MatchedBy("root a"));
+  EXPECT_THAT(childA, NotMatchedBy("root > a"));
+  EXPECT_THAT(mid, MatchedBy("root > mid"));
+  EXPECT_THAT(childB, MatchedBy("a + b"));
+  EXPECT_THAT(childC, NotMatchedBy("a + c"));
+  EXPECT_THAT(childC, MatchedBy("a ~ c"));
+  EXPECT_THAT(childC, MatchedBy("b ~ c"));
+  EXPECT_THAT(childD, MatchedBy("root > mid a + b ~ d"));
+  EXPECT_THAT(childC, NotMatchedBy("root > mid a + b ~ d"));
 }
 
 TEST_F(SelectorTests, AttributeMatch) {
@@ -378,135 +418,135 @@ TEST_F(SelectorTests, AttributeMatch) {
   SCOPED_TRACE(testing::Message() << "*** Tree structure:\n" << root.printAsTree() << "\n");
 
   // No matcher: Matches if the attribute exists.
-  EXPECT_TRUE(matches("[attr]", root));
-  EXPECT_FALSE(matches("[attr]", child1));
-  EXPECT_FALSE(matches("[doesNotExist]", root));
+  EXPECT_THAT(root, MatchedBy("[attr]"));
+  EXPECT_THAT(child1, NotMatchedBy("[attr]"));
+  EXPECT_THAT(root, NotMatchedBy("[doesNotExist]"));
 
   // Attribute namespaces
-  EXPECT_TRUE(matches("[*|attr]", root));
-  EXPECT_TRUE(matches("[*|attr]", child1));
-  EXPECT_TRUE(doesNotMatch("[*|none]", child1));
+  EXPECT_THAT(root, MatchedBy("[*|attr]"));
+  EXPECT_THAT(child1, MatchedBy("[*|attr]"));
+  EXPECT_THAT(child1, NotMatchedBy("[*|none]"));
 
-  EXPECT_TRUE(matches("[|attr]", root));
-  EXPECT_TRUE(doesNotMatch("[|attr]", child1));
-  EXPECT_TRUE(doesNotMatch("[my-namespace|attr]", root));
-  EXPECT_TRUE(matches("[my-namespace|attr]", child1));
+  EXPECT_THAT(root, MatchedBy("[|attr]"));
+  EXPECT_THAT(child1, NotMatchedBy("[|attr]"));
+  EXPECT_THAT(root, NotMatchedBy("[my-namespace|attr]"));
+  EXPECT_THAT(child1, MatchedBy("[my-namespace|attr]"));
 
-  EXPECT_TRUE(doesNotMatch("[*|attr=invalid]", root));
-  EXPECT_TRUE(doesNotMatch("[*|attr=invalid]", child1));
+  EXPECT_THAT(root, NotMatchedBy("[*|attr=invalid]"));
+  EXPECT_THAT(child1, NotMatchedBy("[*|attr=invalid]"));
 
   // Attribute namespaces will match values from both attributes
-  EXPECT_TRUE(matches("[*|attr ^= value]", root));
-  EXPECT_TRUE(matches("[*|attr ^= value]", child1));
-  EXPECT_TRUE(matches("[*|dupe = value1]", root));
-  EXPECT_TRUE(matches("[*|dupe = value2]", root));
+  EXPECT_THAT(root, MatchedBy("[*|attr ^= value]"));
+  EXPECT_THAT(child1, MatchedBy("[*|attr ^= value]"));
+  EXPECT_THAT(root, MatchedBy("[*|dupe = value1]"));
+  EXPECT_THAT(root, MatchedBy("[*|dupe = value2]"));
 
   // Includes [attr ~= str]: Matches if the attribute is a space-separated list of strings and one
   // of them exactly matches.
-  EXPECT_TRUE(matches("[list~=abc]", root));
-  EXPECT_TRUE(matches("[list~=\"abc\"]", root));
-  EXPECT_FALSE(matches("[list~=ABC]", root));
-  EXPECT_TRUE(matches("[list~=def]", root));
-  EXPECT_TRUE(matches("[list~=a]", root));
-  EXPECT_FALSE(matches("[list~=b]", root));
+  EXPECT_THAT(root, MatchedBy("[list~=abc]"));
+  EXPECT_THAT(root, MatchedBy("[list~=\"abc\"]"));
+  EXPECT_THAT(root, NotMatchedBy("[list~=ABC]"));
+  EXPECT_THAT(root, MatchedBy("[list~=def]"));
+  EXPECT_THAT(root, MatchedBy("[list~=a]"));
+  EXPECT_THAT(root, NotMatchedBy("[list~=b]"));
 
   // Includes [attr ~= str i] (case-insensitive).
-  EXPECT_TRUE(matches("[list~=abc i]", root));
-  EXPECT_TRUE(matches("[list~=\"abc\" i]", root));
-  EXPECT_TRUE(matches("[list~=abc i]", child1));
-  EXPECT_TRUE(matches("[list~=ABC i]", root));
-  EXPECT_TRUE(matches("[list~=ABC i]", child1));
+  EXPECT_THAT(root, MatchedBy("[list~=abc i]"));
+  EXPECT_THAT(root, MatchedBy("[list~=\"abc\" i]"));
+  EXPECT_THAT(child1, MatchedBy("[list~=abc i]"));
+  EXPECT_THAT(root, MatchedBy("[list~=ABC i]"));
+  EXPECT_THAT(child1, MatchedBy("[list~=ABC i]"));
 
   // DashMatch [attr |= str]: Matches if the attribute exactly matches or matches the start of the
   // value plus a hyphen.
-  EXPECT_TRUE(matches("[dash|=one]", root));
-  EXPECT_TRUE(matches("[dash|=one-two]", root));
-  EXPECT_TRUE(matches("[dash|=one-two-three]", root));
-  EXPECT_TRUE(matches("[dash|=\"one-two-three\"]", root));
-  EXPECT_FALSE(matches("[dash|=one-]", root));
-  EXPECT_FALSE(matches("[dash|=invalid]", root));
+  EXPECT_THAT(root, MatchedBy("[dash|=one]"));
+  EXPECT_THAT(root, MatchedBy("[dash|=one-two]"));
+  EXPECT_THAT(root, MatchedBy("[dash|=one-two-three]"));
+  EXPECT_THAT(root, MatchedBy("[dash|=\"one-two-three\"]"));
+  EXPECT_THAT(root, NotMatchedBy("[dash|=one-]"));
+  EXPECT_THAT(root, NotMatchedBy("[dash|=invalid]"));
 
   // DashMatch [attr |= str i] (case-insensitive).
-  EXPECT_TRUE(matches("[dash|=one i]", root));
-  EXPECT_TRUE(matches("[dash|=ONE i]", root));
-  EXPECT_TRUE(matches("[dash|=\"ONE\" i]", root));
-  EXPECT_TRUE(matches("[dash|=one i]", child1));
-  EXPECT_TRUE(matches("[dash|=ONE i]", child1));
-  EXPECT_TRUE(matches("[dash|=\"ONE\" i]", child1));
+  EXPECT_THAT(root, MatchedBy("[dash|=one i]"));
+  EXPECT_THAT(root, MatchedBy("[dash|=ONE i]"));
+  EXPECT_THAT(root, MatchedBy("[dash|=\"ONE\" i]"));
+  EXPECT_THAT(child1, MatchedBy("[dash|=one i]"));
+  EXPECT_THAT(child1, MatchedBy("[dash|=ONE i]"));
+  EXPECT_THAT(child1, MatchedBy("[dash|=\"ONE\" i]"));
 
-  EXPECT_TRUE(matches("[dash|=one-two-three i]", root));
-  EXPECT_TRUE(matches("[dash|=one-two-three i]", child1));
-  EXPECT_FALSE(matches("[dash|=INVALID i]", root));
+  EXPECT_THAT(root, MatchedBy("[dash|=one-two-three i]"));
+  EXPECT_THAT(child1, MatchedBy("[dash|=one-two-three i]"));
+  EXPECT_THAT(root, NotMatchedBy("[dash|=INVALID i]"));
 
   // PrefixMatch [attr ^= str]: Matches if the attribute starts with the given string.
-  EXPECT_TRUE(matches("[long^=the]", root));
-  EXPECT_TRUE(matches("[long^=\"the \"]", root));
-  EXPECT_TRUE(matches("[long$=\"the quick brown fox\"]", root));
-  EXPECT_TRUE(matches("[long^=\"the qui\"]", root));
-  EXPECT_FALSE(matches("[long^=\"the long\"]", root));
+  EXPECT_THAT(root, MatchedBy("[long^=the]"));
+  EXPECT_THAT(root, MatchedBy("[long^=\"the \"]"));
+  EXPECT_THAT(root, MatchedBy("[long$=\"the quick brown fox\"]"));
+  EXPECT_THAT(root, MatchedBy("[long^=\"the qui\"]"));
+  EXPECT_THAT(root, NotMatchedBy("[long^=\"the long\"]"));
 
   // PrefixMatch [attr ^= str i] (case-insensitive).
-  EXPECT_TRUE(matches("[long^=THE i]", root));
-  EXPECT_TRUE(matches("[long^=the i]", child1));
-  EXPECT_TRUE(matches("[long^=\"THE \" i]", root));
-  EXPECT_TRUE(matches("[long^=\"the \" i]", child1));
-  EXPECT_TRUE(matches("[long^=\"the qui\" i]", child1));
-  EXPECT_FALSE(matches("[long^=\"the long\" i]", child1));
+  EXPECT_THAT(root, MatchedBy("[long^=THE i]"));
+  EXPECT_THAT(child1, MatchedBy("[long^=the i]"));
+  EXPECT_THAT(root, MatchedBy("[long^=\"THE \" i]"));
+  EXPECT_THAT(child1, MatchedBy("[long^=\"the \" i]"));
+  EXPECT_THAT(child1, MatchedBy("[long^=\"the qui\" i]"));
+  EXPECT_THAT(child1, NotMatchedBy("[long^=\"the long\" i]"));
 
   // SuffixMatch [attr $= str]: Matches if the attribute ends with the given string.
-  EXPECT_TRUE(matches("[long$=fox]", root));
-  EXPECT_TRUE(matches("[long$=\" fox\"]", root));
-  EXPECT_TRUE(matches("[long$=\"brown fox\"]", root));
-  EXPECT_TRUE(matches("[long$=\"the quick brown fox\"]", root));
-  EXPECT_FALSE(matches("[long$=\"foxes\"]", root));
+  EXPECT_THAT(root, MatchedBy("[long$=fox]"));
+  EXPECT_THAT(root, MatchedBy("[long$=\" fox\"]"));
+  EXPECT_THAT(root, MatchedBy("[long$=\"brown fox\"]"));
+  EXPECT_THAT(root, MatchedBy("[long$=\"the quick brown fox\"]"));
+  EXPECT_THAT(root, NotMatchedBy("[long$=\"foxes\"]"));
 
   // SuffixMatch [attr $= str i] (case-insensitive).
-  EXPECT_TRUE(matches("[long$=FOX i]", root));
-  EXPECT_TRUE(matches("[long$=fox i]", child1));
-  EXPECT_TRUE(matches("[long$=\" FOX\" i]", root));
-  EXPECT_TRUE(matches("[long$=\" fox\" i]", child1));
-  EXPECT_TRUE(matches("[long$=\"brown fox\" i]", child1));
-  EXPECT_TRUE(matches("[long$=\"the quick brown fox\" i]", child1));
-  EXPECT_FALSE(matches("[long$=\"foxes\" i]", child1));
+  EXPECT_THAT(root, MatchedBy("[long$=FOX i]"));
+  EXPECT_THAT(child1, MatchedBy("[long$=fox i]"));
+  EXPECT_THAT(root, MatchedBy("[long$=\" FOX\" i]"));
+  EXPECT_THAT(child1, MatchedBy("[long$=\" fox\" i]"));
+  EXPECT_THAT(child1, MatchedBy("[long$=\"brown fox\" i]"));
+  EXPECT_THAT(child1, MatchedBy("[long$=\"the quick brown fox\" i]"));
+  EXPECT_THAT(child1, NotMatchedBy("[long$=\"foxes\" i]"));
 
   // SubstringMatch [attr *= str]: Matches if the attribute contains the given string.
-  EXPECT_TRUE(matches("[long*=brown]", root));
-  EXPECT_TRUE(matches("[long*=\"brown\"]", root));
-  EXPECT_TRUE(matches("[long*=\"quick brown fox\"]", root));
-  EXPECT_TRUE(matches("[long*=\"the quick brown fox\"]", root));
-  EXPECT_FALSE(matches("[long*=\"the quick brown foxes\"]", root));
+  EXPECT_THAT(root, MatchedBy("[long*=brown]"));
+  EXPECT_THAT(root, MatchedBy("[long*=\"brown\"]"));
+  EXPECT_THAT(root, MatchedBy("[long*=\"quick brown fox\"]"));
+  EXPECT_THAT(root, MatchedBy("[long*=\"the quick brown fox\"]"));
+  EXPECT_THAT(root, NotMatchedBy("[long*=\"the quick brown foxes\"]"));
 
   // SubstringMatch [attr *= str i] (case-insensitive).
-  EXPECT_TRUE(matches("[long*=BROWN i]", root));
-  EXPECT_TRUE(matches("[long*=brown i]", child1));
-  EXPECT_TRUE(matches("[long*=\"FOX\" i]", root));
-  EXPECT_TRUE(matches("[long*=\"fox\" i]", child1));
-  EXPECT_TRUE(matches("[long*=\"quick brown fox\" i]", child1));
-  EXPECT_TRUE(matches("[long*=\"the quick brown fox\" i]", child1));
-  EXPECT_FALSE(matches("[long*=\"the quick brown foxes\" i]", child1));
+  EXPECT_THAT(root, MatchedBy("[long*=BROWN i]"));
+  EXPECT_THAT(child1, MatchedBy("[long*=brown i]"));
+  EXPECT_THAT(root, MatchedBy("[long*=\"FOX\" i]"));
+  EXPECT_THAT(child1, MatchedBy("[long*=\"fox\" i]"));
+  EXPECT_THAT(child1, MatchedBy("[long*=\"quick brown fox\" i]"));
+  EXPECT_THAT(child1, MatchedBy("[long*=\"the quick brown fox\" i]"));
+  EXPECT_THAT(child1, NotMatchedBy("[long*=\"the quick brown foxes\" i]"));
 
   // Eq [attr = str]: Matches if the attribute exactly matches the given string.
-  EXPECT_TRUE(matches("[attr=value]", root));
-  EXPECT_FALSE(matches("[attr=invalid]", root));
-  EXPECT_TRUE(matches("[list=\"abc def a\"]", root));
-  EXPECT_FALSE(matches("[list=\"abc def a\"]", child1));
-  EXPECT_TRUE(matches("[list=\"ABC DEF A\"]", child1));
-  EXPECT_TRUE(matches("[dash=one-two-three]", root));
-  EXPECT_TRUE(matches("[dash=ONE-two-THree]", child1));
-  EXPECT_FALSE(matches("[dash=INVALID]", root));
-  EXPECT_TRUE(matches("[long=\"the quick brown fox\"]", root));
-  EXPECT_FALSE(matches("[long=\"the quick brown\"]", root));
+  EXPECT_THAT(root, MatchedBy("[attr=value]"));
+  EXPECT_THAT(root, NotMatchedBy("[attr=invalid]"));
+  EXPECT_THAT(root, MatchedBy("[list=\"abc def a\"]"));
+  EXPECT_THAT(child1, NotMatchedBy("[list=\"abc def a\"]"));
+  EXPECT_THAT(child1, MatchedBy("[list=\"ABC DEF A\"]"));
+  EXPECT_THAT(root, MatchedBy("[dash=one-two-three]"));
+  EXPECT_THAT(child1, MatchedBy("[dash=ONE-two-THree]"));
+  EXPECT_THAT(root, NotMatchedBy("[dash=INVALID]"));
+  EXPECT_THAT(root, MatchedBy("[long=\"the quick brown fox\"]"));
+  EXPECT_THAT(root, NotMatchedBy("[long=\"the quick brown\"]"));
 
   // Eq [attr = str i] (case-insensitive).
-  EXPECT_TRUE(matches("[attr=VALUE i]", root));
-  EXPECT_FALSE(matches("[attr=INVALID i]", root));
-  EXPECT_TRUE(matches("[list=\"ABC DEF A\" i]", root));
-  EXPECT_TRUE(matches("[list=\"abc def a\" i]", child1));
-  EXPECT_TRUE(matches("[dash=one-two-three i]", root));
-  EXPECT_TRUE(matches("[dash=one-two-three i]", child1));
-  EXPECT_FALSE(matches("[dash=INVALID i]", root));
-  EXPECT_TRUE(matches("[long=\"THE QUICK BROWN FOX\" i]", root));
-  EXPECT_FALSE(matches("[long=\"THE QUICK BROWN\" i]", root));
+  EXPECT_THAT(root, MatchedBy("[attr=VALUE i]"));
+  EXPECT_THAT(root, NotMatchedBy("[attr=INVALID i]"));
+  EXPECT_THAT(root, MatchedBy("[list=\"ABC DEF A\" i]"));
+  EXPECT_THAT(child1, MatchedBy("[list=\"abc def a\" i]"));
+  EXPECT_THAT(root, MatchedBy("[dash=one-two-three i]"));
+  EXPECT_THAT(child1, MatchedBy("[dash=one-two-three i]"));
+  EXPECT_THAT(root, NotMatchedBy("[dash=INVALID i]"));
+  EXPECT_THAT(root, MatchedBy("[long=\"THE QUICK BROWN FOX\" i]"));
+  EXPECT_THAT(root, NotMatchedBy("[long=\"THE QUICK BROWN\" i]"));
 }
 
 TEST_F(SelectorTests, EmptySubstringPrefixAndSuffixAttributeSelectorsNeverMatch) {
@@ -639,55 +679,55 @@ TEST_F(SelectorTests, PseudoClassSelectorSimple) {
   SCOPED_TRACE(testing::Message() << "*** Tree structure:\n" << root.printAsTree() << "\n");
 
   // :root
-  EXPECT_TRUE(matches(":root", root));
-  EXPECT_TRUE(doesNotMatch(":root", midA));
-  EXPECT_TRUE(matches(":root > mid", midA));
-  EXPECT_TRUE(matches(":root > mid", midB));
-  EXPECT_TRUE(doesNotMatch(":root > a", childA));
+  EXPECT_THAT(root, MatchedBy(":root"));
+  EXPECT_THAT(midA, NotMatchedBy(":root"));
+  EXPECT_THAT(midA, MatchedBy(":root > mid"));
+  EXPECT_THAT(midB, MatchedBy(":root > mid"));
+  EXPECT_THAT(childA, NotMatchedBy(":root > a"));
 
   // :empty
-  EXPECT_TRUE(doesNotMatch(":empty", root));
-  EXPECT_TRUE(matches(":empty", childA));
+  EXPECT_THAT(root, NotMatchedBy(":empty"));
+  EXPECT_THAT(childA, MatchedBy(":empty"));
 
   // :first-child
-  EXPECT_TRUE(matches(":first-child", root));
-  EXPECT_TRUE(matches(":first-child", midA));
-  EXPECT_TRUE(doesNotMatch(":first-child", midB));
-  EXPECT_TRUE(matches(":first-child", childA));
+  EXPECT_THAT(root, MatchedBy(":first-child"));
+  EXPECT_THAT(midA, MatchedBy(":first-child"));
+  EXPECT_THAT(midB, NotMatchedBy(":first-child"));
+  EXPECT_THAT(childA, MatchedBy(":first-child"));
 
   // :last-child
-  EXPECT_TRUE(matches(":last-child", root));
-  EXPECT_TRUE(doesNotMatch(":last-child", midA));
-  EXPECT_TRUE(matches(":last-child", midUnknown));
-  EXPECT_TRUE(doesNotMatch(":last-child", childA));
-  EXPECT_TRUE(matches(":last-child", childC));
-  EXPECT_TRUE(matches(":last-child", childD));
+  EXPECT_THAT(root, MatchedBy(":last-child"));
+  EXPECT_THAT(midA, NotMatchedBy(":last-child"));
+  EXPECT_THAT(midUnknown, MatchedBy(":last-child"));
+  EXPECT_THAT(childA, NotMatchedBy(":last-child"));
+  EXPECT_THAT(childC, MatchedBy(":last-child"));
+  EXPECT_THAT(childD, MatchedBy(":last-child"));
 
   // :only-child
-  EXPECT_TRUE(matches(":only-child", root));
-  EXPECT_TRUE(doesNotMatch(":only-child", midA));
-  EXPECT_TRUE(doesNotMatch(":only-child", midB));
-  EXPECT_TRUE(doesNotMatch(":only-child", childA));
-  EXPECT_TRUE(matches(":only-child", childD));
+  EXPECT_THAT(root, MatchedBy(":only-child"));
+  EXPECT_THAT(midA, NotMatchedBy(":only-child"));
+  EXPECT_THAT(midB, NotMatchedBy(":only-child"));
+  EXPECT_THAT(childA, NotMatchedBy(":only-child"));
+  EXPECT_THAT(childD, MatchedBy(":only-child"));
 
   // :scope
   // See https://www.w3.org/TR/2022/WD-selectors-4-20221111/#the-scope-pseudo for `:scope` rules.
-  EXPECT_TRUE(doesNotMatch(":scope", root))
+  EXPECT_THAT(root, NotMatchedBy(":scope"))
       << ":scope cannot match the element directly, it cannot be the subject of the selector";
-  EXPECT_TRUE(doesNotMatch(":scope > root", root));
-  EXPECT_TRUE(matches(":scope > mid", midA));
-  EXPECT_TRUE(matches(":scope > mid", midB));
-  EXPECT_TRUE(doesNotMatch(":scope > a", childA));
+  EXPECT_THAT(root, NotMatchedBy(":scope > root"));
+  EXPECT_THAT(midA, MatchedBy(":scope > mid"));
+  EXPECT_THAT(midB, MatchedBy(":scope > mid"));
+  EXPECT_THAT(childA, NotMatchedBy(":scope > a"));
 
   // :defined
   // In the implementation for FakeElement, the "unknown" element is special and returns
   // `isKnownType() == false`. The only element with this type is midUnknown.
-  EXPECT_TRUE(matches(":defined", root));
-  EXPECT_TRUE(matches(":defined", midA));
-  EXPECT_TRUE(matches(":defined", midB));
-  EXPECT_TRUE(matches(":defined", childA));
-  EXPECT_TRUE(matches(":defined", childB));
-  EXPECT_TRUE(doesNotMatch(":defined", midUnknown));
+  EXPECT_THAT(root, MatchedBy(":defined"));
+  EXPECT_THAT(midA, MatchedBy(":defined"));
+  EXPECT_THAT(midB, MatchedBy(":defined"));
+  EXPECT_THAT(childA, MatchedBy(":defined"));
+  EXPECT_THAT(childB, MatchedBy(":defined"));
+  EXPECT_THAT(midUnknown, NotMatchedBy(":defined"));
 }
 
 TEST_F(SelectorTests, PseudoClassSelectorNthChild) {
@@ -712,73 +752,73 @@ TEST_F(SelectorTests, PseudoClassSelectorNthChild) {
   SCOPED_TRACE(testing::Message() << "*** Tree structure:\n" << root.printAsTree() << "\n");
 
   // :nth-child(An+B) without a selector
-  EXPECT_TRUE(matches(":nth-child(1)", children["child1"]));
-  EXPECT_TRUE(doesNotMatch(":nth-child(1)", root)) << "Should not match root element";
+  EXPECT_THAT(children["child1"], MatchedBy(":nth-child(1)"));
+  EXPECT_THAT(root, NotMatchedBy(":nth-child(1)")) << "Should not match root element";
 
-  EXPECT_TRUE(doesNotMatch(":nth-child(2n)", children["child1"]));
-  EXPECT_TRUE(matches(":nth-child(2n)", children["child2"]));
-  EXPECT_TRUE(doesNotMatch(":nth-child(2n)", children["child3"]));
+  EXPECT_THAT(children["child1"], NotMatchedBy(":nth-child(2n)"));
+  EXPECT_THAT(children["child2"], MatchedBy(":nth-child(2n)"));
+  EXPECT_THAT(children["child3"], NotMatchedBy(":nth-child(2n)"));
 
   // :nth-child(An+B of S) with a selector
-  EXPECT_TRUE(matches(":nth-child(1 of type1)", children["child1"]));
-  EXPECT_TRUE(doesNotMatch(":nth-child(1 of type2)", children["child1"]));
+  EXPECT_THAT(children["child1"], MatchedBy(":nth-child(1 of type1)"));
+  EXPECT_THAT(children["child1"], NotMatchedBy(":nth-child(1 of type2)"));
 
-  EXPECT_TRUE(doesNotMatch(":nth-child(2n of type1)", children["child1"]));
-  EXPECT_TRUE(doesNotMatch(":nth-child(2n of type1)", children["child2"]));
-  EXPECT_TRUE(matches(":nth-child(2n of type1)", children["child3"]));
-  EXPECT_TRUE(doesNotMatch(":nth-child(2n of type1)", children["child5"]));
+  EXPECT_THAT(children["child1"], NotMatchedBy(":nth-child(2n of type1)"));
+  EXPECT_THAT(children["child2"], NotMatchedBy(":nth-child(2n of type1)"));
+  EXPECT_THAT(children["child3"], MatchedBy(":nth-child(2n of type1)"));
+  EXPECT_THAT(children["child5"], NotMatchedBy(":nth-child(2n of type1)"));
 
   // :nth-last-child(...)
-  EXPECT_TRUE(doesNotMatch(":nth-last-child(1)", children["child1"]));
-  EXPECT_TRUE(matches(":nth-last-child(1)", children["child8"]));
-  EXPECT_TRUE(doesNotMatch(":nth-last-child(1)", root)) << "Should not match root element";
+  EXPECT_THAT(children["child1"], NotMatchedBy(":nth-last-child(1)"));
+  EXPECT_THAT(children["child8"], MatchedBy(":nth-last-child(1)"));
+  EXPECT_THAT(root, NotMatchedBy(":nth-last-child(1)")) << "Should not match root element";
 
-  EXPECT_TRUE(matches(":nth-last-child(2n)", children["child1"]));       // 8
-  EXPECT_TRUE(doesNotMatch(":nth-last-child(2n)", children["child2"]));  // 7
-  EXPECT_TRUE(matches(":nth-last-child(2n)", children["child7"]));       // 2
-  EXPECT_TRUE(doesNotMatch(":nth-last-child(2n)", children["child8"]));  // 1
+  EXPECT_THAT(children["child1"], MatchedBy(":nth-last-child(2n)"));     // 8
+  EXPECT_THAT(children["child2"], NotMatchedBy(":nth-last-child(2n)"));  // 7
+  EXPECT_THAT(children["child7"], MatchedBy(":nth-last-child(2n)"));     // 2
+  EXPECT_THAT(children["child8"], NotMatchedBy(":nth-last-child(2n)"));  // 1
 
   // :nth-of-type(...)
-  EXPECT_TRUE(matches(":nth-of-type(1)", children["child1"]));
-  EXPECT_TRUE(matches(":nth-of-type(1)", children["child2"]));
-  EXPECT_TRUE(doesNotMatch(":nth-of-type(1)", children["child3"]));
-  EXPECT_TRUE(doesNotMatch(":nth-of-type(1)", children["child4"]));
+  EXPECT_THAT(children["child1"], MatchedBy(":nth-of-type(1)"));
+  EXPECT_THAT(children["child2"], MatchedBy(":nth-of-type(1)"));
+  EXPECT_THAT(children["child3"], NotMatchedBy(":nth-of-type(1)"));
+  EXPECT_THAT(children["child4"], NotMatchedBy(":nth-of-type(1)"));
 
-  EXPECT_TRUE(doesNotMatch(":nth-of-type(2)", children["child1"]));
-  EXPECT_TRUE(doesNotMatch(":nth-of-type(2)", children["child2"]));
-  EXPECT_TRUE(matches(":nth-of-type(2)", children["child3"]));
-  EXPECT_TRUE(matches(":nth-of-type(2)", children["child4"]));
+  EXPECT_THAT(children["child1"], NotMatchedBy(":nth-of-type(2)"));
+  EXPECT_THAT(children["child2"], NotMatchedBy(":nth-of-type(2)"));
+  EXPECT_THAT(children["child3"], MatchedBy(":nth-of-type(2)"));
+  EXPECT_THAT(children["child4"], MatchedBy(":nth-of-type(2)"));
 
   // [of S] is not supported for :nth-of-type
   EXPECT_TRUE(SelectorParser::Parse(":nth-of-type(1 of type1)").hasError());
 
   // :nth-last-of-type(...)
-  EXPECT_TRUE(doesNotMatch(":nth-last-of-type(1)", children["child1"]));
-  EXPECT_TRUE(doesNotMatch(":nth-last-of-type(1)", children["child2"]));
-  EXPECT_TRUE(matches(":nth-last-of-type(1)", children["child8"]));
-  EXPECT_TRUE(matches(":nth-last-of-type(1)", children["child7"]));
-  EXPECT_TRUE(doesNotMatch(":nth-last-of-type(1)", children["child6"]));
-  EXPECT_TRUE(doesNotMatch(":nth-last-of-type(1)", children["child5"]));
+  EXPECT_THAT(children["child1"], NotMatchedBy(":nth-last-of-type(1)"));
+  EXPECT_THAT(children["child2"], NotMatchedBy(":nth-last-of-type(1)"));
+  EXPECT_THAT(children["child8"], MatchedBy(":nth-last-of-type(1)"));
+  EXPECT_THAT(children["child7"], MatchedBy(":nth-last-of-type(1)"));
+  EXPECT_THAT(children["child6"], NotMatchedBy(":nth-last-of-type(1)"));
+  EXPECT_THAT(children["child5"], NotMatchedBy(":nth-last-of-type(1)"));
 
   // [of S] is not supported
   EXPECT_TRUE(SelectorParser::Parse(":nth-last-of-type(1 of type2)").hasError());
 
   // :first-of-type
-  EXPECT_TRUE(matches(":first-of-type", children["child1"]));
-  EXPECT_TRUE(matches(":first-of-type", children["child2"]));
-  EXPECT_TRUE(doesNotMatch(":first-of-type", children["child3"]));
-  EXPECT_TRUE(doesNotMatch(":first-of-type", children["child4"]));
+  EXPECT_THAT(children["child1"], MatchedBy(":first-of-type"));
+  EXPECT_THAT(children["child2"], MatchedBy(":first-of-type"));
+  EXPECT_THAT(children["child3"], NotMatchedBy(":first-of-type"));
+  EXPECT_THAT(children["child4"], NotMatchedBy(":first-of-type"));
 
   // :last-of-type
-  EXPECT_TRUE(doesNotMatch(":last-of-type", children["child1"]));
-  EXPECT_TRUE(doesNotMatch(":last-of-type", children["child2"]));
-  EXPECT_TRUE(matches(":last-of-type", children["child8"]));
-  EXPECT_TRUE(matches(":last-of-type", children["child7"]));
+  EXPECT_THAT(children["child1"], NotMatchedBy(":last-of-type"));
+  EXPECT_THAT(children["child2"], NotMatchedBy(":last-of-type"));
+  EXPECT_THAT(children["child8"], MatchedBy(":last-of-type"));
+  EXPECT_THAT(children["child7"], MatchedBy(":last-of-type"));
 
   // :only-of-type
-  EXPECT_TRUE(doesNotMatch(":only-of-type", children["child1"]));
-  EXPECT_TRUE(doesNotMatch(":only-of-type", children["child2"]));
-  EXPECT_TRUE(matches(":only-of-type", mid1));
+  EXPECT_THAT(children["child1"], NotMatchedBy(":only-of-type"));
+  EXPECT_THAT(children["child2"], NotMatchedBy(":only-of-type"));
+  EXPECT_THAT(mid1, MatchedBy(":only-of-type"));
 }
 
 TEST(AnbValueTests, RequiresNonNegativeN) {
@@ -851,9 +891,14 @@ TEST_F(SelectorTests, NthSelectorsRequireNonNegativeN) {
 
   for (const auto& test : cases) {
     SCOPED_TRACE(test.selector);
+    auto parsed = SelectorParser::Parse(test.selector);
+    EXPECT_THAT(parsed, NoParseError());
+    if (parsed.hasError()) {
+      continue;
+    }
     std::vector<int> actual;
     for (int index = 1; index <= 8; ++index) {
-      if (matches(test.selector, children[index - 1])) {
+      if (parsed.result().matches(children[index - 1]).matched) {
         actual.push_back(index);
       }
     }
@@ -883,32 +928,32 @@ TEST_F(SelectorTests, PseudoClassSelectorNthChildNestedForgivingList) {
   SCOPED_TRACE(testing::Message() << "*** Tree structure:\n" << root.printAsTree() << "\n");
 
   // Test :nth-child with an explicitly forgiving :is() list
-  EXPECT_TRUE(matches(":nth-child(2 of :is(p, div, span))", children[1]))
+  EXPECT_THAT(children[1], MatchedBy(":nth-child(2 of :is(p, div, span))"))
       << "Should match 2nd child, which is a p element";
-  EXPECT_TRUE(matches(":nth-child(3 of :is(span, :invalid, p))", children[2]))
+  EXPECT_THAT(children[2], MatchedBy(":nth-child(3 of :is(span, :invalid, p))"))
       << "Should match 3rd child (span) despite invalid selector in list";
-  EXPECT_FALSE(matches(":nth-child(1 of :is(p, :invalid))", children[0]))
+  EXPECT_THAT(children[0], NotMatchedBy(":nth-child(1 of :is(p, :invalid))"))
       << "Should not match 1st child (span) as it doesn't match any valid selector in the list";
 
   // Test :nth-last-child with an explicitly forgiving :is() list
-  EXPECT_TRUE(matches(":nth-last-child(2 of :is(p, span, :invalid))", children[3]))
+  EXPECT_THAT(children[3], MatchedBy(":nth-last-child(2 of :is(p, span, :invalid))"))
       << "Should match 2nd-to-last child, which is a p element";
-  EXPECT_TRUE(matches(":nth-last-child(1 of :is(span, :invalid, div))", children[4]))
+  EXPECT_THAT(children[4], MatchedBy(":nth-last-child(1 of :is(span, :invalid, div))"))
       << "Should match last child (span) despite invalid selector in list";
-  EXPECT_FALSE(matches(":nth-last-child(3 of :is(p, :invalid))", children[2]))
+  EXPECT_THAT(children[2], NotMatchedBy(":nth-last-child(3 of :is(p, :invalid))"))
       << "Should not match 3rd-to-last child (span) as it doesn't match any valid selector in the "
          "list";
 
   // Test complex selectors within the nested forgiving list
-  EXPECT_TRUE(matches(":nth-child(odd of :is(span, p[class], div > *))", children[2]))
+  EXPECT_THAT(children[2], MatchedBy(":nth-child(odd of :is(span, p[class], div > *))"))
       << "Should match 3rd child (span) with complex selectors in the list";
-  EXPECT_TRUE(matches(":nth-last-child(even of :is(p, :invalid))", children[1]))
+  EXPECT_THAT(children[1], MatchedBy(":nth-last-child(even of :is(p, :invalid))"))
       << "Should match 2nd-to-last child (p) with complex selectors and an invalid selector";
 
   // Test with all invalid selectors
-  EXPECT_FALSE(matches(":nth-child(1 of :is(:invalid1, :invalid2))", children[0]))
+  EXPECT_THAT(children[0], NotMatchedBy(":nth-child(1 of :is(:invalid1, :invalid2))"))
       << "Should not match when all selectors in the list are invalid";
-  EXPECT_FALSE(matches(":nth-last-child(1 of :is(:invalid1, :invalid2))", children[4]))
+  EXPECT_THAT(children[4], NotMatchedBy(":nth-last-child(1 of :is(:invalid1, :invalid2))"))
       << "Should not match when all selectors in the list are invalid";
 }
 
@@ -934,27 +979,27 @@ TEST_F(SelectorTests, PseudoClassSelectorIsNotWhereHas) {
   SCOPED_TRACE(testing::Message() << "*** Tree structure:\n" << root.printAsTree() << "\n");
 
   // :is(type1)
-  EXPECT_TRUE(matches(":is(type1)", children["child1"]));
-  EXPECT_FALSE(matches(":is(type1)", children["child2"]));
+  EXPECT_THAT(children["child1"], MatchedBy(":is(type1)"));
+  EXPECT_THAT(children["child2"], NotMatchedBy(":is(type1)"));
 
   // :not(type1)
-  EXPECT_TRUE(matches(":not(type1)", children["child2"]));
-  EXPECT_FALSE(matches(":not(type1)", children["child3"]));
+  EXPECT_THAT(children["child2"], MatchedBy(":not(type1)"));
+  EXPECT_THAT(children["child3"], NotMatchedBy(":not(type1)"));
 
   // :where(type1)
-  EXPECT_TRUE(matches(":where(type1)", children["child1"]));
-  EXPECT_FALSE(matches(":where(type1)", children["child2"]));
+  EXPECT_THAT(children["child1"], MatchedBy(":where(type1)"));
+  EXPECT_THAT(children["child2"], NotMatchedBy(":where(type1)"));
 
   // :has(> type1)
-  EXPECT_TRUE(matches(":has(> type1)", mid));
-  EXPECT_TRUE(doesNotMatch(":has(> type1)", root));
-  EXPECT_TRUE(doesNotMatch(":has(> type1)", children["child1"]));
+  EXPECT_THAT(mid, MatchedBy(":has(> type1)"));
+  EXPECT_THAT(root, NotMatchedBy(":has(> type1)"));
+  EXPECT_THAT(children["child1"], NotMatchedBy(":has(> type1)"));
 
   // :has(type1) matches any element under the root that has a type1 child (either direct or
   // indirect)
-  EXPECT_TRUE(matches(":has(type1)", root));
-  EXPECT_TRUE(matches(":has(type1)", mid));
-  EXPECT_TRUE(doesNotMatch(":has(type1)", children["child1"]));
+  EXPECT_THAT(root, MatchedBy(":has(type1)"));
+  EXPECT_THAT(mid, MatchedBy(":has(type1)"));
+  EXPECT_THAT(children["child1"], NotMatchedBy(":has(type1)"));
 }
 
 TEST_F(SelectorTests, BudgetExhaustionDoesNotSatisfyNotHas) {
@@ -1582,25 +1627,25 @@ TEST_F(SelectorTests, PseudoClassSelectorLinkAndLang) {
   root.appendChild(swiss);
   root.appendChild(singleton);
 
-  EXPECT_TRUE(matches(":link", link));
-  EXPECT_TRUE(matches(":any-link", link));
-  EXPECT_FALSE(matches(":visited", link));
-  EXPECT_FALSE(matches(":link", plainAnchor));
-  EXPECT_FALSE(matches(":any-link", plainAnchor));
+  EXPECT_THAT(link, MatchedBy(":link"));
+  EXPECT_THAT(link, MatchedBy(":any-link"));
+  EXPECT_THAT(link, NotMatchedBy(":visited"));
+  EXPECT_THAT(plainAnchor, NotMatchedBy(":link"));
+  EXPECT_THAT(plainAnchor, NotMatchedBy(":any-link"));
 
   // Inherited xml:lang and RFC 4647 extended filtering.
-  EXPECT_TRUE(matches(":lang(en)", link));
-  EXPECT_TRUE(matches(":lang(EN-us)", link));
-  EXPECT_FALSE(matches(":lang(fr)", link));
-  EXPECT_TRUE(matches(":lang(fr, \"en-US\")", link));
-  EXPECT_FALSE(matches(":lang(en)", resetLang));
-  EXPECT_FALSE(matches(":lang(\"*\")", resetLang));
-  EXPECT_TRUE(matches(":lang(\"\")", resetLang));
-  EXPECT_TRUE(matches(":lang(fr, \"\")", resetLang));
-  EXPECT_FALSE(matches(":lang(\"\")", link));
-  EXPECT_TRUE(matches(":lang(\"*-CH\")", swiss));
-  EXPECT_FALSE(matches(":lang(en-US)", singleton));
-  EXPECT_TRUE(matches(":lang(en)", singleton));
+  EXPECT_THAT(link, MatchedBy(":lang(en)"));
+  EXPECT_THAT(link, MatchedBy(":lang(EN-us)"));
+  EXPECT_THAT(link, NotMatchedBy(":lang(fr)"));
+  EXPECT_THAT(link, MatchedBy(":lang(fr, \"en-US\")"));
+  EXPECT_THAT(resetLang, NotMatchedBy(":lang(en)"));
+  EXPECT_THAT(resetLang, NotMatchedBy(":lang(\"*\")"));
+  EXPECT_THAT(resetLang, MatchedBy(":lang(\"\")"));
+  EXPECT_THAT(resetLang, MatchedBy(":lang(fr, \"\")"));
+  EXPECT_THAT(link, NotMatchedBy(":lang(\"\")"));
+  EXPECT_THAT(swiss, MatchedBy(":lang(\"*-CH\")"));
+  EXPECT_THAT(singleton, NotMatchedBy(":lang(en-US)"));
+  EXPECT_THAT(singleton, MatchedBy(":lang(en)"));
 
   // `:lang("")` matches elements with no inherited language, but fails closed when traversal
   // budget is exhausted before ancestor resolution completes.
@@ -1610,8 +1655,8 @@ TEST_F(SelectorTests, PseudoClassSelectorLinkAndLang) {
   untaggedRoot.appendChild(untaggedGroup);
   untaggedGroup.appendChild(untaggedChild);
 
-  EXPECT_TRUE(matches(":lang(\"\")", untaggedChild));
-  EXPECT_FALSE(matches(":lang(\"*\")", untaggedChild));
+  EXPECT_THAT(untaggedChild, MatchedBy(":lang(\"\")"));
+  EXPECT_THAT(untaggedChild, NotMatchedBy(":lang(\"*\")"));
 
   const auto emptyLangSelector = SelectorParser::Parse(":lang(\"\")");
   ASSERT_THAT(emptyLangSelector, NoParseError());
@@ -1655,13 +1700,13 @@ TEST_F(SelectorTests, OfTypePseudoClassesRespectPrefixWithoutNamespaceUri) {
   root.appendChild(foreignRect);
   root.appendChild(plainRect);
 
-  EXPECT_TRUE(matches(":nth-of-type(1)", plainRect));
-  EXPECT_TRUE(matches(":nth-last-of-type(1)", plainRect));
-  EXPECT_TRUE(matches(":first-of-type", plainRect));
-  EXPECT_TRUE(matches(":last-of-type", plainRect));
-  EXPECT_TRUE(matches(":only-of-type", plainRect));
-  EXPECT_TRUE(matches(":nth-of-type(1)", foreignRect));
-  EXPECT_TRUE(matches(":only-of-type", foreignRect));
+  EXPECT_THAT(plainRect, MatchedBy(":nth-of-type(1)"));
+  EXPECT_THAT(plainRect, MatchedBy(":nth-last-of-type(1)"));
+  EXPECT_THAT(plainRect, MatchedBy(":first-of-type"));
+  EXPECT_THAT(plainRect, MatchedBy(":last-of-type"));
+  EXPECT_THAT(plainRect, MatchedBy(":only-of-type"));
+  EXPECT_THAT(foreignRect, MatchedBy(":nth-of-type(1)"));
+  EXPECT_THAT(foreignRect, MatchedBy(":only-of-type"));
 
   FakeElement caseRoot("root");
   FakeElement upper(XMLQualifiedNameRef("f", "Widget"));
@@ -1669,11 +1714,11 @@ TEST_F(SelectorTests, OfTypePseudoClassesRespectPrefixWithoutNamespaceUri) {
   caseRoot.appendChild(upper);
   caseRoot.appendChild(lower);
   for (const FakeElement& element : {upper, lower}) {
-    EXPECT_TRUE(matches(":nth-of-type(1)", element));
-    EXPECT_TRUE(matches(":nth-last-of-type(1)", element));
-    EXPECT_TRUE(matches(":first-of-type", element));
-    EXPECT_TRUE(matches(":last-of-type", element));
-    EXPECT_TRUE(matches(":only-of-type", element));
+    EXPECT_THAT(element, MatchedBy(":nth-of-type(1)"));
+    EXPECT_THAT(element, MatchedBy(":nth-last-of-type(1)"));
+    EXPECT_THAT(element, MatchedBy(":first-of-type"));
+    EXPECT_THAT(element, MatchedBy(":last-of-type"));
+    EXPECT_THAT(element, MatchedBy(":only-of-type"));
   }
 }
 
