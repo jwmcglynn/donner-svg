@@ -3,6 +3,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <array>
+#include <format>
 #include <limits>
 #include <optional>
 #include <ostream>
@@ -2137,6 +2139,66 @@ TEST(SVGAnimationElementTests, CssOnlyLineHeightZeroLengthAndEscapedEmphasisStri
   ASSERT_THAT(escapedSecond, Optional(testing::_));
   EXPECT_THAT(escapedSecond->kind, Eq(TextEmphasisStyle::Kind::String));
   EXPECT_THAT(escapedSecond->text, Eq(RcString("x")));
+}
+
+/// Sets a shorthand and one of its longhands on the same element, in both orders in the document.
+TEST(SVGAnimationElementTests, LonghandWinsOverItsShorthandInAnyOrder) {
+  struct Case {
+    std::string_view shorthand;
+    std::string_view shorthandValue;
+    std::string_view longhand;
+    std::string_view longhandValue;
+  };
+  constexpr auto kCases = std::to_array<Case>({
+      {"text-emphasis", "'s' blue", "text-emphasis-style", "'l'"},
+      {"text-emphasis", "'s' blue", "text-emphasis-color", "red"},
+      {"marker", "url(#s)", "marker-start", "url(#l)"},
+      {"marker", "url(#s)", "marker-mid", "url(#l)"},
+      {"marker", "url(#s)", "marker-end", "url(#l)"},
+      {"font", "italic bold 24px serif", "font-size", "10px"},
+      {"font", "italic bold 24px serif", "font-weight", "300"},
+      {"font", "italic bold 24px serif", "font-variant", "small-caps"},
+      {"font", "italic bold 24px serif", "line-height", "3"},
+      {"font-variant", "normal", "font-variant-caps", "small-caps"},
+      {"text-decoration", "underline", "text-decoration-line", "overline"},
+      {"text-decoration", "underline", "text-decoration-style", "wavy"},
+      {"vertical-align", "text-top 7px", "baseline-shift", "3px"},
+      {"word-wrap", "break-word", "overflow-wrap", "anywhere"},
+  });
+
+  for (const Case& test : kCases) {
+    SCOPED_TRACE(testing::Message() << test.shorthand << " and " << test.longhand);
+    const auto set = [](std::string_view name, std::string_view value) {
+      return std::format(R"(<set attributeName="{}" to="{}"/>)", name, value);
+    };
+    const std::string shorthand = set(test.shorthand, test.shorthandValue);
+    const std::string longhand = set(test.longhand, test.longhandValue);
+    const PropertyRegistry expected = SampleAnimatedCssStyle(
+        std::format(R"(<text id="t" style="{}: {}; {}: {}">a</text>)", test.shorthand,
+                    test.shorthandValue, test.longhand, test.longhandValue),
+        "#t", 0.5);
+
+    for (const std::string& animations : {shorthand + longhand, longhand + shorthand}) {
+      SCOPED_TRACE(animations);
+      const PropertyRegistry actual =
+          SampleAnimatedCssStyle(std::format(R"(<text id="t">a{}</text>)", animations), "#t", 0.5);
+      EXPECT_THAT(actual.textEmphasisStyle.get(), Eq(expected.textEmphasisStyle.get()));
+      EXPECT_THAT(actual.textEmphasisColor.get(), Eq(expected.textEmphasisColor.get()));
+      EXPECT_THAT(actual.markerStart.get(), Eq(expected.markerStart.get()));
+      EXPECT_THAT(actual.markerMid.get(), Eq(expected.markerMid.get()));
+      EXPECT_THAT(actual.markerEnd.get(), Eq(expected.markerEnd.get()));
+      EXPECT_THAT(actual.fontSize.get(), Eq(expected.fontSize.get()));
+      EXPECT_THAT(actual.fontStyle.get(), Eq(expected.fontStyle.get()));
+      EXPECT_THAT(actual.fontWeight.get(), Eq(expected.fontWeight.get()));
+      EXPECT_THAT(actual.fontVariant.get(), Eq(expected.fontVariant.get()));
+      EXPECT_THAT(actual.lineHeight.get(), Eq(expected.lineHeight.get()));
+      EXPECT_THAT(actual.textDecoration.get(), Eq(expected.textDecoration.get()));
+      EXPECT_THAT(actual.textDecorationStyle.get(), Eq(expected.textDecorationStyle.get()));
+      EXPECT_THAT(actual.alignmentBaseline.get(), Eq(expected.alignmentBaseline.get()));
+      EXPECT_THAT(actual.baselineShift.get(), Eq(expected.baselineShift.get()));
+      EXPECT_THAT(actual.overflowWrap.get(), Eq(expected.overflowWrap.get()));
+    }
+  }
 }
 
 }  // namespace donner::svg
