@@ -685,9 +685,14 @@ TEST(ReproFileTest, ReproRecorderReleasesHeldKeysWhenTheFocusIsLost) {
     const std::optional<ReproFile> file =
         RecordKeyHeldDuringFocusLoss(ImGuiKey_LeftArrow, releaseComesWithFocusLoss);
     ASSERT_TRUE(file.has_value());
-    EXPECT_THAT(KeyAndFocusEvents(*file),
-                ElementsAre("1: LeftArrow down", "3: LeftArrow up", "3: focus off", "5: focus on",
-                            "6: LeftArrow down", "7: LeftArrow up"));
+    const std::vector<std::string> events = [&file] {
+      // INVARIANT: ImGui::GetKeyName() reads the current context, and the one of the recording is
+      // gone here.
+      const ImGuiContextGuard imgui;
+      return KeyAndFocusEvents(*file);
+    }();
+    EXPECT_THAT(events, ElementsAre("1: LeftArrow down", "3: LeftArrow up", "3: focus off",
+                                    "5: focus on", "6: LeftArrow down", "7: LeftArrow up"));
     EXPECT_THAT(FramesThatPressKeyInReplay(*file, ImGuiKey_LeftArrow), ElementsAre(1u, 6u))
         << "a replay must do both presses";
   }
