@@ -6,6 +6,7 @@ locking) using subprocess calls with controlled state directories.
 
 import functools
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -25,6 +26,9 @@ class TriggerTestCase(ToolTestCase):
     `sleep` and `who` are fakes on PATH. So the CPU steal time is measured without a wait, and nobody
     else is logged in. How busy the host is only counts in TestQuietHours.
     """
+
+    # A shell command that runs while the trigger measures how busy the host is.
+    while_running = ""
 
     @functools.cached_property
     def repo(self) -> Path:
@@ -50,7 +54,7 @@ class TriggerTestCase(ToolTestCase):
         tools = self.tmp_path / "bin"
         tools.mkdir(exist_ok=True)
         for name in ("sleep", "who"):
-            (tools / name).write_text("#!/bin/sh\n")
+            (tools / name).write_text(f"#!/bin/sh\n{self.while_running}\n")
             (tools / name).chmod(0o755)
         result = subprocess.run(
             [str(SCRIPT), "--dry-run", *arguments],
@@ -141,6 +145,18 @@ class TestLocking(TriggerTestCase):
         """Only the lock of the kernel counts, not a file that an earlier run left."""
         (self.tmp_path / "trigger.lock").write_text("999999999")
         self.assertIn("would start fuzzing now", self.trigger())
+
+
+    def test_dashboard_shows_a_running_trigger(self):
+        """The dashboard asks for the lock that the trigger holds."""
+        seen = self.tmp_path / "seen"
+        code = "import web_dashboard; print(web_dashboard.get_trigger_status()['is_running'])"
+        self.while_running = (f"PYTHONPATH={shlex.quote(str(SCRIPT.parent))} "
+                              f"{shlex.quote(sys.executable)} -c {shlex.quote(code)} "
+                              f">{shlex.quote(str(seen))} 2>&1")
+        output = self.trigger(FUZZ_QUIET_MODE="reduce", FUZZ_STEAL_THRESHOLD="101")
+        self.assertIn("would start fuzzing now", output)
+        self.assertEqual(seen.read_text(), "True\n")
 
 
 class TestQuietHours(TriggerTestCase):

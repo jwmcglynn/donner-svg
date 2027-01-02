@@ -1,5 +1,6 @@
 """Tests for web_dashboard.py."""
 
+import fcntl
 import functools
 import json
 import os
@@ -70,18 +71,20 @@ class TestGetTriggerStatus(ToolTestCase):
         status = get_trigger_status()
         self.assertEqual(status["last_run_commit"], "abcdef123456")
 
-    def test_stale_lock(self):
+    def test_idle_when_nobody_holds_the_lock(self):
+        """The file stays after a run, and an older trigger left its process ID in it."""
         self.replace("web_dashboard.STATE_DIR", self.tmp_path)
-        (self.tmp_path / "trigger.lock").write_text("999999999")
-        status = get_trigger_status()
-        self.assertEqual(status["lock_pid"], 999999999)
-        self.assertIs(status["is_running"], False)
+        for content in ("", str(os.getpid())):
+            with self.subTest(content=content):
+                (self.tmp_path / "trigger.lock").write_text(content)
+                self.assertIs(get_trigger_status()["is_running"], False)
 
-    def test_active_lock(self):
+    def test_running_while_the_lock_is_held(self):
         self.replace("web_dashboard.STATE_DIR", self.tmp_path)
-        (self.tmp_path / "trigger.lock").write_text(str(os.getpid()))
-        status = get_trigger_status()
-        self.assertIs(status["is_running"], True)
+        with open(self.tmp_path / "trigger.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertIs(get_trigger_status()["is_running"], True)
+        self.assertIs(get_trigger_status()["is_running"], False)
 
 
 # ============================================================================
@@ -138,7 +141,6 @@ SAMPLE_TRIGGER = {
     "last_run_time": "2026-04-07 01:35:13 UTC",
     "last_run_commit": "0ecb26ecbecb",
     "is_running": False,
-    "lock_pid": None,
 }
 
 
