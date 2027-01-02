@@ -5507,6 +5507,33 @@ TEST_F(RenderingContextTest, TransformReferenceBoxLimitDoesNotDependOnQueryOrder
   }
 }
 
+TEST_F(RenderingContextTest, TransformReferenceBoxLimitCountsAllSiblingsOfNestedGroups) {
+  // Measuring #g2 and the 11 groups inside it takes 90 visits. #g1 may repeat 32 visits, and 4 for
+  // each of its elements: 88 for its 14 elements, and 92 with one more.
+  constexpr int kLevels = 13;
+  const std::string nested = NestedMovingGroups(kLevels, FillerGroupsWithRect(0));
+  std::string siblingBefore = nested;
+  siblingBefore.insert(siblingBefore.find("<g id=\"g2\""), "<g/>");
+  std::string siblingAfter = nested;
+  siblingAfter.insert(siblingAfter.rfind("</g></svg>"), "<g/>");
+  const std::array<std::tuple<std::string_view, std::string, double>, 3> cases = {{
+      {"no sibling", nested, 0.0},
+      {"sibling before", siblingBefore, 10.0},
+      {"sibling after", siblingAfter, 10.0},
+  }};
+  for (const auto& [name, source, expectedX] : cases) {
+    SCOPED_TRACE(name);
+    SVGDocument document = ParseSVG(source);
+    SetTransformBoxVisitLimits(document.registry(), kLoweredTransformBoxVisitLimit,
+                               kLoweredTransformBoxPassVisitLimit);
+    ParseWarningSink warnings;
+    RenderingContext(document.registry()).instantiateRenderTree(false, warnings);
+    EXPECT_THAT(DrawnTransformBoxX(document, "#g1"), testing::DoubleEq(expectedX));
+    EXPECT_THAT(DrawnTransformBoxX(document, "#g2"), testing::DoubleEq(expectedX + 10.0));
+    EXPECT_THAT(warnings.warnings(), testing::SizeIs(expectedX == 0.0 ? 1 : 0));
+  }
+}
+
 TEST_F(RenderingContextTest, TransformReferenceBoxLimitWarnsOncePerDocument) {
   const std::string fillers = FillerGroupsWithRect(kTransformBoxVisitTestFillers);
 
