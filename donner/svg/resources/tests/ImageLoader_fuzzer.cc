@@ -1,14 +1,21 @@
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
 
+#include "donner/base/tests/Runfiles.h"
 #include "donner/svg/resources/GifAnimation.h"
 #include "donner/svg/resources/ImageLoader.h"
 
@@ -31,6 +38,50 @@ public:
 private:
   std::vector<uint8_t> data_;
 };
+
+/// Loads the valid GIF and JPEG corpus files once so the fuzzer aborts if any of them is refused
+/// instead of decoded by `ImageLoader`.
+const std::vector<std::vector<uint8_t>>& ValidGifAndJpegSeeds() {
+  static const std::vector<std::vector<uint8_t>> seeds = [] {
+    static constexpr std::array<std::string_view, 8> kSeedPaths = {
+        "donner/svg/resources/tests/image_loader_corpus/valid-15x13-baseline-444.jpg",
+        "donner/svg/resources/tests/image_loader_corpus/valid-16x12-baseline-gray.jpg",
+        "donner/svg/resources/tests/image_loader_corpus/valid-16x16-baseline-420-restart.jpg",
+        "donner/svg/resources/tests/image_loader_corpus/valid-16x16-progressive-420.jpg",
+        "donner/svg/resources/tests/image_loader_corpus/valid-1x1.gif",
+        "donner/svg/resources/tests/image_loader_corpus/valid-9x16-progressive-gray.jpg",
+        "donner/svg/resources/tests/image_loader_corpus/valid-animated-disposals.gif",
+        "donner/svg/resources/tests/image_loader_corpus/valid-animated-interlaced.gif",
+    };
+    std::vector<std::vector<uint8_t>> loaded;
+    loaded.reserve(kSeedPaths.size());
+    for (const std::string_view relPath : kSeedPaths) {
+      const std::string path = Runfiles::instance().Rlocation(std::string(relPath));
+      std::ifstream file(path, std::ios::binary);
+      std::vector<uint8_t> content((std::istreambuf_iterator<char>(file)),
+                                   std::istreambuf_iterator<char>());
+      if (content.empty()) {
+        std::abort();
+      }
+      loaded.push_back(std::move(content));
+    }
+    return loaded;
+  }();
+  return seeds;
+}
+
+/// Aborts when \p rawInput matches a valid GIF or JPEG corpus seed but \p decoded is false.
+void CheckValidCorpusSeedDecoded(std::span<const uint8_t> rawInput, bool decoded) {
+  if (decoded) {
+    return;
+  }
+  const auto& seeds = ValidGifAndJpegSeeds();
+  if (std::ranges::any_of(seeds, [&](const std::vector<uint8_t>& seed) {
+        return std::ranges::equal(rawInput, seed);
+      })) {
+    std::abort();
+  }
+}
 
 /// Decodes every frame of an animated image twice, across a restart, checking that the retained
 /// bytes stay within two canvases plus one byte per canvas pixel whatever the frames declare, that
@@ -59,10 +110,36 @@ void DecodeEveryFrame(const ImageAnimation& animation, std::size_t canvasBytes) 
   }
 }
 
+/// Exercises `GifAnimation::Parse` directly with its own limits.
+void ExerciseGifAnimation(const std::vector<uint8_t>& bytes, std::size_t fuzzCanvasCap) {
+  GifAnimationLimits gifLimits;
+  gifLimits.maxDimension = 16384;
+  gifLimits.maxDecodedBytesPerInputByte = ImageLoader::kMaximumDecodedBytesPerInputByte;
+  gifLimits.minimumDecodedBytes = ImageLoader::kMinimumDecodedImageAllowance;
+  std::optional<GifAnimation> animation =
+      GifAnimation::Parse(std::make_shared<const std::vector<uint8_t>>(bytes), gifLimits);
+  if (!animation) {
+    return;
+  }
+  if (animation->frames().size() > gifLimits.maxFrames ||
+      animation->totalDurationMs() > gifLimits.maxTotalDurationMs ||
+      animation->decodedBytesPerPass() > gifLimits.maxDecodedBytesPerPass) {
+    std::abort();
+  }
+  const std::uint64_t canvasBytes =
+      std::uint64_t(animation->size().x) * std::uint64_t(animation->size().y) * 4u;
+  const std::uint64_t maxFuzzPassBytes = std::uint64_t{fuzzCanvasCap} * 4u;
+  if (canvasBytes <= fuzzCanvasCap && animation->decodedBytesPerPass() <= maxFuzzPassBytes) {
+    DecodeEveryFrame(*std::make_shared<const GifAnimation>(std::move(*animation)),
+                     static_cast<std::size_t>(canvasBytes));
+  }
+}
+
 }  // namespace
 
 /// Fuzzer entry point, see https://llvm.org/docs/LibFuzzer.html
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
+  const std::span<const uint8_t> rawInput(data, size);
   std::vector<uint8_t> bytes(data, data + size);
 
   // The short PR-gate corpus keeps its 1 MiB decode budget. The separate nightly target uses the
@@ -81,17 +158,21 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 #endif
 
   FuzzResourceLoader loader(bytes);
-  const bool canAccountInput = size <= UrlLoader::kDefaultMaximumResourceSize &&
-                               size <= std::numeric_limits<size_t>::max() - maximumDecodedImageSize;
+  const size_t payloadSize = bytes.size();
+  const bool canAccountInput =
+      payloadSize <= UrlLoader::kDefaultMaximumResourceSize &&
+      payloadSize <= std::numeric_limits<size_t>::max() - maximumDecodedImageSize;
   size_t remainingResourceBytes =
-      canAccountInput ? size + maximumDecodedImageSize : maximumDecodedImageSize;
+      canAccountInput ? payloadSize + maximumDecodedImageSize : maximumDecodedImageSize;
   ImageLoader imageLoader(loader, UrlLoader::kDefaultMaximumResourceSize, &remainingResourceBytes,
                           maximumDecodedImageSize);
 
   // Use a fixed URL with a raster image extension. The leading bytes, not the extension, select the
   // decoder, so this exercises PNG, JPEG, GIF, and WebP on arbitrary fuzz bytes.
   auto result = imageLoader.fromUri("fuzz-input.png");
-  if (std::holds_alternative<ImageResource>(result)) {
+  const bool decoded = std::holds_alternative<ImageResource>(result);
+  CheckValidCorpusSeedDecoded(rawInput, decoded);
+  if (decoded) {
     const ImageResource& image = std::get<ImageResource>(result);
     if (image.data.size() > maximumDecodedImageSize || !canAccountInput ||
         remainingResourceBytes != maximumDecodedImageSize - image.data.size()) {
@@ -105,27 +186,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     }
   }
 
-  GifAnimationLimits gifLimits;
-  gifLimits.maxDimension = 16384;
-  gifLimits.maxDecodedBytesPerInputByte = ImageLoader::kMaximumDecodedBytesPerInputByte;
-  gifLimits.minimumDecodedBytes = ImageLoader::kMinimumDecodedImageAllowance;
-  std::optional<GifAnimation> animation =
-      GifAnimation::Parse(std::make_shared<const std::vector<uint8_t>>(bytes), gifLimits);
-  if (animation) {
-    if (animation->frames().size() > gifLimits.maxFrames ||
-        animation->totalDurationMs() > gifLimits.maxTotalDurationMs ||
-        animation->decodedBytesPerPass() > gifLimits.maxDecodedBytesPerPass) {
-      std::abort();
-    }
-    const std::uint64_t canvasBytes =
-        std::uint64_t(animation->size().x) * std::uint64_t(animation->size().y) * 4u;
-    const std::uint64_t maxFuzzPassBytes = std::uint64_t{fuzzCanvasCap} * 4u;
-    if (canvasBytes <= fuzzCanvasCap && animation->decodedBytesPerPass() <= maxFuzzPassBytes) {
-      DecodeEveryFrame(*std::make_shared<const GifAnimation>(std::move(*animation)),
-                       static_cast<std::size_t>(canvasBytes));
-    }
-  }
-
+  ExerciseGifAnimation(bytes, fuzzCanvasCap);
   return 0;
 }
 
