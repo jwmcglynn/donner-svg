@@ -4963,6 +4963,335 @@ TEST(TextEngineTest, RotatesCombiningMarkOffsetsWithBaseGlyphInVerticalText) {
   }
 }
 
+/// A mark, and where the anchors of the font put its origin, seen from the origin of its letter. In
+/// font units, with y pointing down.
+struct AttachedMark {
+  int glyphIndex;
+  Vector2d place;
+};
+
+/// A letter with marks in a font of the resvg test suite.
+struct MarkedLetter {
+  const char* name;
+  const char* fontFile;
+  double unitsPerEm;
+  std::string_view text;
+  int letterGlyph;
+  std::vector<AttachedMark> marks;
+  bool fullBackend = true;
+  Direction direction = Direction::Ltr;
+  bool bidiOverride = false;
+  /// The font that the text names, if that is not \ref fontFile.
+  const char* namedFontFile = nullptr;
+};
+
+/// "q" with a diaeresis and an acute accent in Noto Sans, which has no glyph that joins them.
+///
+/// The marks are 306 and 35 units left of the end of the letter, which is 615 units wide. The
+/// accent is 189 units above the diaeresis.
+MarkedLetter LatinLetterWithTwoMarks() {
+  return {"Latin letter, two marks",
+          "NotoSans-Regular.ttf",
+          1000.0,
+          "q\u0308\u0301",
+          84,
+          {{2945, Vector2d(309, 0)}, {2948, Vector2d(580, -189)}}};
+}
+
+/// Lays out \p letter at (100, 100) with a font size of 100, after \p edit changed its span.
+template <typename Edit>
+std::vector<TextGlyph> LayOutMarkedLetter(const MarkedLetter& letter, const Edit& edit) {
+  Registry registry;
+  FontManager fontManager(registry);
+  const char* fallbackFamily = letter.namedFontFile ? "Fallback" : "Marks";
+  EXPECT_THAT(static_cast<bool>(LoadResvgFont(fontManager, letter.fontFile, fallbackFamily)),
+              testing::IsTrue())
+      << "Premise: the font loads";
+  if (letter.namedFontFile) {
+    EXPECT_THAT(static_cast<bool>(LoadResvgFont(fontManager, letter.namedFontFile, "Marks")),
+                testing::IsTrue())
+        << "Premise: the named font loads";
+  }
+  std::unique_ptr<TextBackend> backend;
+  if (letter.fullBackend) {
+    backend = std::make_unique<TextBackendFull>(fontManager, registry);
+  } else {
+    backend = std::make_unique<TextBackendSimple>(fontManager, registry);
+  }
+  TextEngine engine(fontManager, registry, std::move(backend));
+
+  components::ComputedTextComponent text;
+  auto span = MakeSpan(std::string(letter.text));
+  span.xList.push_back(Lengthd(100.0, Lengthd::Unit::None));
+  span.yList.push_back(Lengthd(100.0, Lengthd::Unit::None));
+  edit(span);
+  text.spans.push_back(std::move(span));
+  TextLayoutParams params = MakeTextParams(100.0);
+  params.fontFamilies = {RcString("Marks")};
+  params.direction = letter.direction;
+  params.bidiOverride = letter.bidiOverride;
+  const auto runs = engine.layout(text, params);
+  return runs.size() == 1u ? runs.front().glyphs : std::vector<TextGlyph>();
+}
+
+/// Returns the position of each glyph of \p glyphs by its index in the font.
+std::map<int, Vector2d> PositionsByGlyph(const std::vector<TextGlyph>& glyphs) {
+  std::map<int, Vector2d> result;
+  for (const TextGlyph& glyph : glyphs) {
+    result.emplace(glyph.glyphIndex, Vector2d(glyph.xPosition, glyph.yPosition));
+  }
+  return result;
+}
+
+/// Matches the glyphs of a letter and its marks by where the marks are, seen from the letter.
+/// \p placeOf turns the place of a mark in font units into the expected one. Shaping rounds to
+/// parts of a pixel.
+MATCHER_P2(HasMarksAt, letter, placeOf, "") {
+  const std::map<int, Vector2d> positions = PositionsByGlyph(arg);
+  const auto base = positions.find(letter.letterGlyph);
+  if (base == positions.end() || positions.size() != letter.marks.size() + 1) {
+    *result_listener << "has " << positions.size() << " different glyphs, or not the letter";
+    return false;
+  }
+  bool matches = true;
+  for (const AttachedMark& mark : letter.marks) {
+    const Vector2d expected = placeOf(mark.place * (100.0 / letter.unitsPerEm));
+    const auto found = positions.find(mark.glyphIndex);
+    if (found == positions.end()) {
+      *result_listener << "\nglyph " << mark.glyphIndex << " is missing";
+      matches = false;
+      continue;
+    }
+    const Vector2d actual = found->second - base->second;
+    if ((actual - expected).length() > 0.05) {
+      *result_listener << "\nglyph " << mark.glyphIndex << " is at " << actual << ", expected "
+                       << expected;
+      matches = false;
+    }
+  }
+  return matches;
+}
+
+// SPEC: SVG 2, section 11.2.1: `rotate` applies "to all of the glyphs corresponding to each
+// character". A letter and its marks are one typographic character, so every mark turns about the
+// letter.
+TEST(TextEngineTest, RotateTurnsEveryMarkAboutItsLetter) {
+  MarkedLetter threeMarks = LatinLetterWithTwoMarks();
+  threeMarks.name = "Latin letter, three marks";
+  threeMarks.text = "q\u0308\u0301\u0302";
+  threeMarks.marks.push_back({2950, Vector2d(306, -418)});
+
+  MarkedLetter simple = LatinLetterWithTwoMarks();
+  simple.name = "Latin letter, two marks at the end of the letter, simple backend";
+  simple.fullBackend = false;
+  simple.marks = {{2945, Vector2d(615, 0)}, {2948, Vector2d(615, 0)}};
+
+  MarkedLetter rightToLeftParagraph = LatinLetterWithTwoMarks();
+  rightToLeftParagraph.name = "Latin letter, two marks, right-to-left paragraph";
+  rightToLeftParagraph.direction = Direction::Rtl;
+
+  MarkedLetter overridden = rightToLeftParagraph;
+  overridden.name = "Latin letter, two marks, right-to-left override";
+  overridden.bidiOverride = true;
+
+  // Noto Sans Mono has the letter and the accent, but not the diaeresis.
+  MarkedLetter fallbackFont = LatinLetterWithTwoMarks();
+  fallbackFont.name = "Latin letter, two marks, first mark is not in the named font";
+  fallbackFont.namedFontFile = "NotoMono-Regular.ttf";
+
+  const MarkedLetter arabicOneMark{
+      "Arabic beh with fatha",  "Amiri-Regular.ttf", 2048.0, "\u0628\u064E", 389,
+      {{427, Vector2d(389, 0)}}};
+  const MarkedLetter arabicTwoMarks{"Arabic beh with shadda and fatha",
+                                    "Amiri-Regular.ttf",
+                                    2048.0,
+                                    "\u0628\u0651\u064E",
+                                    389,
+                                    {{430, Vector2d(518, 0)}, {1877, Vector2d(928, -104)}}};
+
+  for (const MarkedLetter& letter :
+       {LatinLetterWithTwoMarks(), threeMarks, simple, rightToLeftParagraph, overridden,
+        fallbackFont, arabicOneMark, arabicTwoMarks}) {
+    SCOPED_TRACE(letter.name);
+    EXPECT_THAT(LayOutMarkedLetter(letter, [](auto&) {}),
+                HasMarksAt(letter, [](const Vector2d& place) { return place; }))
+        << "Premise: the marks are at the anchors of the font";
+    EXPECT_THAT(
+        LayOutMarkedLetter(letter, [](auto& span) { span.rotateList = {90.0}; }),
+        HasMarksAt(letter, [](const Vector2d& place) { return Vector2d(-place.y, place.x); }));
+  }
+}
+
+// SPEC: SVG 2, section 11.2.1: a position for a character inside a typographic character is
+// ignored.
+TEST(TextEngineTest, RotateTurnsMarksWithIgnoredPositions) {
+  for (const Direction direction : {Direction::Ltr, Direction::Rtl}) {
+    SCOPED_TRACE(direction == Direction::Ltr ? "left to right" : "right to left");
+    MarkedLetter letter = LatinLetterWithTwoMarks();
+    letter.direction = direction;
+    const auto glyphs = LayOutMarkedLetter(letter, [](auto& span) {
+      for (const double ignored : {30.0, 170.0}) {
+        span.xList.push_back(Lengthd(ignored, Lengthd::Unit::None));
+        span.yList.push_back(Lengthd(ignored, Lengthd::Unit::None));
+      }
+      span.rotateList = {90.0};
+    });
+    EXPECT_THAT(glyphs, HasMarksAt(letter, [](const Vector2d& place) {
+                  return Vector2d(-place.y, place.x);
+                }));
+  }
+}
+
+TEST(TextEngineTest, RotateLeavesAMarkThatStartsAtItsOwnPosition) {
+  for (const Direction direction : {Direction::Ltr, Direction::Rtl}) {
+    SCOPED_TRACE(direction == Direction::Ltr ? "left to right" : "right to left");
+    Registry registry;
+    FontManager fontManager(registry);
+    ASSERT_THAT(static_cast<bool>(LoadResvgFont(fontManager, "NotoSans-Regular.ttf", "Marks")),
+                testing::IsTrue());
+    TextEngine engine(fontManager, registry,
+                      std::make_unique<TextBackendFull>(fontManager, registry));
+    components::ComputedTextComponent text;
+    text.spans = {MakeSpan("q"), MakeSpan("\u0301")};
+    text.spans[0].xList.push_back(Lengthd(100.0, Lengthd::Unit::None));
+    text.spans[1].xList.push_back(Lengthd(150.0, Lengthd::Unit::None));
+    text.spans[1].yList.push_back(Lengthd(40.0, Lengthd::Unit::None));
+    TextLayoutParams params = MakeTextParams(100.0);
+    params.fontFamilies = {RcString("Marks")};
+    params.direction = direction;
+
+    const auto plain = engine.layout(text, params);
+    text.spans[0].rotateList = {90.0};
+    text.spans[1].rotateList = {90.0};
+    const auto rotated = engine.layout(text, params);
+    ASSERT_THAT(plain, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(SizeIs(1))));
+    ASSERT_THAT(rotated, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(SizeIs(1))));
+    const TextGlyph& expected = plain[1].glyphs.front();
+    const TextGlyph& mark = rotated[1].glyphs.front();
+    EXPECT_THAT(mark.rotateDegrees, testing::DoubleEq(90.0));
+    EXPECT_THAT(Vector2d(mark.xPosition, mark.yPosition),
+                Vector2Near(expected.xPosition, expected.yPosition));
+  }
+}
+
+TEST(TextEngineTest, RotateOfMarksDoesNotMoveACenteredLetter) {
+  for (const Direction direction : {Direction::Ltr, Direction::Rtl}) {
+    SCOPED_TRACE(direction == Direction::Ltr ? "left to right" : "right to left");
+    MarkedLetter letter = LatinLetterWithTwoMarks();
+    letter.direction = direction;
+    const auto positions = PositionsByGlyph(LayOutMarkedLetter(letter, [](auto& span) {
+      span.textAnchor = TextAnchor::Middle;
+      span.rotateList = {180.0};
+    }));
+    // The letter is 61.5 wide, and x = 100 is its center.
+    EXPECT_THAT(positions, testing::Contains(testing::Pair(84, Vector2Near(69.25, 100.0))));
+  }
+}
+
+TEST(TextEngineTest, RotateKeepsMarksOnAStretchedLetter) {
+  const MarkedLetter letter = LatinLetterWithTwoMarks();
+  const auto glyphs = LayOutMarkedLetter(letter, [](auto& span) {
+    span.textLength = Lengthd(123.0, Lengthd::Unit::None);
+    span.lengthAdjust = LengthAdjust::SpacingAndGlyphs;
+    span.rotateList = {90.0};
+  });
+  // The stretch doubles the distances along the letter, and then the letter turns.
+  EXPECT_THAT(glyphs, HasMarksAt(letter, [](const Vector2d& place) {
+                return Vector2d(-place.y, 2.0 * place.x);
+              }));
+}
+
+/// Shapes any text as one letter with two marks. The letter has two glyphs that advance the pen, or
+/// one that does not.
+class LetterPartsBackend : public ScriptedTextBackend {
+public:
+  LetterPartsBackend(bool twoAdvancingParts, bool marksFirst)
+      : twoAdvancingParts_(twoAdvancingParts), marksFirst_(marksFirst) {}
+
+  /// The glyph that the marks belong to.
+  int base() const { return twoAdvancingParts_ ? 2 : 1; }
+
+  ShapedRun shapeRun(FontHandle /*font*/, float /*fontSizePx*/, std::string_view /*spanText*/,
+                     size_t byteOffset, size_t /*byteLength*/, bool /*isVertical*/,
+                     FontVariant /*fontVariant*/, bool /*forceLogicalOrder*/) const override {
+    const auto glyph = [&](int index, double advance, double xOffset, double yOffset) {
+      ShapedGlyph result;
+      result.glyphIndex = index;
+      result.xAdvance = advance;
+      result.yAdvance = advance;
+      result.xOffset = xOffset;
+      result.yOffset = yOffset;
+      result.cluster = static_cast<uint32_t>(byteOffset);
+      return result;
+    };
+    ShapedRun run;
+    if (twoAdvancingParts_) {
+      run.glyphs = {glyph(1, 10, 0, 0), glyph(2, 10, 0, 0)};
+    } else {
+      run.glyphs = {glyph(1, 0, 0, 0)};
+    }
+    run.glyphs.push_back(glyph(3, 0, -7, -4));
+    run.glyphs.push_back(glyph(4, 0, -3, -9));
+    if (marksFirst_) {
+      std::reverse(run.glyphs.begin(), run.glyphs.end());
+    }
+    return run;
+  }
+
+private:
+  bool twoAdvancingParts_;
+  bool marksFirst_;
+};
+
+TEST(TextEngineTest, RotateTurnsMarksOfALetterWithSeveralOrNoAdvances) {
+  struct Layout {
+    const char* name;
+    WritingMode writingMode;
+    Direction direction;
+    bool marksFirst;
+  };
+  const Layout layouts[] = {
+      {"horizontal", WritingMode::HorizontalTb, Direction::Ltr, false},
+      {"horizontal, right-to-left paragraph", WritingMode::HorizontalTb, Direction::Rtl, false},
+      {"horizontal, marks first", WritingMode::HorizontalTb, Direction::Rtl, true},
+      {"vertical, right-to-left paragraph", WritingMode::VerticalRl, Direction::Rtl, false},
+      {"vertical, marks first", WritingMode::VerticalRl, Direction::Rtl, true},
+  };
+  for (const Layout& layout : layouts) {
+    for (const bool twoAdvancingParts : {true, false}) {
+      SCOPED_TRACE(testing::Message()
+                   << layout.name << (twoAdvancingParts ? ", two advances" : ", no advance"));
+      Registry registry;
+      FontManager fontManager(registry);
+      auto backend = std::make_unique<LetterPartsBackend>(twoAdvancingParts, layout.marksFirst);
+      const int base = backend->base();
+      TextEngine engine(fontManager, registry, std::move(backend));
+      components::ComputedTextComponent text;
+      text.spans.push_back(MakeSpan("q\u0308\u0301"));
+      TextLayoutParams params = MakeTextParams(20.0);
+      params.writingMode = layout.writingMode;
+      params.direction = layout.direction;
+      params.bidiOverride = layout.marksFirst;
+
+      const auto plainRuns = engine.layout(text, params);
+      text.spans[0].rotateList = {30.0};
+      const auto rotatedRuns = engine.layout(text, params);
+      ASSERT_THAT(plainRuns, ElementsAre(RunGlyphsAre(SizeIs(twoAdvancingParts ? 4 : 3))));
+      ASSERT_THAT(rotatedRuns, ElementsAre(RunGlyphsAre(SizeIs(twoAdvancingParts ? 4 : 3))));
+      std::map<int, Vector2d> plain = PositionsByGlyph(plainRuns[0].glyphs);
+      std::map<int, Vector2d> rotated = PositionsByGlyph(rotatedRuns[0].glyphs);
+      for (const int mark : {3, 4}) {
+        SCOPED_TRACE(testing::Message() << "mark " << mark);
+        const Vector2d plainOffset = plain[mark] - plain[base];
+        ASSERT_THAT(plainOffset.length(), Gt(1.0)) << "Premise: the glyphs have different origins";
+        const Vector2d expected = Transform2d::Rotate(30.0 * MathConstants<double>::kDegToRad)
+                                      .transformPosition(plainOffset);
+        EXPECT_THAT(rotated[mark] - rotated[base], Vector2Near(expected.x, expected.y));
+      }
+    }
+  }
+}
+
 TEST(TextEngineTest, UprightLatinUsesVerticalShapingWithoutAdvancingCombiningMarks) {
   if (!IsFullTextBuiltIn()) {
     GTEST_SKIP() << "Vertical HarfBuzz shaping requires the full text backend.";
