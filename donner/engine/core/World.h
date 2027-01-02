@@ -68,7 +68,7 @@ public:
 
   World(const World&) = delete;
   World& operator=(const World&) = delete;
-  /// Move constructor.
+  /// Move constructor. A moved-from world may only be assigned to or destroyed.
   World(World&&) noexcept;
   /// Move assignment.
   World& operator=(World&&) noexcept;
@@ -137,16 +137,17 @@ public:
   /// Children of an entity in order; empty for an invalid entity.
   const std::vector<Entity>& children(Entity entity) const UTILS_LIFETIME_BOUND;
 
-  /// Entities without a parent, in creation order.
+  /// Entities without a parent, in stable ID order.
   std::vector<Entity> roots() const;
 
   /// All entities ordered by stable ID.
   std::vector<Entity> entitiesById() const;
 
   /**
-   * Recomputes \ref WorldTransform2D and \ref WorldTransform3D for every entity with a
-   * \ref Transform2D or \ref Transform3D. An entity without a transform passes its parent's world
-   * transform through unchanged.
+   * Recomputes world transforms down the tree. Every entity gets a \ref WorldTransform3D; an
+   * entity whose chain to the root has only 2D transforms (or none) also gets a
+   * \ref WorldTransform2D. An entity without a local transform takes its parent's world transform
+   * (identity at the root).
    */
   void updateTransforms();
 

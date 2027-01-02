@@ -75,7 +75,7 @@ public:
   System* find(std::string_view name) const;
 
   /// Names in run order.
-  std::vector<std::string_view> runOrder() const;
+  std::vector<std::string> runOrder() const;
 
   /// Calls \ref System::attach on every system.
   void attach(World& world);

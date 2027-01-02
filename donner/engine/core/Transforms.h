@@ -42,8 +42,8 @@ struct WorldTransform2D {
   Transform2d worldFromLocal;  //!< Maps local coordinates to world coordinates.
 };
 
-/// Computed by \ref World::updateTransforms for every entity with a 2D or 3D transform. A 2D
-/// transform acts in the XY plane.
+/// Computed by \ref World::updateTransforms for every entity. A 2D transform acts in the XY
+/// plane.
 struct WorldTransform3D {
   Matrix4d worldFromLocal;  //!< Maps local coordinates to world coordinates.
 };
