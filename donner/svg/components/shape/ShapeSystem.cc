@@ -920,6 +920,17 @@ private:
   bool active_ = false;
 };
 
+/// Compute `base + TransformReferenceBoxes::kRepeatedVisitMultiplier * count`, saturating on
+/// overflow.
+std::size_t ScaledVisitLimit(std::size_t base, std::size_t count) {
+  constexpr std::size_t kMax = std::numeric_limits<std::size_t>::max();
+  constexpr std::size_t kMultiplier = TransformReferenceBoxes::kRepeatedVisitMultiplier;
+  if (count >= (kMax - base) / kMultiplier) {
+    return kMax;
+  }
+  return base + kMultiplier * count;
+}
+
 class ReferenceBoundsAccumulator {
 public:
   /// With @p collector, the accumulator collects geometry there instead of bounding it.
@@ -936,6 +947,11 @@ public:
         collector_(collector),
         relativeToRoot_(relativeToRoot),
         referenceBoxPass_(*root.registry()) {
+    if (relativeToRoot_) {
+      const std::size_t elements = root.registry()->view<const ElementTypeComponent>().size() +
+                                   root.registry()->view<const ShadowEntityComponent>().size();
+      passVisitLimit_ = ScaledVisitLimit(referenceBoxPass_.boxes().maximumPassVisits, elements);
+    }
     if (const auto* document = root.registry()->ctx().find<SVGDocumentContext>()) {
       conditionalContext_ = {.userLanguages = document->userLanguages,
                              .supportedExtensions = document->supportedExtensions};
@@ -1015,10 +1031,11 @@ public:
     struct StackEntry {
       Entity entity;
       Transform2d rootFromEntity;
+      bool underMeasuredBox = false;
     };
     SmallVector<StackEntry, 8> stack;
-    stack.push_back({root.entity(), Transform2d()});
-    while (!stack.empty()) {
+    stack.push_back({root.entity(), Transform2d(), /*underMeasuredBox=*/false});
+    while (!stack.empty() && !failed_) {
       const StackEntry entry = stack[stack.size() - 1];
       stack.pop_back();
       const EntityHandle current(registry, entry.entity);
@@ -1027,8 +1044,9 @@ public:
       }
       const Transform2d rootFromContent =
           LayoutSystem().getEntityContentFromEntityTransform(current) * entry.rootFromEntity;
-      pushRelativeChildren(current, rootFromContent, stack);
+      pushRelativeChildren(current, rootFromContent, entry.underMeasuredBox, stack);
     }
+    checkRepeatedVisits();
   }
 
   bool visitRelative(EntityHandle child, const Transform2d& rootFromChild) {
@@ -1079,12 +1097,72 @@ public:
 
   bool failed() const { return failed_; }
 
+  /// Whether measuring this box exceeded the per-box or per-pass visit limit.
+  bool limitExceeded() const { return limitExceeded_; }
+
+  /// Total visits for this box and every transform reference box inside its content.
+  std::size_t totalVisits() const {
+    constexpr std::size_t kMax = std::numeric_limits<std::size_t>::max();
+    return descendantBoxVisits_ > kMax - ownVisits_ ? kMax : ownVisits_ + descendantBoxVisits_;
+  }
+
 private:
+  /// Count the visit of an element when measuring a transform reference box and charge the pass
+  /// visit limit. The box's own walk is free against the per-box repeated-visit limit.
+  /// @return False if nothing more may be measured.
+  bool admitRelativeVisit() {
+    auto& boxes = referenceBoxPass_.boxes();
+    if (boxes.passVisits >= passVisitLimit_) {
+      limitExceeded_ = true;
+      failed_ = true;
+      return false;
+    }
+    ++ownVisits_;
+    ++boxes.passVisits;
+    return true;
+  }
+
+  /// Charge the visits already recorded for \p childEntity's transform reference box, if any,
+  /// setting \p childUnderMeasuredBox so its descendants are not double-counted.
+  /// @return False if that box has exceeded a visit limit itself.
+  bool admitChildBox(Entity childEntity, bool& childUnderMeasuredBox) {
+    const std::optional<TransformReferenceBox> measured = referenceBoxPass_.boxOf(childEntity);
+    if (!measured) {
+      return true;
+    }
+    childUnderMeasuredBox = true;
+    if (measured->limitExceeded) {
+      limitExceeded_ = true;
+      failed_ = true;
+      return false;
+    }
+    constexpr std::size_t kMax = std::numeric_limits<std::size_t>::max();
+    descendantBoxVisits_ = measured->visits > kMax - descendantBoxVisits_
+                               ? kMax
+                               : descendantBoxVisits_ + measured->visits;
+    return true;
+  }
+
+  /// Fail if the boxes inside this one needed more visits than the scaled per-box limit allows.
+  void checkRepeatedVisits() {
+    // INVARIANT: Check this after the walk. The limit grows with the elements of the walk, so an
+    // earlier check would depend on the order of the children. The boxes inside are measured
+    // already, so a check at the end costs no more than this walk.
+    if (!failed_ && descendantBoxVisits_ >
+                        ScaledVisitLimit(referenceBoxPass_.boxes().maximumVisits, ownVisits_)) {
+      limitExceeded_ = true;
+      failed_ = true;
+    }
+  }
+
   /// Count the visit of an element and charge it to the budget.
   /// @return False if nothing more may be measured.
   bool admitVisit() {
     if (failed_ || (budget_ && !budget_->reserve(1))) {
       failed_ = true;
+      return false;
+    }
+    if (relativeToRoot_ && !admitRelativeVisit()) {
       return false;
     }
     if (auto* renderState = root_.registry()->ctx().find<RenderTreeState>()) {
@@ -1124,7 +1202,7 @@ private:
 
   template <typename Stack>
   void pushRelativeChild(Registry& registry, Entity childEntity, const Transform2d& rootFromContent,
-                         Stack& stack) const {
+                         bool underMeasuredBox, Stack& stack) {
     const EntityHandle childHandle(registry, childEntity);
     const EntityHandle childLight = LightElement(childHandle);
     if (!childLight.all_of<ElementTypeComponent>()) {
@@ -1140,26 +1218,31 @@ private:
       }
       parentFromChild = *maybeParentFromChild;
     }
-    stack.push_back({childEntity, parentFromChild * rootFromContent});
+    bool childUnderMeasuredBox = underMeasuredBox;
+    if (!underMeasuredBox && !shouldSkipForBounds(childHandle, childLight) &&
+        !admitChildBox(childEntity, childUnderMeasuredBox)) {
+      return;
+    }
+    stack.push_back({childEntity, parentFromChild * rootFromContent, childUnderMeasuredBox});
   }
 
   template <typename Stack>
   void pushRelativeChildren(EntityHandle current, const Transform2d& rootFromContent,
-                            Stack& stack) const {
+                            bool underMeasuredBox, Stack& stack) {
     Registry& registry = *current.registry();
     const EntityHandle light = LightElement(current);
     const auto* type = light.try_get<ElementTypeComponent>();
     if (type && type->type() == ElementType::Switch) {
       const Entity selected = SelectSwitchChild(registry, current.entity(), conditionalContext_);
       if (selected != entt::null) {
-        pushRelativeChild(registry, selected, rootFromContent, stack);
+        pushRelativeChild(registry, selected, rootFromContent, underMeasuredBox, stack);
       }
       return;
     }
     const auto& tree = current.get<donner::components::TreeComponent>();
-    for (Entity child = tree.lastChild(); child != entt::null;
+    for (Entity child = tree.lastChild(); child != entt::null && !failed_;
          child = registry.get<donner::components::TreeComponent>(child).previousSibling()) {
-      pushRelativeChild(registry, child, rootFromContent, stack);
+      pushRelativeChild(registry, child, rootFromContent, underMeasuredBox, stack);
     }
   }
 
@@ -1483,7 +1566,11 @@ private:
   ParseWarningSink warningSink_ = ParseWarningSink::Disabled();
   std::optional<Box2d> bounds_;
   bool failed_ = false;
+  bool limitExceeded_ = false;
   bool rootIsPartOfText_ = false;
+  std::size_t passVisitLimit_ = 0;
+  std::size_t ownVisits_ = 0;
+  std::size_t descendantBoxVisits_ = 0;
 };
 
 }  // namespace
@@ -1613,7 +1700,7 @@ std::optional<Box2d> ShapeSystem::getLocalTransformReferenceBox(EntityHandle han
   const ScopedTransformReferenceBoxPass pass(*handle.registry());
   const auto& measured = pass.boxes(includeStroke);
   if (const auto known = measured.find(handle.entity()); known != measured.end()) {
-    return known->second;
+    return known->second.box;
   }
   ScopedActiveTransformBox activeGuard(*handle.registry(), handle.entity());
   if (!activeGuard.entered()) {
@@ -1621,20 +1708,23 @@ std::optional<Box2d> ShapeSystem::getLocalTransformReferenceBox(EntityHandle han
     return std::nullopt;
   }
   const std::uint64_t refusalsBefore = pass.boxes().refusals;
-  const std::optional<Box2d> box = measureTransformReferenceBox(handle, includeStroke);
+  const TransformReferenceBox measurement = measureTransformReferenceBox(handle, includeStroke);
+  if (measurement.limitExceeded) {
+    pass.boxes().limitExceeded = true;
+  }
   // INVARIANT: Do not keep a box that was measured without one that was still being measured. It
   // depends on where the measurement started.
   if (pass.boxes().refusals == refusalsBefore) {
-    pass.boxes(includeStroke).insert_or_assign(handle.entity(), box);
+    pass.boxes(includeStroke).insert_or_assign(handle.entity(), measurement);
   }
-  return box;
+  return measurement.box;
 }
 
-std::optional<Box2d> ShapeSystem::measureTransformReferenceBox(EntityHandle handle,
-                                                               bool includeStroke) {
+TransformReferenceBox ShapeSystem::measureTransformReferenceBox(EntityHandle handle,
+                                                                bool includeStroke) {
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   if (IsDisplayNone(handle, disabledSink)) {
-    return std::nullopt;
+    return {};
   }
   if (auto* renderState = handle.registry()->ctx().find<RenderTreeState>()) {
     ++renderState->counters.transformReferenceBoxes;
@@ -1645,7 +1735,18 @@ std::optional<Box2d> ShapeSystem::measureTransformReferenceBox(EntityHandle hand
                                          /*budget=*/nullptr, /*collector=*/nullptr,
                                          /*relativeToRoot=*/true);
   accumulator.runRelativeToRoot(handle);
-  return accumulator.result();
+  if (accumulator.limitExceeded()) {
+    return TransformReferenceBox{
+        .box = std::nullopt,
+        .visits = 0,
+        .limitExceeded = true,
+    };
+  }
+  return TransformReferenceBox{
+      .box = accumulator.result(),
+      .visits = accumulator.totalVisits(),
+      .limitExceeded = false,
+  };
 }
 
 void ShapeSystem::instantiateAllComputedPaths(Registry& registry, ParseWarningSink& warningSink) {

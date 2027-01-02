@@ -185,6 +185,7 @@ void DropStaleSubDocumentWarnings(Registry& registry) {
   registry.ctx().erase<HeldSubDocumentWarningBatch>();
   registry.ctx().insert_or_assign(RediscoverSubDocumentWarnings{});
   components::ForgetMissingFallbackFontReport(registry);
+  components::ForgetTransformReferenceBoxLimitReport(registry);
 }
 
 void ReportSubDocumentWarnings(Registry& registry, const ParseWarningSink& warnings,

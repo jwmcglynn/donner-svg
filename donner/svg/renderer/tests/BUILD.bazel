@@ -1508,6 +1508,7 @@ donner_cc_test(
         "//donner/svg/components/resources:resource_manager_context",
         "//donner/svg/components/style:style_system",
         "//donner/svg/compositor",
+        "//donner/svg/core",
         "//donner/svg/parser",
         "//donner/svg/renderer",
         "//donner/svg/renderer:rendering_context",

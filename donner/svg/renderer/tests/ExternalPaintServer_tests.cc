@@ -32,6 +32,7 @@
 #include "donner/svg/components/resources/SubDocumentCache.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/compositor/CompositorController.h"
+#include "donner/svg/core/TransformReferenceBoxProvider.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RenderingContext.h"
@@ -1387,6 +1388,46 @@ TEST(ExternalPaintServerFileTests, AChangeByTheLoaderRepeatsNoWarning) {
                 2u)
           << "Without a second computation, no warning can be repeated.";
     }
+  }
+}
+
+/// The first computation goes over the limit for measuring nested groups. The document is computed
+/// again with the file, and the warning is about the one that is drawn.
+TEST(ExternalPaintServerFileTests, LoadingAFileWarnsOnceAboutTheVisitLimitOfTheDrawnGroups) {
+  constexpr int kLevels = 10;
+  constexpr int kShapes = 20;
+  std::string content = "<g id=\"nested\">";
+  for (int i = 0; i < kLevels; ++i) {
+    content += "<g style=\"transform-box: fill-box; transform: translate(10%, 0)\">";
+  }
+  for (int i = 0; i < kShapes; ++i) {
+    content += "<rect width=\"4\" height=\"4\"/>";
+  }
+  for (int i = 0; i < kLevels; ++i) {
+    content += "</g>";
+  }
+  content += "</g>" + kFileRect;
+
+  for (const bool loaderRemovesTheGroups : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "loader removes the groups " << loaderRemovesTheGroups);
+    const auto server = ServerWith({{"paint.svg", Svg("", Linear("red", "blue"))}});
+    SVGDocument document = ParseWithFiles(Host(content), server);
+    {
+      const DocumentWriteAccess access = document.writeAccess();
+      auto& boxes = access.registry().ctx().emplace<TransformReferenceBoxes>();
+      boxes.maximumVisits = 1;
+    }
+    if (loaderRemovesTheGroups) {
+      server->onRequest = [&document] { Get(document, "#nested").remove(); };
+    }
+    const std::vector<std::string> first = WarningsOfDraw(document);
+    if (loaderRemovesTheGroups) {
+      EXPECT_THAT(first, IsEmpty());
+    } else {
+      EXPECT_THAT(first, ElementsAre("Transform reference box visit limit exceeded"));
+    }
+    EXPECT_THAT(server->requests, ElementsAre("paint.svg"));
+    EXPECT_THAT(WarningsOfDraw(document), IsEmpty());
   }
 }
 
