@@ -4059,6 +4059,7 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
   ++renderState.counters.instanceRebuilds;
   if (IsPreparationCancelled(shouldCancel) ||
       !instantiateRenderTreeWithPrecomputedTree(verbose, warningSink, shouldCancel)) {
+    RestoreAnimationPresentation(registry_);
     StyleSystem::discardComputedStylesForFullRestyle(registry_);
     renderState.needsFullRebuild = true;
     renderState.requestFullStyleRecompute();
@@ -4125,6 +4126,7 @@ bool RenderingContext::ensureComputedComponentsInterruptibly(
       rebuildResult = rebuildComputedComponents(renderState, warningSink, scheduler, shouldCancel);
     }
     if (rebuildResult == ComputedComponentsResult::Cancelled) {
+      RestoreAnimationPresentation(registry_);
       StyleSystem::discardComputedStylesForFullRestyle(registry_);
       renderState.needsFullRebuild = true;
       renderState.requestFullStyleRecompute();

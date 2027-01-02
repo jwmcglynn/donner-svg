@@ -4209,6 +4209,9 @@ RendererDriver::PendingExternalResources RendererDriver::collectPendingExternalR
   // if the animations exceed a limit.
   if (pending.empty() && components::ApplyAnimationReferencesForLoad(registry)) {
     pending.fetches = CollectReadyExternalBatch(registry, *resourceManager, fontWarnings);
+    // INVARIANT: Restore authored references before releasing write access so an early exit or
+    // concurrent caller never sees animated references ahead of preparation.
+    components::RestoreAnimationReferences(registry);
   }
   return pending;
 }
