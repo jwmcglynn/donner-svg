@@ -1,0 +1,24 @@
+load("//build_defs:rules.bzl", "donner_cc_library")
+
+donner_cc_library(
+    name = "audio_core",
+    srcs = [
+        "AudioDecoder.cc",
+        "AudioError.cc",
+        "AudioTypes.cc",
+        "RandomSoundPicker.cc",
+        "WavWriter.cc",
+    ],
+    hdrs = [
+        "AudioDecoder.h",
+        "AudioError.h",
+        "AudioTypes.h",
+        "RandomSoundPicker.h",
+        "WavWriter.h",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//donner/base",
+        "//third_party/miniaudio",
+    ],
+)
