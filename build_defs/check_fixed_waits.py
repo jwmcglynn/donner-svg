@@ -152,7 +152,6 @@ BACKLOG = {
     "donner/svg/tool/DonnerSvgTool_tests.cc": 2,
     "examples/svg_viewer_test.mjs": 2,
     "tools/cmake/gen_cmakelists_test.py": 1,
-    "tools/fuzzing/tests/test_run_continuous_fuzz.py": 4,
     "tools/mcp-servers/editor-control/EditorControlSession_tests.cc": 1,
 }
 
