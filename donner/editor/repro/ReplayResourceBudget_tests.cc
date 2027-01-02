@@ -179,11 +179,14 @@ TEST(ReplayResourceBudget, FramePixelActionAndInputLimitsAcceptExactBoundaryThen
   }
   EXPECT_THAT(StateOf(frameBudget), Eq(BudgetState{1'024, 0, 0, 0, 0, 0, false}));
   EXPECT_FALSE(frameBudget.reserveFrame(0));
+  EXPECT_EQ(frameBudget.describeFrameLimit(0), "the limit of 1024 frames for a replay");
   EXPECT_TRUE(frameBudget.rejected());
 
   ReplayExecutionResourceBudget pixelBudget;
   EXPECT_TRUE(pixelBudget.reserveFrame(ReplayExecutionResourceBudget::kMaximumPixelFrames));
   EXPECT_FALSE(pixelBudget.reserveFrame(1));
+  EXPECT_EQ(pixelBudget.describeFrameLimit(1),
+            "the limit of 134217728 pixels for all frames of a replay (this frame has 1)");
   EXPECT_THAT(
       StateOf(pixelBudget),
       Eq(BudgetState{1, ReplayExecutionResourceBudget::kMaximumPixelFrames, 0, 0, 0, 0, true}));

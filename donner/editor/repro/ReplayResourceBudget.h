@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <string>
 #include <utility>
 
 #include "donner/editor/ImGuiIncludes.h"
@@ -435,6 +436,20 @@ public:
     ++frames_;
     pixelFrames_ += physicalPixels;
     return true;
+  }
+
+  /**
+   * Describe the limit that refuses the next frame, for an error message.
+   * @param physicalPixels Pixel count that \ref reserveFrame refused.
+   * @return The limit as text, such as "the limit of 1024 frames for a replay".
+   */
+  [[nodiscard]] std::string describeFrameLimit(std::size_t physicalPixels) const {
+    if (frames_ >= kMaximumPlaybackFrames) {
+      return "the limit of " + std::to_string(kMaximumPlaybackFrames) + " frames for a replay";
+    }
+    return "the limit of " + std::to_string(kMaximumPixelFrames) +
+           " pixels for all frames of a replay (this frame has " + std::to_string(physicalPixels) +
+           ")";
   }
 
   /**
