@@ -15,6 +15,7 @@
 namespace {
 
 using donner::Expected;
+using donner::Unexpected;
 using donner::engine::AnimError;
 using donner::engine::AnimErrorCode;
 using donner::engine::AnimLimits;
@@ -63,16 +64,17 @@ bool ParseKeyValue(std::string_view text, std::pair<std::string, std::string>& o
 Expected<std::string, AnimError> ReadFileBounded(const std::string& path, std::size_t maxBytes) {
   std::ifstream file(path, std::ios::binary | std::ios::ate);
   if (!file.is_open()) {
-    return AnimError{AnimErrorCode::InvalidValue, "Could not open file: " + path};
+    return Unexpected(AnimError{AnimErrorCode::InvalidValue, "Could not open file: " + path});
   }
   const std::streamoff size = file.tellg();
   if (size < 0 || static_cast<std::size_t>(size) > maxBytes) {
-    return AnimError{AnimErrorCode::InputTooLarge, "File exceeds maxInputBytes: " + path};
+    return Unexpected(
+        AnimError{AnimErrorCode::InputTooLarge, "File exceeds maxInputBytes: " + path});
   }
   file.seekg(0, std::ios::beg);
   std::string content(static_cast<std::size_t>(size), '\0');
   if (size > 0 && !file.read(content.data(), size)) {
-    return AnimError{AnimErrorCode::InvalidValue, "Failed reading file: " + path};
+    return Unexpected(AnimError{AnimErrorCode::InvalidValue, "Failed reading file: " + path});
   }
   return content;
 }
@@ -150,22 +152,22 @@ Expected<LoadedRig, AnimError> LoadRigWithExternalClips(const CliOptions& opts,
   } else {
     auto file = ReadFileBounded(opts.rigPath, limits.maxInputBytes);
     if (!file.has_value()) {
-      return std::move(file.error());
+      return Unexpected(file.error());
     }
     rigSource = std::move(*file);
   }
   auto loaded = LoadRigFromSvg(rigSource, limits);
   if (!loaded.has_value()) {
-    return std::move(loaded.error());
+    return Unexpected(loaded.error());
   }
   if (!opts.clipsPath.empty()) {
     auto jsonFile = ReadFileBounded(opts.clipsPath, limits.maxInputBytes);
     if (!jsonFile.has_value()) {
-      return std::move(jsonFile.error());
+      return Unexpected(jsonFile.error());
     }
     auto clips = ParseClipLibraryFromJson(*jsonFile, limits);
     if (!clips.has_value()) {
-      return std::move(clips.error());
+      return Unexpected(clips.error());
     }
     for (auto& [name, clip] : *clips) {
       loaded->clips[name] = std::move(clip);

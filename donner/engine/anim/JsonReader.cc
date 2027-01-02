@@ -96,7 +96,8 @@ private:
 
   Expected<void, AnimError> countNode() {
     if (++nodeCount_ > limits_.maxJsonNodes) {
-      return AnimError{AnimErrorCode::LimitExceeded, "JSON node count exceeds limit", pos_};
+      return Unexpected(
+          AnimError{AnimErrorCode::LimitExceeded, "JSON node count exceeds limit", pos_});
     }
     return {};
   }
@@ -124,13 +125,15 @@ private:
 
 Expected<std::uint32_t, AnimError> JsonParserImpl::parseHex4() {
   if (pos_ + 4u > input_.size()) {
-    return AnimError{AnimErrorCode::InvalidSyntax, "Truncated \\u escape in JSON string", pos_};
+    return Unexpected(
+        AnimError{AnimErrorCode::InvalidSyntax, "Truncated \\u escape in JSON string", pos_});
   }
   std::uint32_t value = 0;
   for (int i = 0; i < 4; ++i) {
     std::uint32_t digit = 0;
     if (!IsHexDigit(input_[pos_ + static_cast<std::size_t>(i)], digit)) {
-      return AnimError{AnimErrorCode::InvalidSyntax, "Invalid hex digit in \\u escape", pos_};
+      return Unexpected(
+          AnimError{AnimErrorCode::InvalidSyntax, "Invalid hex digit in \\u escape", pos_});
     }
     value = (value << 4u) | digit;
   }
@@ -140,7 +143,8 @@ Expected<std::uint32_t, AnimError> JsonParserImpl::parseHex4() {
 
 Expected<void, AnimError> JsonParserImpl::parseEscape(std::string& out) {
   if (pos_ >= input_.size()) {
-    return AnimError{AnimErrorCode::InvalidSyntax, "Unterminated escape in JSON string", pos_};
+    return Unexpected(
+        AnimError{AnimErrorCode::InvalidSyntax, "Unterminated escape in JSON string", pos_});
   }
   const char esc = input_[pos_++];
   char mapped = 0;
@@ -149,14 +153,16 @@ Expected<void, AnimError> JsonParserImpl::parseEscape(std::string& out) {
     return {};
   }
   if (esc != 'u') {
-    return AnimError{AnimErrorCode::InvalidSyntax, "Unknown escape sequence in JSON string", pos_};
+    return Unexpected(
+        AnimError{AnimErrorCode::InvalidSyntax, "Unknown escape sequence in JSON string", pos_});
   }
   auto unit = parseHex4();
   if (!unit.has_value()) {
-    return std::move(unit.error());
+    return Unexpected(unit.error());
   }
   if (*unit >= 0xD800u && *unit <= 0xDFFFu) {
-    return AnimError{AnimErrorCode::InvalidSyntax, "Surrogate escapes are unsupported", pos_};
+    return Unexpected(
+        AnimError{AnimErrorCode::InvalidSyntax, "Surrogate escapes are unsupported", pos_});
   }
   AppendUtf8Codepoint(*unit, out);
   return {};
@@ -164,7 +170,8 @@ Expected<void, AnimError> JsonParserImpl::parseEscape(std::string& out) {
 
 Expected<std::string, AnimError> JsonParserImpl::parseString() {
   if (pos_ >= input_.size() || input_[pos_] != '"') {
-    return AnimError{AnimErrorCode::InvalidSyntax, "Expected '\"' to start JSON string", pos_};
+    return Unexpected(
+        AnimError{AnimErrorCode::InvalidSyntax, "Expected '\"' to start JSON string", pos_});
   }
   ++pos_;
   std::string out;
@@ -174,22 +181,23 @@ Expected<std::string, AnimError> JsonParserImpl::parseString() {
       return out;
     }
     if (ch < 0x20u) {
-      return AnimError{AnimErrorCode::InvalidSyntax, "Unescaped control character in JSON string",
-                       pos_ - 1u};
+      return Unexpected(AnimError{AnimErrorCode::InvalidSyntax,
+                                  "Unescaped control character in JSON string", pos_ - 1u});
     }
     if (ch == '\\') {
       auto err = parseEscape(out);
       if (!err.has_value()) {
-        return std::move(err.error());
+        return Unexpected(err.error());
       }
     } else {
       out.push_back(static_cast<char>(ch));
     }
     if (out.size() > limits_.maxStringBytes) {
-      return AnimError{AnimErrorCode::LimitExceeded, "JSON string exceeds byte limit", pos_};
+      return Unexpected(
+          AnimError{AnimErrorCode::LimitExceeded, "JSON string exceeds byte limit", pos_});
     }
   }
-  return AnimError{AnimErrorCode::InvalidSyntax, "Unterminated JSON string", pos_};
+  return Unexpected(AnimError{AnimErrorCode::InvalidSyntax, "Unterminated JSON string", pos_});
 }
 
 Expected<void, AnimError> JsonParserImpl::scanNumberInteger(std::size_t start) {
@@ -197,7 +205,7 @@ Expected<void, AnimError> JsonParserImpl::scanNumberInteger(std::size_t start) {
     ++pos_;
   }
   if (pos_ >= input_.size() || !IsAsciiDigit(input_[pos_])) {
-    return AnimError{AnimErrorCode::InvalidSyntax, "Invalid JSON number", start};
+    return Unexpected(AnimError{AnimErrorCode::InvalidSyntax, "Invalid JSON number", start});
   }
   if (input_[pos_] == '0') {
     ++pos_;
@@ -211,8 +219,8 @@ Expected<void, AnimError> JsonParserImpl::scanNumberFractionAndExponent() {
   if (pos_ < input_.size() && input_[pos_] == '.') {
     ++pos_;
     if (!consumeDigits()) {
-      return AnimError{AnimErrorCode::InvalidSyntax, "Invalid fractional part in JSON number",
-                       pos_};
+      return Unexpected(
+          AnimError{AnimErrorCode::InvalidSyntax, "Invalid fractional part in JSON number", pos_});
     }
   }
   if (pos_ < input_.size() && (input_[pos_] == 'e' || input_[pos_] == 'E')) {
@@ -221,7 +229,8 @@ Expected<void, AnimError> JsonParserImpl::scanNumberFractionAndExponent() {
       ++pos_;
     }
     if (!consumeDigits()) {
-      return AnimError{AnimErrorCode::InvalidSyntax, "Invalid exponent in JSON number", pos_};
+      return Unexpected(
+          AnimError{AnimErrorCode::InvalidSyntax, "Invalid exponent in JSON number", pos_});
     }
   }
   return {};
@@ -230,17 +239,18 @@ Expected<void, AnimError> JsonParserImpl::scanNumberFractionAndExponent() {
 Expected<double, AnimError> JsonParserImpl::parseNumber() {
   const std::size_t start = pos_;
   if (auto err = scanNumberInteger(start); !err.has_value()) {
-    return std::move(err.error());
+    return Unexpected(err.error());
   }
   if (auto err = scanNumberFractionAndExponent(); !err.has_value()) {
-    return std::move(err.error());
+    return Unexpected(err.error());
   }
   double value = 0.0;
   const char* begin = input_.data() + start;
   const char* end = input_.data() + pos_;
   const auto res = std::from_chars(begin, end, value);
   if (res.ec != std::errc{} || res.ptr != end || !std::isfinite(value)) {
-    return AnimError{AnimErrorCode::InvalidValue, "Non-finite or unparseable JSON number", start};
+    return Unexpected(
+        AnimError{AnimErrorCode::InvalidValue, "Non-finite or unparseable JSON number", start});
   }
   return value;
 }
@@ -262,11 +272,11 @@ Expected<AnimJsonValue, AnimError> JsonParserImpl::parseLiteralOrNumber() {
   if (ch == '-' || IsAsciiDigit(ch)) {
     auto num = parseNumber();
     if (!num.has_value()) {
-      return std::move(num.error());
+      return Unexpected(num.error());
     }
     return AnimJsonValue(*num);
   }
-  return AnimError{AnimErrorCode::InvalidSyntax, "Unexpected token in JSON", pos_};
+  return Unexpected(AnimError{AnimErrorCode::InvalidSyntax, "Unexpected token in JSON", pos_});
 }
 
 Expected<AnimJsonValue, AnimError> JsonParserImpl::parseScalarOrOpenContainer(
@@ -274,16 +284,18 @@ Expected<AnimJsonValue, AnimError> JsonParserImpl::parseScalarOrOpenContainer(
   openedContainer = false;
   skipWhitespace();
   if (pos_ >= input_.size()) {
-    return AnimError{AnimErrorCode::InvalidSyntax, "Unexpected end of JSON input", pos_};
+    return Unexpected(
+        AnimError{AnimErrorCode::InvalidSyntax, "Unexpected end of JSON input", pos_});
   }
   if (auto cnt = countNode(); !cnt.has_value()) {
-    return std::move(cnt.error());
+    return Unexpected(cnt.error());
   }
 
   const char ch = input_[pos_];
   if (ch == '{' || ch == '[') {
     if (stack.size() >= limits_.maxJsonDepth) {
-      return AnimError{AnimErrorCode::LimitExceeded, "JSON nesting exceeds max depth", pos_};
+      return Unexpected(
+          AnimError{AnimErrorCode::LimitExceeded, "JSON nesting exceeds max depth", pos_});
     }
     ++pos_;
     const bool isObj = (ch == '{');
@@ -299,7 +311,7 @@ Expected<AnimJsonValue, AnimError> JsonParserImpl::parseScalarOrOpenContainer(
   if (ch == '"') {
     auto str = parseString();
     if (!str.has_value()) {
-      return std::move(str.error());
+      return Unexpected(str.error());
     }
     return AnimJsonValue(std::move(*str));
   }
@@ -327,11 +339,12 @@ Expected<bool, AnimError> JsonParserImpl::attachValue(std::vector<ContainerFrame
 Expected<void, AnimError> JsonParserImpl::readObjectKey(ContainerFrame& frame) {
   auto key = parseString();
   if (!key.has_value()) {
-    return std::move(key.error());
+    return Unexpected(key.error());
   }
   skipWhitespace();
   if (pos_ >= input_.size() || input_[pos_] != ':') {
-    return AnimError{AnimErrorCode::InvalidSyntax, "Expected ':' after JSON object key", pos_};
+    return Unexpected(
+        AnimError{AnimErrorCode::InvalidSyntax, "Expected ':' after JSON object key", pos_});
   }
   ++pos_;
   frame.pendingKey = std::move(*key);
@@ -344,7 +357,7 @@ Expected<void, AnimError> JsonParserImpl::stepContainerSeparator(std::vector<Con
   closedContainer = false;
   skipWhitespace();
   if (pos_ >= input_.size()) {
-    return AnimError{AnimErrorCode::InvalidSyntax, "Unterminated JSON container", pos_};
+    return Unexpected(AnimError{AnimErrorCode::InvalidSyntax, "Unterminated JSON container", pos_});
   }
   ContainerFrame& frame = stack.back();
   const char closeChar = frame.isObject ? '}' : ']';
@@ -355,8 +368,8 @@ Expected<void, AnimError> JsonParserImpl::stepContainerSeparator(std::vector<Con
   }
   if (frame.expectCommaOrEnd) {
     if (input_[pos_] != ',') {
-      return AnimError{AnimErrorCode::InvalidSyntax, "Expected ',' or closing delimiter in JSON",
-                       pos_};
+      return Unexpected(AnimError{AnimErrorCode::InvalidSyntax,
+                                  "Expected ',' or closing delimiter in JSON", pos_});
     }
     ++pos_;
     skipWhitespace();
@@ -371,7 +384,8 @@ Expected<void, AnimError> JsonParserImpl::stepContainerSeparator(std::vector<Con
 
 Expected<AnimJsonValue, AnimError> JsonParserImpl::parse() {
   if (input_.size() > limits_.maxInputBytes) {
-    return AnimError{AnimErrorCode::InputTooLarge, "JSON input exceeds maxInputBytes", 0};
+    return Unexpected(
+        AnimError{AnimErrorCode::InputTooLarge, "JSON input exceeds maxInputBytes", 0});
   }
 
   std::vector<ContainerFrame> stack;
@@ -383,14 +397,14 @@ Expected<AnimJsonValue, AnimError> JsonParserImpl::parse() {
       bool closed = false;
       auto sep = stepContainerSeparator(stack, closed);
       if (!sep.has_value()) {
-        return std::move(sep.error());
+        return Unexpected(sep.error());
       }
       if (closed) {
         AnimJsonValue completed = std::move(stack.back().container);
         stack.pop_back();
         auto done = attachValue(stack, std::move(completed), root);
         if (!done.has_value()) {
-          return std::move(done.error());
+          return Unexpected(done.error());
         }
         haveRoot = *done;
         continue;
@@ -400,12 +414,12 @@ Expected<AnimJsonValue, AnimError> JsonParserImpl::parse() {
     bool opened = false;
     auto val = parseScalarOrOpenContainer(stack, opened);
     if (!val.has_value()) {
-      return std::move(val.error());
+      return Unexpected(val.error());
     }
     if (!opened) {
       auto done = attachValue(stack, std::move(*val), root);
       if (!done.has_value()) {
-        return std::move(done.error());
+        return Unexpected(done.error());
       }
       haveRoot = *done;
     }
@@ -413,7 +427,8 @@ Expected<AnimJsonValue, AnimError> JsonParserImpl::parse() {
 
   skipWhitespace();
   if (pos_ != input_.size()) {
-    return AnimError{AnimErrorCode::InvalidSyntax, "Trailing characters after JSON value", pos_};
+    return Unexpected(
+        AnimError{AnimErrorCode::InvalidSyntax, "Trailing characters after JSON value", pos_});
   }
   return root;
 }

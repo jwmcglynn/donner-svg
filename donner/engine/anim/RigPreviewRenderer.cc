@@ -59,14 +59,15 @@ void AdvanceRigToTime(LoadedRig& rig, const Clip& clip, double prevTime, double 
 Expected<svg::RendererBitmap, AnimError> RenderRigPose(LoadedRig& rig, int width, int height) {
   if (width < kMinFrameDim || height < kMinFrameDim || width > kMaxFrameDim ||
       height > kMaxFrameDim) {
-    return AnimError{AnimErrorCode::InvalidValue, "Frame dimensions out of allowed range"};
+    return Unexpected(
+        AnimError{AnimErrorCode::InvalidValue, "Frame dimensions out of allowed range"});
   }
   rig.document.setCanvasSize(width, height);
   svg::Renderer renderer;
   renderer.draw(rig.document);
   svg::RendererBitmap bitmap = renderer.takeSnapshot();
   if (bitmap.empty()) {
-    return AnimError{AnimErrorCode::InvalidValue, "Renderer returned an empty bitmap"};
+    return Unexpected(AnimError{AnimErrorCode::InvalidValue, "Renderer returned an empty bitmap"});
   }
   return bitmap;
 }
@@ -104,7 +105,8 @@ Expected<svg::RendererBitmap, AnimError> RenderClipStrip(LoadedRig& rig, const C
     renderer.draw(rig.document);
     const svg::RendererBitmap frame = renderer.takeSnapshot();
     if (frame.empty()) {
-      return AnimError{AnimErrorCode::InvalidValue, "Renderer produced an empty strip frame"};
+      return Unexpected(
+          AnimError{AnimErrorCode::InvalidValue, "Renderer produced an empty strip frame"});
     }
     BlitFrameIntoStrip(frame, i, frameWidth, frameHeight, strip);
   }
@@ -114,13 +116,15 @@ Expected<svg::RendererBitmap, AnimError> RenderClipStrip(LoadedRig& rig, const C
 Expected<void, AnimError> WriteBitmapPng(const std::string& outputPath,
                                          const svg::RendererBitmap& bitmap) {
   if (outputPath.empty() || bitmap.empty()) {
-    return AnimError{AnimErrorCode::InvalidValue, "Cannot write empty bitmap or empty output path"};
+    return Unexpected(
+        AnimError{AnimErrorCode::InvalidValue, "Cannot write empty bitmap or empty output path"});
   }
   const std::size_t stridePixels = bitmap.rowBytes / 4u;
   if (!svg::RendererImageIO::writeRgbaPixelsToPngFile(outputPath.c_str(), bitmap.pixels,
                                                       bitmap.dimensions.x, bitmap.dimensions.y,
                                                       stridePixels)) {
-    return AnimError{AnimErrorCode::InvalidValue, "Failed to write PNG file: " + outputPath};
+    return Unexpected(
+        AnimError{AnimErrorCode::InvalidValue, "Failed to write PNG file: " + outputPath});
   }
   return {};
 }

@@ -40,17 +40,27 @@ public:
   using Object = std::vector<Member>;
 
   /// Constructs JSON `null`.
-  AnimJsonValue() : storage_(std::monostate{}) {}
+  AnimJsonValue();
+  /// Copy constructor.
+  AnimJsonValue(const AnimJsonValue& other);
+  /// Move constructor.
+  AnimJsonValue(AnimJsonValue&& other) noexcept;
+  /// Copy assignment operator.
+  AnimJsonValue& operator=(const AnimJsonValue& other);
+  /// Move assignment operator.
+  AnimJsonValue& operator=(AnimJsonValue&& other) noexcept;
+  /// Destructor.
+  ~AnimJsonValue();
   /// Constructs a JSON boolean.
-  explicit AnimJsonValue(bool value) : storage_(value) {}
+  explicit AnimJsonValue(bool value);
   /// Constructs a JSON finite number.
-  explicit AnimJsonValue(double value) : storage_(value) {}
+  explicit AnimJsonValue(double value);
   /// Constructs a JSON UTF-8 string.
-  explicit AnimJsonValue(std::string value) : storage_(std::move(value)) {}
+  explicit AnimJsonValue(std::string value);
   /// Constructs a JSON array.
-  explicit AnimJsonValue(Array value) : storage_(std::move(value)) {}
+  explicit AnimJsonValue(Array value);
   /// Constructs a JSON object.
-  explicit AnimJsonValue(Object value) : storage_(std::move(value)) {}
+  explicit AnimJsonValue(Object value);
 
   /// Returns the value's JSON type.
   [[nodiscard]] Type type() const { return static_cast<Type>(storage_.index()); }
@@ -104,6 +114,18 @@ struct AnimJsonValue::Member {
   std::string key;      ///< Unescaped UTF-8 member key.
   AnimJsonValue value;  ///< Member value.
 };
+
+inline AnimJsonValue::AnimJsonValue() : storage_(std::monostate{}) {}
+inline AnimJsonValue::AnimJsonValue(const AnimJsonValue& other) = default;
+inline AnimJsonValue::AnimJsonValue(AnimJsonValue&& other) noexcept = default;
+inline AnimJsonValue& AnimJsonValue::operator=(const AnimJsonValue& other) = default;
+inline AnimJsonValue& AnimJsonValue::operator=(AnimJsonValue&& other) noexcept = default;
+inline AnimJsonValue::~AnimJsonValue() = default;
+inline AnimJsonValue::AnimJsonValue(bool value) : storage_(value) {}
+inline AnimJsonValue::AnimJsonValue(double value) : storage_(value) {}
+inline AnimJsonValue::AnimJsonValue(std::string value) : storage_(std::move(value)) {}
+inline AnimJsonValue::AnimJsonValue(Array value) : storage_(std::move(value)) {}
+inline AnimJsonValue::AnimJsonValue(Object value) : storage_(std::move(value)) {}
 
 /// Iteratively parses untrusted UTF-8 JSON under \p limits without exceptions or recursion.
 [[nodiscard]] Expected<AnimJsonValue, AnimError> ParseAnimJson(std::string_view input,
