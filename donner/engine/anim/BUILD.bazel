@@ -1,0 +1,29 @@
+load("//build_defs:rules.bzl", "donner_cc_library", "donner_cc_test")
+
+donner_cc_library(
+    name = "anim",
+    srcs = [
+        "Animator.cc",
+        "Clip.cc",
+        "Curve.cc",
+    ],
+    hdrs = [
+        "Animator.h",
+        "Clip.h",
+        "Curve.h",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//donner/base",
+        "//donner/css",
+    ],
+)
+
+donner_cc_test(
+    name = "clip_animator_tests",
+    srcs = ["tests/ClipAnimator_tests.cc"],
+    deps = [
+        ":anim",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
