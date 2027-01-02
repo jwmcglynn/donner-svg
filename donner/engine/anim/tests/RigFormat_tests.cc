@@ -112,6 +112,7 @@ TEST(RigFormatTest, ParsesAndRoundTripsJsonClip) {
   EXPECT_THAT(roundTrip->sample(0.25).transforms.at("root").position.y,
               DoubleNear(clip->sample(0.25).transforms.at("root").position.y, 1e-6));
   EXPECT_THAT(roundTrip->sample(0.3).sprites.at("hat"), Eq("hat_b"));
+  EXPECT_THAT(roundTrip->sample(0.0).drawOrder, ElementsAre("torso_box", "arm_path"));
   ASSERT_THAT(roundTrip->events, SizeIs(1));
   EXPECT_THAT(roundTrip->events[0].name, Eq("liftoff"));
 }

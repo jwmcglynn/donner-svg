@@ -203,6 +203,10 @@ public:
   /// Adds a runtime-swappable part slot.
   void addSlot(Slot slot);
 
+  /// Registers \p elementId as an option of \p slotName (creating the slot if absent).
+  void addSlotOption(std::string_view slotName, std::string_view elementId,
+                     bool makeDefault = false);
+
   /// Sets the active element ID for \p slotName. Returns false if the slot does not exist.
   bool setSlot(std::string_view slotName, std::string_view activeElementId);
 

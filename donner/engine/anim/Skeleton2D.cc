@@ -391,6 +391,28 @@ void Skeleton2D::addSlot(Slot slot) {
   slots_.push_back(std::move(slot));
 }
 
+void Skeleton2D::addSlotOption(std::string_view slotName, std::string_view elementId,
+                               bool makeDefault) {
+  for (Slot& slot : slots_) {
+    if (slot.name != slotName) {
+      continue;
+    }
+    if (std::find(slot.optionElementIds.begin(), slot.optionElementIds.end(), elementId) ==
+        slot.optionElementIds.end()) {
+      slot.optionElementIds.emplace_back(elementId);
+    }
+    if (makeDefault || slot.activeElementId.empty()) {
+      slot.activeElementId = std::string(elementId);
+    }
+    return;
+  }
+  Slot slot;
+  slot.name = std::string(slotName);
+  slot.optionElementIds.emplace_back(elementId);
+  slot.activeElementId = std::string(elementId);
+  slots_.push_back(std::move(slot));
+}
+
 bool Skeleton2D::setSlot(std::string_view slotName, std::string_view activeElementId) {
   for (Slot& slot : slots_) {
     if (slot.name == slotName) {

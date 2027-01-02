@@ -620,6 +620,37 @@ Expected<void, AnimError> ParseSvgDiscreteTrack(const svg::SVGElement& trackElem
   return {};
 }
 
+Expected<void, AnimError> ParseSvgColorTrack(const svg::SVGElement& trackElem, std::string target,
+                                             const AnimLimits& limits, Clip& clip) {
+  ColorTrack track;
+  track.target = std::move(target);
+  track.property = PlainAttr(trackElem, "property").value_or("");
+  std::size_t keyCount = 0;
+  for (std::optional<svg::SVGElement> child = trackElem.firstChild(); child.has_value();
+       child = child->nextSibling()) {
+    if (!IsAnimElement(*child) || child->tagName().name != "key") {
+      continue;
+    }
+    if (++keyCount > limits.maxKeysPerTrack) {
+      return AnimError{AnimErrorCode::LimitExceeded, "Track key count exceeds limit"};
+    }
+    const auto t = ParseStrictFiniteDouble(PlainAttr(*child, "time").value_or(""));
+    const auto r = ParseOptDoubleAttr(*child, "r", 0.0);
+    const auto g = ParseOptDoubleAttr(*child, "g", 0.0);
+    const auto b = ParseOptDoubleAttr(*child, "b", 0.0);
+    const auto a = ParseOptDoubleAttr(*child, "a", 1.0);
+    if (!t || *t < 0.0 || !r || !g || !b || !a) {
+      return AnimError{AnimErrorCode::InvalidValue, "Invalid color anim:key"};
+    }
+    track.r.addKey(CurveKey{.time = *t, .value = *r});
+    track.g.addKey(CurveKey{.time = *t, .value = *g});
+    track.b.addKey(CurveKey{.time = *t, .value = *b});
+    track.a.addKey(CurveKey{.time = *t, .value = *a});
+  }
+  clip.colorTracks.push_back(std::move(track));
+  return {};
+}
+
 Expected<void, AnimError> ParseSvgTrack(const svg::SVGElement& child, const AnimLimits& limits,
                                         std::size_t& trackCount, Clip& clip) {
   if (++trackCount > limits.maxTracksPerClip) {
@@ -635,6 +666,9 @@ Expected<void, AnimError> ParseSvgTrack(const svg::SVGElement& child, const Anim
   }
   if (*type == "opacity" || *type == "number") {
     return ParseSvgScalarTrack(child, *type, *target, limits, clip);
+  }
+  if (*type == "color") {
+    return ParseSvgColorTrack(child, *target, limits, clip);
   }
   if (*type == "visibility" || *type == "sprite") {
     return ParseSvgDiscreteTrack(child, *type, *target, limits, clip);
@@ -849,6 +883,24 @@ Expected<void, AnimError> CollectSkinBindingAttr(
   return {};
 }
 
+void CollectSlotAndColorAttrs(const svg::SVGElement& elem, const std::string& elemId,
+                              Skeleton2D& skeleton) {
+  if (elemId.empty()) {
+    return;
+  }
+  if (const auto slotAttr = AnimNsAttr(elem, "slot"); slotAttr.has_value() && !slotAttr->empty()) {
+    const bool isDefault =
+        ParseBoolString(AnimNsAttr(elem, "slot-default").value_or("false")).value_or(false);
+    skeleton.addSlotOption(*slotAttr, elemId, isDefault);
+  }
+  if (const auto fillVar = AnimNsAttr(elem, "fill-var"); fillVar.has_value()) {
+    skeleton.addColorVariableBinding(ColorVariableBinding{elemId, "fill", *fillVar});
+  }
+  if (const auto strokeVar = AnimNsAttr(elem, "stroke-var"); strokeVar.has_value()) {
+    skeleton.addColorVariableBinding(ColorVariableBinding{elemId, "stroke", *strokeVar});
+  }
+}
+
 Expected<void, AnimError> CollectElementBindings(const svg::SVGElement& elem,
                                                  const AnimLimits& limits,
                                                  std::size_t& totalSkinnedPoints,
@@ -867,13 +919,7 @@ Expected<void, AnimError> CollectElementBindings(const svg::SVGElement& elem,
       return std::move(err.error());
     }
   }
-  if (const auto fillVar = AnimNsAttr(elem, "fill-var"); fillVar.has_value() && !elemId.empty()) {
-    skeleton.addColorVariableBinding(ColorVariableBinding{elemId, "fill", *fillVar});
-  }
-  if (const auto strokeVar = AnimNsAttr(elem, "stroke-var");
-      strokeVar.has_value() && !elemId.empty()) {
-    skeleton.addColorVariableBinding(ColorVariableBinding{elemId, "stroke", *strokeVar});
-  }
+  CollectSlotAndColorAttrs(elem, elemId, skeleton);
 
   for (std::optional<svg::SVGElement> child = elem.firstChild(); child.has_value();
        child = child->nextSibling()) {
@@ -1474,6 +1520,52 @@ void WriteTransformChannelTrack(std::ostringstream& os, std::string_view target,
   os << '}';
 }
 
+void WriteColorAndDrawOrderTracksJson(std::ostringstream& os, const Clip& clip, bool& firstTrack) {
+  auto comma = [&]() {
+    if (!firstTrack) {
+      os << ',';
+    }
+    firstTrack = false;
+  };
+  for (const ColorTrack& t : clip.colorTracks) {
+    comma();
+    os << "{\"type\":\"color\",\"target\":";
+    WriteJsonEscaped(os, t.target);
+    os << ",\"property\":";
+    WriteJsonEscaped(os, t.property);
+    os << ",\"keys\":[";
+    const auto rKeys = t.r.keys();
+    for (std::size_t i = 0; i < rKeys.size(); ++i) {
+      if (i > 0u) {
+        os << ',';
+      }
+      const double time = rKeys[i].time;
+      os << "{\"time\":" << time << ",\"r\":" << t.r.evaluate(time)
+         << ",\"g\":" << t.g.evaluate(time) << ",\"b\":" << t.b.evaluate(time)
+         << ",\"a\":" << (t.a.empty() ? 1.0 : t.a.evaluate(time)) << '}';
+    }
+    os << "]}";
+  }
+  if (!clip.drawOrderKeys.empty()) {
+    comma();
+    os << "{\"type\":\"drawOrder\",\"keys\":[";
+    for (std::size_t i = 0; i < clip.drawOrderKeys.size(); ++i) {
+      if (i > 0u) {
+        os << ',';
+      }
+      os << "{\"time\":" << clip.drawOrderKeys[i].time << ",\"order\":[";
+      for (std::size_t j = 0; j < clip.drawOrderKeys[i].elementIds.size(); ++j) {
+        if (j > 0u) {
+          os << ',';
+        }
+        WriteJsonEscaped(os, clip.drawOrderKeys[i].elementIds[j]);
+      }
+      os << "]}";
+    }
+    os << "]}";
+  }
+}
+
 void WriteScalarAndDiscreteTracksJson(std::ostringstream& os, const Clip& clip, bool& firstTrack) {
   auto comma = [&]() {
     if (!firstTrack) {
@@ -1642,6 +1734,7 @@ std::string SerializeClipToJson(const Clip& clip) {
     WriteTransformChannelTrack(os, t.target, "scaleY", t.scaleY, firstTrack);
   }
   WriteScalarAndDiscreteTracksJson(os, clip, firstTrack);
+  WriteColorAndDrawOrderTracksJson(os, clip, firstTrack);
   os << "],\"events\":[";
   for (std::size_t i = 0; i < clip.events.size(); ++i) {
     if (i > 0u) {

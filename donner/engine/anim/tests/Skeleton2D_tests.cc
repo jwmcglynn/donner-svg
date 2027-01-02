@@ -280,5 +280,39 @@ TEST(Skeleton2DTest, SlotsColorVariablesAndDrawOrderApplyToDom) {
   EXPECT_THAT(parts->lastChild()->id(), Eq(RcString("part_a")));
 }
 
+TEST(Skeleton2DTest, HandCalculatedRigidBindingTransform) {
+  const std::string_view svgSource = R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <rect id="arm_part" x="20" y="10" width="20" height="10" fill="#3366cc"/>
+    </svg>
+  )";
+  ParseWarningSink warnings;
+  auto parsed = svg::parser::SVGParser::ParseSVG(svgSource, warnings);
+  ASSERT_FALSE(parsed.hasError());
+  svg::SVGDocument doc = std::move(parsed.result());
+
+  Skeleton2D skel;
+  const int arm = skel.addBone(Bone{
+      .id = "arm",
+      .parentIndex = -1,
+      .restPosition = {20.0, 15.0},
+      .length = 20.0,
+  });
+  skel.addRigidBinding(RigidBinding{.elementId = "arm_part", .boneIndex = arm});
+  skel.bindDocument(doc);
+
+  // Rotate bone +90 deg around pivot (20, 15): local point (40, 15) maps to (20, 35).
+  skel.bonePose(arm).rotationRadians = MathConstants<double>::kHalfPi;
+  skel.evaluateWorldPoses();
+  skel.applyToDocument(doc);
+
+  const auto elem = doc.querySelector("#arm_part");
+  ASSERT_TRUE(elem.has_value());
+  const Transform2d posed = elem->cast<svg::SVGGraphicsElement>().transform();
+  const Vector2d mapped = posed.transformPosition({40.0, 15.0});
+  EXPECT_THAT(mapped.x, DoubleNear(20.0, 1e-6));
+  EXPECT_THAT(mapped.y, DoubleNear(35.0, 1e-6));
+}
+
 }  // namespace
 }  // namespace donner::engine

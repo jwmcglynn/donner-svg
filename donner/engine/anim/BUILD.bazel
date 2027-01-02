@@ -77,3 +77,16 @@ donner_cc_test(
         "@com_google_gtest//:gtest_main",
     ],
 )
+
+donner_cc_test(
+    name = "rig_render_tests",
+    srcs = ["tests/RigRender_tests.cc"],
+    deps = [
+        ":anim",
+        ":rig_preview_lib",
+        "//donner/svg",
+        "//donner/svg/renderer",
+        "//tools/svg_suite:image_compare",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
