@@ -304,5 +304,98 @@ TEST(ParticleSimulatorTest, SubEmittersAndTrails) {
   EXPECT_THAT(sys->activeParticleCount(1), Eq(4u));
 }
 
+TEST(ParticleSimulatorTest, PrewarmLifecycleStopAndInwardNegativeSpeed) {
+  EmitterDescription prewarmed = MakeBaseEmitter();
+  prewarmed.duration = 0.5;
+  prewarmed.loop = true;
+  prewarmed.prewarm = true;
+  prewarmed.emission.rateOverTime = MinMaxCurve::Constant(40.0);
+  prewarmed.shape.type = ShapeType::CircleEdge;
+  prewarmed.shape.radius = 30.0;
+  prewarmed.startSpeed = MinMaxCurve::Constant(-20.0);
+  prewarmed.startLifetime = MinMaxCurve::Constant(0.4);
+
+  auto sys = ParticleSystem::Create(ParticleEffectDescription::FromEmitter(prewarmed));
+  ASSERT_TRUE(sys.has_value());
+  EXPECT_THAT(sys->activeParticleCount(), Gt(0u));
+  EXPECT_THAT(sys->elapsedTime(), DoubleNear(0.0, 1e-9));
+
+  // Negative speed on CircleEdge moves particles inward (radius < 30 after living).
+  bool foundInward = false;
+  for (const ParticleInstance& p : sys->particles()) {
+    if (p.age > 0.05 && p.position.length() < 29.5) {
+      foundInward = true;
+      break;
+    }
+  }
+  EXPECT_TRUE(foundInward);
+
+  // stop(false) keeps live particles simulating until they expire.
+  sys->stop(false);
+  EXPECT_FALSE(sys->isPlaying());
+  EXPECT_TRUE(sys->isAlive());
+  sys->stepFixed(0.6);
+  EXPECT_THAT(sys->activeParticleCount(), Eq(0u));
+  EXPECT_FALSE(sys->isAlive());
+
+  // stop(true) clears immediately.
+  sys->restart();
+  EXPECT_THAT(sys->activeParticleCount(), Gt(0u));
+  sys->stop(true);
+  EXPECT_THAT(sys->activeParticleCount(), Eq(0u));
+}
+
+TEST(ParticleSimulatorTest, VelocityOverLifetimeBurstProbabilityLoopingAndDepthCap) {
+  // VelocityOverLifetime x + y + radial.
+  EmitterDescription vel = MakeBaseEmitter();
+  vel.startSpeed = MinMaxCurve::Constant(0.0);
+  vel.shape.type = ShapeType::Point;
+  vel.velocityOverLifetime.enabled = true;
+  vel.velocityOverLifetime.x = MinMaxCurve::Constant(10.0);
+  vel.velocityOverLifetime.y = MinMaxCurve::Constant(-20.0);
+  auto velSys = ParticleSystem::Create(ParticleEffectDescription::FromEmitter(vel));
+  ASSERT_TRUE(velSys.has_value());
+  velSys->emit(1);
+  velSys->stepFixed(0.5);
+  ASSERT_THAT(velSys->activeParticleCount(), Eq(1u));
+  EXPECT_THAT(velSys->particles()[0].position.x, DoubleNear(5.0, 0.2));
+  EXPECT_THAT(velSys->particles()[0].position.y, DoubleNear(-10.0, 0.2));
+
+  // Burst probability 0 never fires; looping burst with probability 1 fires on each cycle.
+  EmitterDescription loopBurst = MakeBaseEmitter();
+  loopBurst.duration = 0.5;
+  loopBurst.loop = true;
+  loopBurst.startLifetime = MinMaxCurve::Constant(5.0);
+  loopBurst.emission.bursts = {
+      Burst{.time = 0.0, .minCount = 5, .maxCount = 5, .cycles = 1, .probability = 1.0},
+      Burst{.time = 0.0, .minCount = 50, .maxCount = 50, .cycles = 1, .probability = 0.0},
+  };
+  auto burstSys = ParticleSystem::Create(ParticleEffectDescription::FromEmitter(loopBurst));
+  ASSERT_TRUE(burstSys.has_value());
+  burstSys->stepFixed(0.1);
+  EXPECT_THAT(burstSys->activeParticleCount(), Eq(5u));
+  burstSys->stepFixed(0.5);
+  EXPECT_THAT(burstSys->activeParticleCount(), Eq(10u));
+
+  // Recursive Birth sub-emitter terminates cleanly at kMaxSubEmitterDepth.
+  EmitterDescription recursive = MakeBaseEmitter();
+  recursive.name = "loop_sub";
+  recursive.maxParticles = 100;
+  recursive.subEmitters.push_back(SubEmitterEntry{
+      .trigger = SubEmitterTrigger::Birth,
+      .emitterName = "loop_sub",
+      .emitProbability = 1.0,
+      .emitCount = 1,
+  });
+  ParticleEffectDescription recEffect;
+  recEffect.emitters.push_back(recursive);
+  recEffect.subEmitters.push_back(recursive);
+  auto recSys = ParticleSystem::Create(recEffect);
+  ASSERT_TRUE(recSys.has_value());
+  recSys->emit(1, 0);
+  // 1 root (depth 0) + kMaxSubEmitterDepth chained sub-particles (depths 1..kMaxSubEmitterDepth).
+  EXPECT_THAT(recSys->activeParticleCount(), Eq(1u + ParticleLimits::kMaxSubEmitterDepth));
+}
+
 }  // namespace
 }  // namespace donner::engine

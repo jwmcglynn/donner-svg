@@ -136,7 +136,9 @@ DomParticleRenderer::DomParticleRenderer(svg::SVGDocument& document,
 std::string DomParticleRenderer::ensureTemplateForEmitter(std::size_t emitterIndex,
                                                           const EmitterDescription& desc) {
   if (desc.visual.kind == VisualKind::SvgElementRef && !desc.visual.svgHref.empty()) {
-    return desc.visual.svgHref;
+    if (document_.querySelector(desc.visual.svgHref).has_value()) {
+      return desc.visual.svgHref;
+    }
   }
 
   const std::string tplId = std::format("__donner_particle_tpl_{}", emitterIndex);

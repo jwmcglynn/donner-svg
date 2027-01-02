@@ -255,9 +255,13 @@ const EmitterDescription& ParticleSystem::emitterDescription(
 void ParticleSystem::play() {
   playing_ = true;
   paused_ = false;
-  for (EmitterRuntime& rt : emitterStates_) {
+  for (std::size_t i = 0; i < emitterStates_.size(); ++i) {
+    EmitterRuntime& rt = emitterStates_[i];
     if (!rt.isSubEmitter) {
-      rt.emitting = true;
+      const EmitterDescription& desc = emitterDescription(i);
+      if (desc.loop || rt.cycleTime < desc.duration) {
+        rt.emitting = true;
+      }
     }
   }
 }
