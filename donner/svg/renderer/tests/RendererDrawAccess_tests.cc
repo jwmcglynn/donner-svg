@@ -30,8 +30,10 @@
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/tests/Runfiles.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
+#include "donner/svg/SVG.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
+#include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
 #include "donner/svg/components/resources/ImageComponent.h"
@@ -1464,6 +1466,7 @@ enum class AnimatedHrefEarlyExit {
   LoaderFails,
   RequestLimit,
   PreparationCancelled,
+  RenderTreeCancelled,
 };
 
 struct AnimatedHrefEarlyExitCase {
@@ -1480,6 +1483,7 @@ constexpr AnimatedHrefEarlyExitCase kAnimatedHrefEarlyExitCases[] = {
     {"LoaderFails", AnimatedHrefEarlyExit::LoaderFails, true, false, false},
     {"RequestLimit", AnimatedHrefEarlyExit::RequestLimit, true, false, false},
     {"PreparationCancelled", AnimatedHrefEarlyExit::PreparationCancelled, false, false, true},
+    {"RenderTreeCancelled", AnimatedHrefEarlyExit::RenderTreeCancelled, false, false, true},
 };
 
 /// Build the SVG fragment for an \ref AnimatedHrefEarlyExit case.
@@ -1491,7 +1495,8 @@ std::string AnimatedHrefEarlyExitFragment(AnimatedHrefEarlyExit way) {
       fragment += "<image width=\"1\" height=\"1\" href=\"" + std::to_string(i) + ".png\"/>";
     }
   }
-  fragment += R"(<image href="green.svg" width="20" height="20">
+  fragment += R"(<g id="styled" fill="red"><set attributeName="fill" to="blue" begin="1s"/></g>
+         <image id="picture" href="green.svg" width="20" height="20">
            <set attributeName="href" to="blue.svg" begin="1s"/></image>)";
   return fragment;
 }
@@ -1520,9 +1525,11 @@ SVGDocument ParseAnimatedHrefEarlyExit(AnimatedHrefEarlyExit way,
 /// Cancellation predicate active only during the first draw at time 1 for \ref way.
 struct EarlyExitCancelState {
   AnimatedHrefEarlyExit way;
+  Entity picture = entt::null;
   bool active = false;
   bool fetchedBlue = false;
   int checksAfterBlue = 0;
+  bool cancelledAtStage = false;
 
   void onFetch(std::string_view url) {
     if (active && url == "blue.svg") {
@@ -1530,22 +1537,64 @@ struct EarlyExitCancelState {
     }
   }
 
+  bool shouldCancelPreparation(const SVGDocument& document, bool expectedNeedsFullRebuild) {
+    if (!document.handle()->currentThreadHasWriteAccess()) {
+      return false;
+    }
+    const Registry& registry = document.registry();
+    const auto* image = registry.try_get<components::ImageComponent>(picture);
+    const auto* renderState = registry.ctx().find<components::RenderTreeState>();
+    if (image != nullptr && image->href == "blue.svg" && renderState != nullptr &&
+        renderState->needsFullRebuild == expectedNeedsFullRebuild) {
+      cancelledAtStage = true;
+      return true;
+    }
+    return false;
+  }
+
   bool shouldCancel(const SVGDocument& document) {
     if (!active) {
       return false;
     }
-    if (way == AnimatedHrefEarlyExit::CancelledLoad) {
-      return fetchedBlue;
-    }
-    if (way == AnimatedHrefEarlyExit::CancelAtTopOfLoop) {
-      return fetchedBlue && ++checksAfterBlue >= 2;
-    }
-    if (way == AnimatedHrefEarlyExit::PreparationCancelled) {
-      return document.handle()->currentThreadHasWriteAccess();
+    switch (way) {
+      case AnimatedHrefEarlyExit::CancelledLoad: return fetchedBlue;
+      case AnimatedHrefEarlyExit::CancelAtTopOfLoop: return fetchedBlue && ++checksAfterBlue >= 2;
+      case AnimatedHrefEarlyExit::PreparationCancelled:
+        return shouldCancelPreparation(document, /*expectedNeedsFullRebuild=*/true);
+      case AnimatedHrefEarlyExit::RenderTreeCancelled:
+        return shouldCancelPreparation(document, /*expectedNeedsFullRebuild=*/false);
+      case AnimatedHrefEarlyExit::LoaderFails:
+      case AnimatedHrefEarlyExit::RequestLimit: return false;
     }
     return false;
   }
 };
+
+void ExpectAuthoredStateAfterEarlyExit(const AnimatedHrefEarlyExitCase& testCase,
+                                       const EarlyExitCancelState& cancelState,
+                                       const SVGDocument& document, const SVGElement& picture,
+                                       const SVGElement& styled) {
+  if (testCase.way == AnimatedHrefEarlyExit::CancelAtTopOfLoop) {
+    EXPECT_EQ(cancelState.checksAfterBlue, 2)
+        << testCase.name << ": expected cancellation at top of prefetch loop after fetch";
+  }
+  if (testCase.way == AnimatedHrefEarlyExit::PreparationCancelled ||
+      testCase.way == AnimatedHrefEarlyExit::RenderTreeCancelled) {
+    EXPECT_TRUE(cancelState.cancelledAtStage)
+        << testCase.name << ": expected cancellation at the targeted preparation stage";
+  }
+  {
+    const DocumentReadAccess access = document.readAccess();
+    const auto* image = access.registry().try_get<components::ImageComponent>(picture.entity());
+    ASSERT_THAT(image, testing::NotNull())
+        << testCase.name << ": picture element must keep ImageComponent";
+    EXPECT_EQ(image->href, "green.svg")
+        << testCase.name << ": early exit must restore authored ImageComponent.href";
+  }
+  EXPECT_THAT(styled.getComputedStyle().fill.get(),
+              testing::Optional(PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)))))
+      << testCase.name << ": early exit must restore authored CSS fill";
+}
 
 RendererBitmap DrawAnimatedHrefReference(std::string_view href) {
   SVGDocument reference =
@@ -1570,6 +1619,11 @@ TEST_P(RendererAnimatedHrefEarlyExitTest, KeepsAuthoredReferencesForNextDraw) {
     requests.emplace_back(url);
     cancelState.onFetch(url);
   });
+  const std::optional<SVGElement> picture = document.querySelector("#picture");
+  const std::optional<SVGElement> styled = document.querySelector("#styled");
+  ASSERT_THAT(picture, testing::Ne(std::nullopt)) << testCase.name << ": #picture must exist";
+  ASSERT_THAT(styled, testing::Ne(std::nullopt)) << testCase.name << ": #styled must exist";
+  cancelState.picture = picture->entity();
 
   RendererTinySkia backend;
   RendererDriver driver(backend);
@@ -1589,9 +1643,8 @@ TEST_P(RendererAnimatedHrefEarlyExitTest, KeepsAuthoredReferencesForNextDraw) {
   EXPECT_EQ(draw(1), testCase.firstDrawAtOneCompletes)
       << testCase.name << ": first draw at time 1 completion";
   cancelState.active = false;
-  if (testCase.way == AnimatedHrefEarlyExit::CancelAtTopOfLoop) {
-    EXPECT_EQ(cancelState.checksAfterBlue, 2)
-        << testCase.name << ": expected cancellation at top of prefetch loop after fetch";
+  if (!testCase.firstDrawAtOneCompletes) {
+    ExpectAuthoredStateAfterEarlyExit(testCase, cancelState, document, *picture, *styled);
   }
 
   requests.clear();
