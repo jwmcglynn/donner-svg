@@ -146,7 +146,6 @@ donner_cc_library(
         ":tile_painter",
         "//donner/editor:editor_theme",
         "//donner/editor:imgui_headers",
-        "//donner/svg/renderer:renderer_image_io",
         "@imgui",
     ],
 )

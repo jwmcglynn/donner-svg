@@ -216,8 +216,12 @@ void EmbeddedSvgTab::render(EditorModel& model, SvgPreviewCache& cache, ImGuiID 
   if (!open_) {
     return;
   }
-  if (!dockedOnce_ && centerDockId != 0) {
-    ImGui::SetNextWindowDockID(centerDockId, ImGuiCond_FirstUseEver);
+  if (!dockedOnce_) {
+    if (centerDockId != 0) {
+      ImGui::SetNextWindowDockID(centerDockId, ImGuiCond_FirstUseEver);
+    } else {
+      ImGui::SetNextWindowSize(ImVec2(960.0f, 640.0f), ImGuiCond_FirstUseEver);
+    }
     dockedOnce_ = true;
   }
   if (requestFocus_) {

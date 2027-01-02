@@ -86,9 +86,11 @@ TEST(EmbeddedSvgEditorTest, OpensTabEditsLiveUpdatesScenePreviewAndSavesToAsset)
   io.Fonts->Build();
   donner::editor::EditorTheme::Dark().applyToImGuiStyle(ImGui::GetStyle());
 
-  ImGui::NewFrame();
-  svgManager.renderTabs(model, 0);
-  ImGui::Render();
+  for (int frame = 0; frame < 2; ++frame) {
+    ImGui::NewFrame();
+    svgManager.renderTabs(model, 0);
+    ImGui::Render();
+  }
   EXPECT_GT(ImGui::GetDrawData()->TotalVtxCount, 0);
 
   ImGui::DestroyContext(ctx);

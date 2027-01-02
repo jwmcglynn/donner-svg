@@ -1,10 +1,10 @@
 #include "donner/engine/editor/ImGuiSoftwareRasterizer.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
-
-#include "donner/svg/renderer/RendererImageIO.h"
+#include <fstream>
 
 namespace donner::engine {
 
@@ -19,6 +19,99 @@ void UnpackImCol32(ImU32 col, float& r, float& g, float& b, float& a) {
   g = static_cast<float>((col >> IM_COL32_G_SHIFT) & 0xFFu) / 255.0f;
   b = static_cast<float>((col >> IM_COL32_B_SHIFT) & 0xFFu) / 255.0f;
   a = static_cast<float>((col >> IM_COL32_A_SHIFT) & 0xFFu) / 255.0f;
+}
+
+void AppendBe32(std::vector<uint8_t>& out, uint32_t v) {
+  out.push_back(static_cast<uint8_t>((v >> 24u) & 0xFFu));
+  out.push_back(static_cast<uint8_t>((v >> 16u) & 0xFFu));
+  out.push_back(static_cast<uint8_t>((v >> 8u) & 0xFFu));
+  out.push_back(static_cast<uint8_t>(v & 0xFFu));
+}
+
+uint32_t Crc32(const uint8_t* data, size_t len) {
+  uint32_t crc = 0xFFFFFFFFu;
+  for (size_t i = 0; i < len; ++i) {
+    crc ^= data[i];
+    for (int bit = 0; bit < 8; ++bit) {
+      const uint32_t mask = static_cast<uint32_t>(-static_cast<int32_t>(crc & 1u));
+      crc = (crc >> 1u) ^ (0xEDB88320u & mask);
+    }
+  }
+  return ~crc;
+}
+
+void AppendPngChunk(std::vector<uint8_t>& out, const char type[4],
+                    const std::vector<uint8_t>& payload) {
+  AppendBe32(out, static_cast<uint32_t>(payload.size()));
+  const size_t typeStart = out.size();
+  out.insert(out.end(), type, type + 4);
+  out.insert(out.end(), payload.begin(), payload.end());
+  const uint32_t crc = Crc32(out.data() + typeStart, 4u + payload.size());
+  AppendBe32(out, crc);
+}
+
+bool WriteRgbaPngUncompressed(const std::filesystem::path& outputPath,
+                              const std::vector<uint8_t>& rgba, int width, int height) {
+  if (width <= 0 || height <= 0 ||
+      rgba.size() < static_cast<size_t>(width) * static_cast<size_t>(height) * 4u) {
+    return false;
+  }
+  std::vector<uint8_t> raw;
+  const size_t rowBytes = static_cast<size_t>(width) * 4u;
+  raw.reserve((rowBytes + 1u) * static_cast<size_t>(height));
+  for (int y = 0; y < height; ++y) {
+    raw.push_back(0u);
+    const uint8_t* row = rgba.data() + static_cast<size_t>(y) * rowBytes;
+    raw.insert(raw.end(), row, row + rowBytes);
+  }
+
+  std::vector<uint8_t> zlib;
+  zlib.reserve(raw.size() + (raw.size() / 65535u + 2u) * 5u + 6u);
+  zlib.push_back(0x78u);
+  zlib.push_back(0x01u);
+  uint32_t s1 = 1u;
+  uint32_t s2 = 0u;
+  for (uint8_t b : raw) {
+    s1 = (s1 + b) % 65521u;
+    s2 = (s2 + s1) % 65521u;
+  }
+  size_t offset = 0;
+  while (offset < raw.size()) {
+    const size_t chunkLen = std::min<size_t>(65535u, raw.size() - offset);
+    const bool finalBlock = (offset + chunkLen) >= raw.size();
+    zlib.push_back(finalBlock ? 0x01u : 0x00u);
+    const uint16_t len16 = static_cast<uint16_t>(chunkLen);
+    const uint16_t nlen16 = static_cast<uint16_t>(~len16);
+    zlib.push_back(static_cast<uint8_t>(len16 & 0xFFu));
+    zlib.push_back(static_cast<uint8_t>((len16 >> 8u) & 0xFFu));
+    zlib.push_back(static_cast<uint8_t>(nlen16 & 0xFFu));
+    zlib.push_back(static_cast<uint8_t>((nlen16 >> 8u) & 0xFFu));
+    zlib.insert(zlib.end(), raw.begin() + static_cast<std::ptrdiff_t>(offset),
+                raw.begin() + static_cast<std::ptrdiff_t>(offset + chunkLen));
+    offset += chunkLen;
+  }
+  AppendBe32(zlib, (s2 << 16u) | s1);
+
+  std::vector<uint8_t> png = {0x89u, 'P', 'N', 'G', 0x0Du, 0x0Au, 0x1Au, 0x0Au};
+  std::vector<uint8_t> ihdr;
+  AppendBe32(ihdr, static_cast<uint32_t>(width));
+  AppendBe32(ihdr, static_cast<uint32_t>(height));
+  ihdr.push_back(8u);
+  ihdr.push_back(6u);
+  ihdr.push_back(0u);
+  ihdr.push_back(0u);
+  ihdr.push_back(0u);
+  AppendPngChunk(png, "IHDR", ihdr);
+  AppendPngChunk(png, "IDAT", zlib);
+  AppendPngChunk(png, "IEND", {});
+
+  std::ofstream out(outputPath, std::ios::binary | std::ios::trunc);
+  if (!out) {
+    return false;
+  }
+  out.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
+  out.flush();
+  return static_cast<bool>(out);
 }
 
 }  // namespace
@@ -199,7 +292,7 @@ EditorStatus ImGuiSoftwareRasterizer::writePng(const ImDrawData& drawData, int w
   }
   const std::vector<uint8_t> rgba = rasterize(drawData, width, height);
   const std::string pathStr = outputPath.string();
-  if (!svg::RendererImageIO::writeRgbaPixelsToPngFile(pathStr.c_str(), rgba, width, height)) {
+  if (!WriteRgbaPngUncompressed(outputPath, rgba, width, height)) {
     return Unexpected(EditorError{EditorErrorCode::IoError, "Failed to encode PNG: " + pathStr});
   }
   return {};
