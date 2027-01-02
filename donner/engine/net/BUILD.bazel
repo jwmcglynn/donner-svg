@@ -68,6 +68,16 @@ donner_cc_test(
     ],
 )
 
+donner_cc_test(
+    name = "relay_e2e_tests",
+    srcs = ["tests/RelayEndToEnd_tests.cc"],
+    deps = [
+        ":net",
+        "//donner/base:stall_guard",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
 donner_cc_fuzzer(
     name = "frame_fuzzer",
     srcs = ["tests/Frame_fuzzer.cc"],
