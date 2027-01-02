@@ -20,9 +20,8 @@ std::uint64_t HashUint64(std::uint64_t x) {
 }
 
 double HashGrid2D(std::int64_t ix, std::int64_t iy, std::uint64_t seed) {
-  const std::uint64_t h =
-      HashUint64(static_cast<std::uint64_t>(ix) * 0x517CC1B727220A95ULL ^
-                 static_cast<std::uint64_t>(iy) * 0x9E3779B97F4A7C15ULL ^ seed);
+  const std::uint64_t h = HashUint64(static_cast<std::uint64_t>(ix) * 0x517CC1B727220A95ULL ^
+                                     static_cast<std::uint64_t>(iy) * 0x9E3779B97F4A7C15ULL ^ seed);
   return static_cast<double>(h >> 11) * (1.0 / 9007199254740992.0) * 2.0 - 1.0;
 }
 
@@ -203,8 +202,7 @@ void ParticleSystem::initializeEmitters(std::optional<std::uint64_t> seedOverrid
     rt.isSubEmitter = false;
     rt.sourceIndex = i;
     rt.emitting = desc.playOnAwake;
-    const std::uint64_t seed =
-        seedOverride.has_value() ? HashUint64(*seedOverride + i) : desc.seed;
+    const std::uint64_t seed = seedOverride.has_value() ? HashUint64(*seedOverride + i) : desc.seed;
     rt.rng = ParticleRng(seed);
     rt.delayRemaining = std::max(0.0, desc.startDelay.evaluate(0.0, rt.rng.nextDouble()));
     rt.burstStates.resize(desc.emission.bursts.size());
@@ -347,12 +345,13 @@ void ParticleSystem::emitOneParticle(std::size_t runtimeEmitterIndex,
                                      const PendingSubSpawn* subSpawn) {
   EmitterRuntime& rt = emitterStates_[runtimeEmitterIndex];
   const EmitterDescription& desc = emitterDescription(runtimeEmitterIndex);
-  if (rt.liveCount >= desc.maxParticles || particles_.size() >= ParticleLimits::kMaxTotalParticles) {
+  if (rt.liveCount >= desc.maxParticles ||
+      particles_.size() >= ParticleLimits::kMaxTotalParticles) {
     return;
   }
 
-  const double cycleNorm = desc.duration > 0.0 ? std::clamp(rt.cycleTime / desc.duration, 0.0, 1.0)
-                                               : 0.0;
+  const double cycleNorm =
+      desc.duration > 0.0 ? std::clamp(rt.cycleTime / desc.duration, 0.0, 1.0) : 0.0;
   const double lifetime =
       std::max(1e-4, desc.startLifetime.evaluate(cycleNorm, rt.rng.nextDouble()));
   const double speed = desc.startSpeed.evaluate(cycleNorm, rt.rng.nextDouble());
@@ -410,16 +409,16 @@ void ParticleSystem::emitOneParticle(std::size_t runtimeEmitterIndex,
   p.size = std::max(0.0, p.baseSize * sizeMul);
 
   p.color = desc.colorOverLifetime.enabled
-                ? ParticleColor::Multiply(p.startColor,
-                                          desc.colorOverLifetime.gradient.evaluate(0.0, p.curveLerp))
+                ? ParticleColor::Multiply(
+                      p.startColor, desc.colorOverLifetime.gradient.evaluate(0.0, p.curveLerp))
                 : p.startColor;
 
   if (desc.textureSheet.enabled) {
     const std::uint32_t totalTiles = desc.textureSheet.tilesX * desc.textureSheet.tilesY;
     const double startFrac = desc.textureSheet.startFrame.evaluate(0.0, p.curveLerp);
     const double frameFrac = desc.textureSheet.frameOverTime.evaluate(0.0, p.curveLerp);
-    const double combined = std::fmod(std::max(0.0, startFrac + frameFrac * desc.textureSheet.cycles),
-                                      1.0);
+    const double combined =
+        std::fmod(std::max(0.0, startFrac + frameFrac * desc.textureSheet.cycles), 1.0);
     p.textureFrame =
         totalTiles > 0 ? std::min(totalTiles - 1, static_cast<std::uint32_t>(combined * totalTiles))
                        : 0;
@@ -438,7 +437,8 @@ void ParticleSystem::emitOneParticle(std::size_t runtimeEmitterIndex,
     trail.particleAlive = true;
     const double trailLife =
         std::max(1e-3, desc.trails.lifetime.evaluate(0.0, p.curveLerp) * p.lifetime);
-    trail.points.push_back(TrailVertex{.position = p.position, .age = 0.0, .maxLifetime = trailLife});
+    trail.points.push_back(
+        TrailVertex{.position = p.position, .age = 0.0, .maxLifetime = trailLife});
     trails_.push_back(std::move(trail));
   }
 
@@ -500,14 +500,15 @@ void ParticleSystem::updateEmitterEmission(std::size_t idx, double dt, double em
     if (leftover <= 0.0) {
       return;
     }
-    updateEmitterEmission(idx, leftover / std::max(desc.simulationSpeed, 1e-9), emitterDisplacement);
+    updateEmitterEmission(idx, leftover / std::max(desc.simulationSpeed, 1e-9),
+                          emitterDisplacement);
     return;
   }
 
   const double prevTime = rt.cycleTime;
   const double nextTime = prevTime + scaledDt;
-  const double cycleNorm = desc.duration > 0.0 ? std::clamp(prevTime / desc.duration, 0.0, 1.0)
-                                               : 0.0;
+  const double cycleNorm =
+      desc.duration > 0.0 ? std::clamp(prevTime / desc.duration, 0.0, 1.0) : 0.0;
 
   std::uint32_t toEmit = 0;
 
@@ -614,8 +615,9 @@ void ParticleSystem::updateParticles(double dt, std::vector<PendingSubSpawn>& su
 
       const double radialSpeed = desc.velocityOverLifetime.radial.evaluate(normAge, p.curveLerp);
       if (radialSpeed != 0.0) {
-        const Vector2d origin =
-            desc.space == SimulationSpace::World ? worldFromEmitter_.translation() : Vector2d::Zero();
+        const Vector2d origin = desc.space == SimulationSpace::World
+                                    ? worldFromEmitter_.translation()
+                                    : Vector2d::Zero();
         const Vector2d offset = p.position - origin;
         const double dist = offset.length();
         if (dist > 1e-9) {
@@ -630,8 +632,7 @@ void ParticleSystem::updateParticles(double dt, std::vector<PendingSubSpawn>& su
       const double speed = p.velocity.length();
       if (speed > maxSpeed && speed > 1e-9) {
         const double dampen = std::clamp(desc.limitVelocityOverLifetime.dampen, 0.0, 1.0);
-        const double factor =
-            dampen >= 1.0 ? 1.0 : (1.0 - std::pow(1.0 - dampen, scaledDt * 60.0));
+        const double factor = dampen >= 1.0 ? 1.0 : (1.0 - std::pow(1.0 - dampen, scaledDt * 60.0));
         const double newSpeed = speed - (speed - maxSpeed) * factor;
         p.velocity = p.velocity * (newSpeed / speed);
       }
@@ -645,8 +646,8 @@ void ParticleSystem::updateParticles(double dt, std::vector<PendingSubSpawn>& su
       const double nx = p.position.x * desc.noise.frequency + elapsedTime_ * desc.noise.scrollSpeed;
       const double ny = p.position.y * desc.noise.frequency + elapsedTime_ * desc.noise.scrollSpeed;
       const double sx = FractalNoise2D(nx, ny, desc.noise.octaves, desc.seed ^ 0xA5A5A5A5ULL);
-      const double sy = FractalNoise2D(nx + 37.1, ny + 91.7, desc.noise.octaves,
-                                       desc.seed ^ 0x5A5A5A5AULL);
+      const double sy =
+          FractalNoise2D(nx + 37.1, ny + 91.7, desc.noise.octaves, desc.seed ^ 0x5A5A5A5AULL);
       noiseOffset = Vector2d(sx, sy) * (strength * desc.noise.positionAmount * scaledDt);
       noiseRot = sx * strength * desc.noise.rotationAmount;
       noiseSize = sy * strength * desc.noise.sizeAmount;
@@ -655,8 +656,7 @@ void ParticleSystem::updateParticles(double dt, std::vector<PendingSubSpawn>& su
     p.position += (p.velocity + extraVelocity) * scaledDt + noiseOffset;
 
     if (desc.rotationOverLifetime.enabled) {
-      const double omega =
-          desc.rotationOverLifetime.angularVelocity.evaluate(normAge, p.curveLerp);
+      const double omega = desc.rotationOverLifetime.angularVelocity.evaluate(normAge, p.curveLerp);
       p.baseRotation += omega * scaledDt;
     }
     p.rotation = p.baseRotation + noiseRot;
@@ -667,9 +667,8 @@ void ParticleSystem::updateParticles(double dt, std::vector<PendingSubSpawn>& su
     p.size = std::max(0.0, p.baseSize * sizeMul + noiseSize);
 
     p.color = desc.colorOverLifetime.enabled
-                  ? ParticleColor::Multiply(
-                        p.startColor,
-                        desc.colorOverLifetime.gradient.evaluate(normAge, p.curveLerp))
+                  ? ParticleColor::Multiply(p.startColor, desc.colorOverLifetime.gradient.evaluate(
+                                                              normAge, p.curveLerp))
                   : p.startColor;
 
     if (desc.textureSheet.enabled) {
@@ -679,8 +678,7 @@ void ParticleSystem::updateParticles(double dt, std::vector<PendingSubSpawn>& su
         const double frameFrac = desc.textureSheet.frameOverTime.evaluate(normAge, p.curveLerp);
         const double raw = startFrac + frameFrac * desc.textureSheet.cycles;
         const double wrapped = raw - std::floor(raw);
-        p.textureFrame =
-            std::min(totalTiles - 1, static_cast<std::uint32_t>(wrapped * totalTiles));
+        p.textureFrame = std::min(totalTiles - 1, static_cast<std::uint32_t>(wrapped * totalTiles));
       }
     }
 

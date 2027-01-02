@@ -38,23 +38,23 @@ private:
 
 /// Live simulated state of one particle.
 struct ParticleInstance {
-  Vector2d position = Vector2d::Zero();   ///< Position in the emitter's simulation space.
-  Vector2d velocity = Vector2d::Zero();   ///< Velocity in the emitter's simulation space (units/s).
-  double age = 0.0;                       ///< Elapsed age in seconds.
-  double lifetime = 1.0;                  ///< Total lifetime in seconds.
-  double baseSize = 1.0;                  ///< Initial scale multiplier sampled at spawn.
-  double size = 1.0;                      ///< Current scale multiplier after over-lifetime curves.
-  double rotation = 0.0;                  ///< Current rotation in radians.
-  double baseRotation = 0.0;              ///< Accumulated rotation before noise modulation.
-  ParticleColor startColor;               ///< Initial color sampled at spawn.
-  ParticleColor color;                    ///< Current color after over-lifetime gradient.
-  double curveLerp = 0.0;                 ///< Per-particle random factor in `[0, 1]`.
-  double gravityMultiplier = 1.0;         ///< Per-particle gravity scale.
-  std::uint32_t textureFrame = 0;         ///< Active texture-sheet tile index.
-  std::size_t emitterIndex = 0;           ///< Runtime emitter index (root or sub-emitter).
-  std::uint32_t subEmitterDepth = 0;      ///< Recursion depth of sub-emitter spawning.
-  std::uint64_t id = 0;                   ///< Unique particle id within this system.
-  bool hasTrail = false;                  ///< Whether this particle records a ribbon trail.
+  Vector2d position = Vector2d::Zero();  ///< Position in the emitter's simulation space.
+  Vector2d velocity = Vector2d::Zero();  ///< Velocity in the emitter's simulation space (units/s).
+  double age = 0.0;                      ///< Elapsed age in seconds.
+  double lifetime = 1.0;                 ///< Total lifetime in seconds.
+  double baseSize = 1.0;                 ///< Initial scale multiplier sampled at spawn.
+  double size = 1.0;                     ///< Current scale multiplier after over-lifetime curves.
+  double rotation = 0.0;                 ///< Current rotation in radians.
+  double baseRotation = 0.0;             ///< Accumulated rotation before noise modulation.
+  ParticleColor startColor;              ///< Initial color sampled at spawn.
+  ParticleColor color;                   ///< Current color after over-lifetime gradient.
+  double curveLerp = 0.0;                ///< Per-particle random factor in `[0, 1]`.
+  double gravityMultiplier = 1.0;        ///< Per-particle gravity scale.
+  std::uint32_t textureFrame = 0;        ///< Active texture-sheet tile index.
+  std::size_t emitterIndex = 0;          ///< Runtime emitter index (root or sub-emitter).
+  std::uint32_t subEmitterDepth = 0;     ///< Recursion depth of sub-emitter spawning.
+  std::uint64_t id = 0;                  ///< Unique particle id within this system.
+  bool hasTrail = false;                 ///< Whether this particle records a ribbon trail.
 
   /// Normalized age in `[0, 1]`.
   [[nodiscard]] double normalizedAge() const {
@@ -71,14 +71,14 @@ struct TrailVertex {
 
 /// Active ribbon trail associated with a particle.
 struct ParticleTrail {
-  std::uint64_t particleId = 0;            ///< Owning particle id.
-  std::size_t emitterIndex = 0;            ///< Runtime emitter index.
-  double baseWidth = 1.0;                  ///< Owning particle's base size.
-  ParticleColor particleColor;             ///< Owning particle's latest color.
-  double particleNormalizedAge = 0.0;      ///< Owning particle's latest normalized age.
-  double curveLerp = 0.0;                  ///< Owning particle's curve blend factor.
-  bool particleAlive = true;               ///< Whether the owning particle is still alive.
-  std::vector<TrailVertex> points;         ///< Ordered vertices from oldest (tail) to newest (head).
+  std::uint64_t particleId = 0;        ///< Owning particle id.
+  std::size_t emitterIndex = 0;        ///< Runtime emitter index.
+  double baseWidth = 1.0;              ///< Owning particle's base size.
+  ParticleColor particleColor;         ///< Owning particle's latest color.
+  double particleNormalizedAge = 0.0;  ///< Owning particle's latest normalized age.
+  double curveLerp = 0.0;              ///< Owning particle's curve blend factor.
+  bool particleAlive = true;           ///< Whether the owning particle is still alive.
+  std::vector<TrailVertex> points;     ///< Ordered vertices from oldest (tail) to newest (head).
 };
 
 /// Deterministic, fixed-step particle system simulator.

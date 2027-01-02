@@ -70,9 +70,7 @@ Path BuildBuiltinParticlePath(BuiltinShapeKind shape, double baseRadius) {
   PathBuilder builder;
   switch (shape) {
     case BuiltinShapeKind::Circle: builder.addCircle(Vector2d::Zero(), r); break;
-    case BuiltinShapeKind::Square:
-      builder.addRect(Box2d(Vector2d(-r, -r), Vector2d(r, r)));
-      break;
+    case BuiltinShapeKind::Square: builder.addRect(Box2d(Vector2d(-r, -r), Vector2d(r, r))); break;
     case BuiltinShapeKind::Diamond:
       builder.moveTo(Vector2d(0.0, -r))
           .lineTo(Vector2d(r, 0.0))
@@ -84,8 +82,9 @@ Path BuildBuiltinParticlePath(BuiltinShapeKind shape, double baseRadius) {
       constexpr int kPoints = 5;
       const double innerR = r * 0.42;
       for (int i = 0; i < kPoints * 2; ++i) {
-        const double angle = -std::numbers::pi * 0.5 +
-                             static_cast<double>(i) * (std::numbers::pi / static_cast<double>(kPoints));
+        const double angle =
+            -std::numbers::pi * 0.5 +
+            static_cast<double>(i) * (std::numbers::pi / static_cast<double>(kPoints));
         const double rad = (i % 2 == 0) ? r : innerR;
         const Vector2d pt(std::cos(angle) * rad, std::sin(angle) * rad);
         if (i == 0) {
@@ -206,9 +205,9 @@ void DomParticleRenderer::sync(const ParticleSystem& system) {
       const ParticleInstance& p = allParticles[indices[slot]];
       svg::SVGUseElement& useEl = pool.usePool[slot];
       useEl.setTransform(ComputeWorldFromParticleTransform(system, p, desc));
-      const std::string style = std::format("display: inline; fill: {}; opacity: {:.4f};",
-                                            FormatRgbHex(p.color),
-                                            std::clamp(static_cast<double>(p.color.a), 0.0, 1.0));
+      const std::string style =
+          std::format("display: inline; fill: {}; opacity: {:.4f};", FormatRgbHex(p.color),
+                      std::clamp(static_cast<double>(p.color.a), 0.0, 1.0));
       useEl.setStyle(style);
     }
 
@@ -237,8 +236,8 @@ void DomParticleRenderer::sync(const ParticleSystem& system) {
 
     ParticleColor trailColor =
         desc.trails.colorOverLifetime.evaluate(trail.particleNormalizedAge, trail.curveLerp);
-    trailColor =
-        ParticleColor::Multiply(trailColor, desc.trails.colorOverTrail.evaluate(0.0, trail.curveLerp));
+    trailColor = ParticleColor::Multiply(trailColor,
+                                         desc.trails.colorOverTrail.evaluate(0.0, trail.curveLerp));
     if (desc.trails.inheritParticleColor) {
       trailColor = ParticleColor::Multiply(trailColor, trail.particleColor);
     }
@@ -336,8 +335,8 @@ void DirectParticleRenderer::drawTrailBatch(svg::RendererInterface& renderer,
     }
     ParticleColor trailColor =
         desc.trails.colorOverLifetime.evaluate(trail.particleNormalizedAge, trail.curveLerp);
-    trailColor =
-        ParticleColor::Multiply(trailColor, desc.trails.colorOverTrail.evaluate(0.0, trail.curveLerp));
+    trailColor = ParticleColor::Multiply(trailColor,
+                                         desc.trails.colorOverTrail.evaluate(0.0, trail.curveLerp));
     if (desc.trails.inheritParticleColor) {
       trailColor = ParticleColor::Multiply(trailColor, trail.particleColor);
     }
@@ -402,29 +401,31 @@ void DirectParticleRenderer::drawVectorBatch(svg::RendererInterface& renderer,
   }
 }
 
-void DirectParticleRenderer::drawSpriteBatch(svg::RendererInterface& renderer,
-                                             const ParticleSystem& system,
-                                             const EmitterDescription& desc,
-                                             const svg::ImageResource& sprite,
-                                             std::span<const std::size_t> particleIndices,
-                                             const Transform2d& canvasFromWorld,
-                                             const svg::RenderViewport& viewport) {
+void DirectParticleRenderer::drawSpriteBatch(
+    svg::RendererInterface& renderer, const ParticleSystem& system, const EmitterDescription& desc,
+    const svg::ImageResource& sprite, std::span<const std::size_t> particleIndices,
+    const Transform2d& canvasFromWorld, const svg::RenderViewport& viewport) {
   if (sprite.width <= 0 || sprite.height <= 0 || sprite.data.empty()) {
     return;
   }
-  const int dstW = std::max(1, static_cast<int>(std::ceil(viewport.size.x * viewport.devicePixelRatio)));
-  const int dstH = std::max(1, static_cast<int>(std::ceil(viewport.size.y * viewport.devicePixelRatio)));
+  const int dstW =
+      std::max(1, static_cast<int>(std::ceil(viewport.size.x * viewport.devicePixelRatio)));
+  const int dstH =
+      std::max(1, static_cast<int>(std::ceil(viewport.size.y * viewport.devicePixelRatio)));
   if (dstW > svg::kMaxImageDimension || dstH > svg::kMaxImageDimension) {
     return;
   }
 
   // INVARIANT: Batch all sprite particles for an emitter into one ImageResource blit so high
   // particle counts never exceed RendererDrawBudget::kMaximumImageDraws (128).
-  const std::size_t byteCount = static_cast<std::size_t>(dstW) * static_cast<std::size_t>(dstH) * 4u;
+  const std::size_t byteCount =
+      static_cast<std::size_t>(dstW) * static_cast<std::size_t>(dstH) * 4u;
   spriteScratchBuffer_.assign(byteCount, 0u);
 
-  const std::uint32_t tilesX = desc.textureSheet.enabled ? std::max(1u, desc.textureSheet.tilesX) : 1u;
-  const std::uint32_t tilesY = desc.textureSheet.enabled ? std::max(1u, desc.textureSheet.tilesY) : 1u;
+  const std::uint32_t tilesX =
+      desc.textureSheet.enabled ? std::max(1u, desc.textureSheet.tilesX) : 1u;
+  const std::uint32_t tilesY =
+      desc.textureSheet.enabled ? std::max(1u, desc.textureSheet.tilesY) : 1u;
   const double tileW = static_cast<double>(sprite.width) / static_cast<double>(tilesX);
   const double tileH = static_cast<double>(sprite.height) / static_cast<double>(tilesY);
   const double baseR = std::max(0.5, desc.visual.baseRadius);
@@ -465,8 +466,7 @@ void DirectParticleRenderer::drawSpriteBatch(svg::RendererInterface& renderer,
 
     for (int py = minY; py <= maxY; ++py) {
       for (int px = minX; px <= maxX; ++px) {
-        const Vector2d local =
-            particleFromPixel.transformPosition(Vector2d(px + 0.5, py + 0.5));
+        const Vector2d local = particleFromPixel.transformPosition(Vector2d(px + 0.5, py + 0.5));
         const double u = (local.x + baseR) / (2.0 * baseR);
         const double v = (local.y + baseR) / (2.0 * baseR);
         if (u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) {
@@ -491,10 +491,9 @@ void DirectParticleRenderer::drawSpriteBatch(svg::RendererInterface& renderer,
         const double srcB =
             (static_cast<double>(sprite.data[srcIdx + 2]) / 255.0) * static_cast<double>(p.color.b);
 
-        const std::size_t dstIdx =
-            (static_cast<std::size_t>(py) * static_cast<std::size_t>(dstW) +
-             static_cast<std::size_t>(px)) *
-            4u;
+        const std::size_t dstIdx = (static_cast<std::size_t>(py) * static_cast<std::size_t>(dstW) +
+                                    static_cast<std::size_t>(px)) *
+                                   4u;
         const double dstA = static_cast<double>(spriteScratchBuffer_[dstIdx + 3]) / 255.0;
         const double dstR = static_cast<double>(spriteScratchBuffer_[dstIdx + 0]) / 255.0;
         const double dstG = static_cast<double>(spriteScratchBuffer_[dstIdx + 1]) / 255.0;
@@ -580,7 +579,8 @@ void DirectParticleRenderer::draw(svg::RendererInterface& renderer, const Partic
       const svg::ImageResource* sprite =
           desc.visual.kind == VisualKind::Sprite ? findSpriteForEmitter(e) : nullptr;
       if (sprite != nullptr) {
-        drawSpriteBatch(renderer, system, desc, *sprite, indices, options.canvasFromWorld, viewport);
+        drawSpriteBatch(renderer, system, desc, *sprite, indices, options.canvasFromWorld,
+                        viewport);
       } else {
         drawVectorBatch(renderer, system, e, desc, indices, options.canvasFromWorld, viewBox);
       }

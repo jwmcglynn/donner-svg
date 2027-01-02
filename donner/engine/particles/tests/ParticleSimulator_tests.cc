@@ -1,10 +1,10 @@
+#include "donner/engine/particles/ParticleSimulator.h"
+
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <cmath>
 #include <numbers>
-
-#include "donner/engine/particles/ParticleSimulator.h"
 
 namespace donner::engine {
 namespace {
@@ -195,9 +195,8 @@ TEST(ParticleSimulatorTest, OverLifetimeModulesGravityLimitVelocityAndTextureShe
   e.rotationOverLifetime.enabled = true;
   e.rotationOverLifetime.angularVelocity = MinMaxCurve::Constant(std::numbers::pi);
   e.colorOverLifetime.enabled = true;
-  e.colorOverLifetime.gradient = MinMaxGradient::FromGradient(
-      ColorGradient::Linear(ParticleColor(1.0f, 1.0f, 1.0f, 1.0f),
-                            ParticleColor(1.0f, 0.0f, 0.0f, 0.0f)));
+  e.colorOverLifetime.gradient = MinMaxGradient::FromGradient(ColorGradient::Linear(
+      ParticleColor(1.0f, 1.0f, 1.0f, 1.0f), ParticleColor(1.0f, 0.0f, 0.0f, 0.0f)));
   e.textureSheet.enabled = true;
   e.textureSheet.tilesX = 2;
   e.textureSheet.tilesY = 2;

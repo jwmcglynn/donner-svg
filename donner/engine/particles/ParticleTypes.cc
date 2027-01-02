@@ -193,7 +193,8 @@ Expected<ParticleColor, ParticleError> ParticleColor::FromHex(std::string_view h
     const auto r = ParseHexDigit(digits[0]);
     const auto g = ParseHexDigit(digits[1]);
     const auto b = ParseHexDigit(digits[2]);
-    const std::optional<int> a = digits.size() == 4 ? ParseHexDigit(digits[3]) : std::optional<int>(15);
+    const std::optional<int> a =
+        digits.size() == 4 ? ParseHexDigit(digits[3]) : std::optional<int>(15);
     if (!r || !g || !b || !a) {
       return Unexpected(
           ParticleError{ParticleError::Code::InvalidSyntax, "Invalid hex digit in color"});
@@ -214,8 +215,8 @@ Expected<ParticleColor, ParticleError> ParticleColor::FromHex(std::string_view h
     }
     return FromRgba(css::RGBA(*r, *g, *b, *a));
   }
-  return Unexpected(
-      ParticleError{ParticleError::Code::InvalidSyntax, "Hex color must have 3, 4, 6, or 8 digits"});
+  return Unexpected(ParticleError{ParticleError::Code::InvalidSyntax,
+                                  "Hex color must have 3, 4, 6, or 8 digits"});
 }
 
 css::RGBA ParticleColor::toRgba() const {
@@ -266,9 +267,9 @@ double AnimationCurve::evaluate(double t) const {
     return keys.back().value;
   }
 
-  const auto it = std::upper_bound(
-      keys.begin(), keys.end(), clampedT,
-      [](double value, const CurveKeyframe& key) { return value < key.time; });
+  const auto it =
+      std::upper_bound(keys.begin(), keys.end(), clampedT,
+                       [](double value, const CurveKeyframe& key) { return value < key.time; });
   const std::size_t rightIndex = static_cast<std::size_t>(it - keys.begin());
   const CurveKeyframe& left = keys[rightIndex - 1];
   const CurveKeyframe& right = keys[rightIndex];
@@ -430,9 +431,9 @@ ParticleColor ColorGradient::evaluate(double t) const {
       out.g = colorKeys.back().g;
       out.b = colorKeys.back().b;
     } else {
-      const auto it = std::upper_bound(
-          colorKeys.begin(), colorKeys.end(), clampedT,
-          [](double value, const ColorKey& key) { return value < key.time; });
+      const auto it =
+          std::upper_bound(colorKeys.begin(), colorKeys.end(), clampedT,
+                           [](double value, const ColorKey& key) { return value < key.time; });
       const std::size_t idx = static_cast<std::size_t>(it - colorKeys.begin());
       const ColorKey& left = colorKeys[idx - 1];
       const ColorKey& right = colorKeys[idx];
@@ -450,9 +451,9 @@ ParticleColor ColorGradient::evaluate(double t) const {
     } else if (clampedT >= alphaKeys.back().time) {
       out.a = alphaKeys.back().alpha;
     } else {
-      const auto it = std::upper_bound(
-          alphaKeys.begin(), alphaKeys.end(), clampedT,
-          [](double value, const AlphaKey& key) { return value < key.time; });
+      const auto it =
+          std::upper_bound(alphaKeys.begin(), alphaKeys.end(), clampedT,
+                           [](double value, const AlphaKey& key) { return value < key.time; });
       const std::size_t idx = static_cast<std::size_t>(it - alphaKeys.begin());
       const AlphaKey& left = alphaKeys[idx - 1];
       const AlphaKey& right = alphaKeys[idx];
@@ -657,8 +658,9 @@ Expected<void, ParticleError> EmitterDescription::validate() const {
         ParticleError{ParticleError::Code::InvalidValue, "simulationSpeed must be non-negative"});
   }
   if (maxParticles > ParticleLimits::kMaxParticlesPerEmitter) {
-    return Unexpected(ParticleError{ParticleError::Code::LimitExceeded,
-                                    "maxParticles exceeds ParticleLimits::kMaxParticlesPerEmitter"});
+    return Unexpected(
+        ParticleError{ParticleError::Code::LimitExceeded,
+                      "maxParticles exceeds ParticleLimits::kMaxParticlesPerEmitter"});
   }
   if (!IsFinite(gravity.x) || !IsFinite(gravity.y) || !IsFinite(velocityScale) ||
       !IsFinite(lengthScale) || !IsFinite(visual.baseRadius) || visual.baseRadius <= 0.0) {
@@ -713,8 +715,8 @@ Expected<void, ParticleError> ParticleEffectDescription::validate() const {
                                     "Particle effect must contain at least one emitter"});
   }
   if (emitters.size() + subEmitters.size() > ParticleLimits::kMaxEmittersPerEffect) {
-    return Unexpected(ParticleError{ParticleError::Code::LimitExceeded,
-                                    "Effect exceeds maximum emitter count"});
+    return Unexpected(
+        ParticleError{ParticleError::Code::LimitExceeded, "Effect exceeds maximum emitter count"});
   }
   std::uint64_t totalBudget = 0;
   for (const EmitterDescription& emitter : emitters) {
@@ -738,14 +740,13 @@ Expected<void, ParticleError> ParticleEffectDescription::validate() const {
     for (const SubEmitterEntry& ref : owner.subEmitters) {
       if (ref.emitterIndex.has_value()) {
         if (*ref.emitterIndex >= subEmitters.size()) {
-          return Unexpected(ParticleError{ParticleError::Code::InvalidValue,
-                                          "Sub-emitter index out of range"});
+          return Unexpected(
+              ParticleError{ParticleError::Code::InvalidValue, "Sub-emitter index out of range"});
         }
       } else if (!ref.emitterName.empty()) {
-        const bool found = std::any_of(subEmitters.begin(), subEmitters.end(),
-                                       [&](const EmitterDescription& candidate) {
-                                         return candidate.name == ref.emitterName;
-                                       });
+        const bool found = std::any_of(
+            subEmitters.begin(), subEmitters.end(),
+            [&](const EmitterDescription& candidate) { return candidate.name == ref.emitterName; });
         if (!found) {
           return Unexpected(ParticleError{ParticleError::Code::InvalidValue,
                                           "Sub-emitter name not found: " + ref.emitterName});

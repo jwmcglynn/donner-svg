@@ -1,3 +1,5 @@
+#include "donner/engine/particles/ParticleRenderer.h"
+
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -6,7 +8,6 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/engine/particles/ParticlePreview.h"
-#include "donner/engine/particles/ParticleRenderer.h"
 #include "donner/engine/particles/ParticleSimulator.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"

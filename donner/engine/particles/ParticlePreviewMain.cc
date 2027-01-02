@@ -194,8 +194,8 @@ int main(int argc, char** argv) {
     }
   }
 
-  const auto result = WriteParticlePreviewStripPng(
-      effect, outputPath, options, loadedSvg.has_value() ? &(*loadedSvg) : nullptr);
+  const auto result = WriteParticlePreviewStripPng(effect, outputPath, options,
+                                                   loadedSvg.has_value() ? &(*loadedSvg) : nullptr);
   if (!result) {
     std::cerr << "Failed to render preview strip: " << result.error() << "\n";
     return 1;

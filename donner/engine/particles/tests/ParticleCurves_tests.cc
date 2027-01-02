@@ -26,8 +26,10 @@ TEST(ParticleCurvesTest, LinearCurveEvaluatesAndClamps) {
 TEST(ParticleCurvesTest, HermiteCubicCurveUsesTangents) {
   AnimationCurve curve;
   curve.keys = {
-      CurveKeyframe{.time = 0.0, .value = 1.0, .inTangent = -2.0, .outTangent = -2.0, .linear = false},
-      CurveKeyframe{.time = 1.0, .value = 0.0, .inTangent = 0.0, .outTangent = 0.0, .linear = false},
+      CurveKeyframe{
+          .time = 0.0, .value = 1.0, .inTangent = -2.0, .outTangent = -2.0, .linear = false},
+      CurveKeyframe{
+          .time = 1.0, .value = 0.0, .inTangent = 0.0, .outTangent = 0.0, .linear = false},
   };
   ASSERT_TRUE(curve.validate().has_value());
   EXPECT_THAT(curve.evaluate(0.0), DoubleNear(1.0, 1e-9));
@@ -113,8 +115,8 @@ TEST(ParticleCurvesTest, MinMaxGradientAllModes) {
   EXPECT_THAT(mid.b, FloatNear(0.5f, 1e-5f));
   EXPECT_THAT(mid.a, FloatNear(0.75f, 1e-5f));
 
-  const MinMaxGradient twoGrads = MinMaxGradient::BetweenGradients(
-      ColorGradient::Solid(red), ColorGradient::Solid(blue));
+  const MinMaxGradient twoGrads =
+      MinMaxGradient::BetweenGradients(ColorGradient::Solid(red), ColorGradient::Solid(blue));
   const ParticleColor blended = twoGrads.evaluate(0.25, 0.5);
   EXPECT_THAT(blended.r, FloatNear(0.5f, 1e-5f));
   EXPECT_THAT(blended.b, FloatNear(0.5f, 1e-5f));

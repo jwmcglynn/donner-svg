@@ -94,7 +94,8 @@ struct CurveKeyframe {
 
 /// Piecewise linear or cubic Hermite curve evaluated over `[0, 1]`.
 struct AnimationCurve {
-  std::vector<CurveKeyframe> keys;  ///< Keyframes sorted by non-decreasing \ref CurveKeyframe::time.
+  std::vector<CurveKeyframe>
+      keys;  ///< Keyframes sorted by non-decreasing \ref CurveKeyframe::time.
 
   /// Build a flat constant curve.
   static AnimationCurve Constant(double value);
@@ -168,8 +169,8 @@ struct ColorKey {
 
 /// Alpha stop in a \ref ColorGradient.
 struct AlphaKey {
-  double time = 0.0;    ///< Normalized time in `[0, 1]`.
-  float alpha = 1.0f;   ///< Alpha channel in `[0, 1]`.
+  double time = 0.0;   ///< Normalized time in `[0, 1]`.
+  float alpha = 1.0f;  ///< Alpha channel in `[0, 1]`.
 
   /// Equality comparison.
   bool operator==(const AlphaKey& other) const = default;
@@ -206,11 +207,11 @@ struct MinMaxGradient {
     TwoGradients,  ///< Random blend between \ref gradientMin and \ref gradientMax.
   };
 
-  Mode mode = Mode::Color;     ///< Active evaluation mode.
-  ParticleColor colorMin;      ///< Lower constant color bound.
-  ParticleColor colorMax;      ///< Constant color or upper bound.
-  ColorGradient gradientMin;   ///< Lower gradient bound.
-  ColorGradient gradientMax;   ///< Gradient or upper bound.
+  Mode mode = Mode::Color;    ///< Active evaluation mode.
+  ParticleColor colorMin;     ///< Lower constant color bound.
+  ParticleColor colorMax;     ///< Constant color or upper bound.
+  ColorGradient gradientMin;  ///< Lower gradient bound.
+  ColorGradient gradientMax;  ///< Gradient or upper bound.
 
   /// Constant solid color.
   static MinMaxGradient Solid(const ParticleColor& color);
@@ -261,9 +262,9 @@ enum class ShapeType : std::uint8_t {
   Point,       ///< Single point at the emitter origin.
   Circle,      ///< Filled disk of \ref ShapeModule::radius and \ref ShapeModule::arcDegrees.
   CircleEdge,  ///< Circumference of \ref ShapeModule::radius and \ref ShapeModule::arcDegrees.
-  Cone,        ///< 2D cone with base \ref ShapeModule::radius and opening \ref ShapeModule::angleDegrees.
-  Edge,        ///< Line segment of half-length \ref ShapeModule::radius along local X.
-  Box,         ///< Axis-aligned rectangle of \ref ShapeModule::boxSize centered at origin.
+  Cone,  ///< 2D cone with base \ref ShapeModule::radius and opening \ref ShapeModule::angleDegrees.
+  Edge,  ///< Line segment of half-length \ref ShapeModule::radius along local X.
+  Box,   ///< Axis-aligned rectangle of \ref ShapeModule::boxSize centered at origin.
 };
 
 /// Stream formatter for \ref ShapeType.
@@ -331,12 +332,12 @@ std::ostream& operator<<(std::ostream& os, VisualKind kind);
 
 /// Scheduled burst of particles within an emitter's duration.
 struct Burst {
-  double time = 0.0;              ///< Trigger time in seconds within the emitter cycle.
-  std::uint32_t minCount = 0;     ///< Minimum particles to emit.
-  std::uint32_t maxCount = 0;     ///< Maximum particles to emit.
-  std::uint32_t cycles = 1;       ///< Number of times to repeat (`0` means infinite while playing).
-  double interval = 0.01;         ///< Seconds between repeated cycles.
-  double probability = 1.0;       ///< Probability in `[0, 1]` that each cycle fires.
+  double time = 0.0;           ///< Trigger time in seconds within the emitter cycle.
+  std::uint32_t minCount = 0;  ///< Minimum particles to emit.
+  std::uint32_t maxCount = 0;  ///< Maximum particles to emit.
+  std::uint32_t cycles = 1;    ///< Number of times to repeat (`0` means infinite while playing).
+  double interval = 0.01;      ///< Seconds between repeated cycles.
+  double probability = 1.0;    ///< Probability in `[0, 1]` that each cycle fires.
 
   /// Equality comparison.
   bool operator==(const Burst& other) const = default;
@@ -344,10 +345,10 @@ struct Burst {
 
 /// Continuous and burst emission settings.
 struct EmissionModule {
-  bool enabled = true;                                         ///< Whether emission is active.
-  MinMaxCurve rateOverTime = MinMaxCurve::Constant(10.0);      ///< Particles per second.
-  MinMaxCurve rateOverDistance = MinMaxCurve::Constant(0.0);   ///< Particles per unit traveled.
-  std::vector<Burst> bursts;                                   ///< Timed burst table.
+  bool enabled = true;                                        ///< Whether emission is active.
+  MinMaxCurve rateOverTime = MinMaxCurve::Constant(10.0);     ///< Particles per second.
+  MinMaxCurve rateOverDistance = MinMaxCurve::Constant(0.0);  ///< Particles per unit traveled.
+  std::vector<Burst> bursts;                                  ///< Timed burst table.
 
   /// Equality comparison.
   bool operator==(const EmissionModule& other) const = default;
@@ -355,15 +356,15 @@ struct EmissionModule {
 
 /// Emission shape geometry and direction settings.
 struct ShapeModule {
-  bool enabled = true;                     ///< When false, emits from origin along +Y.
-  ShapeType type = ShapeType::Point;       ///< Emitter geometry.
-  double radius = 0.0;                     ///< Disk/ring/cone-base radius or edge half-width.
-  double angleDegrees = 25.0;              ///< Cone half-opening angle in degrees.
-  double arcDegrees = 360.0;               ///< Angular sector in degrees for circle/edge shapes.
-  double length = 0.0;                     ///< Cone length along emission axis.
-  Vector2d boxSize = Vector2d(1.0, 1.0);   ///< Width and height for \ref ShapeType::Box.
-  double randomDirectionAmount = 0.0;      ///< Blend factor in `[0, 1]` toward random direction.
-  bool alignToDirection = false;           ///< Orient initial rotation to velocity direction.
+  bool enabled = true;                    ///< When false, emits from origin along +Y.
+  ShapeType type = ShapeType::Point;      ///< Emitter geometry.
+  double radius = 0.0;                    ///< Disk/ring/cone-base radius or edge half-width.
+  double angleDegrees = 25.0;             ///< Cone half-opening angle in degrees.
+  double arcDegrees = 360.0;              ///< Angular sector in degrees for circle/edge shapes.
+  double length = 0.0;                    ///< Cone length along emission axis.
+  Vector2d boxSize = Vector2d(1.0, 1.0);  ///< Width and height for \ref ShapeType::Box.
+  double randomDirectionAmount = 0.0;     ///< Blend factor in `[0, 1]` toward random direction.
+  bool alignToDirection = false;          ///< Orient initial rotation to velocity direction.
 
   /// Equality comparison.
   bool operator==(const ShapeModule& other) const = default;
@@ -371,11 +372,11 @@ struct ShapeModule {
 
 /// Additional velocity applied over each particle's normalized lifetime.
 struct VelocityOverLifetimeModule {
-  bool enabled = false;                                 ///< Whether module is active.
-  SimulationSpace space = SimulationSpace::Local;       ///< Space of x/y components.
-  MinMaxCurve x = MinMaxCurve::Constant(0.0);           ///< X velocity offset (units/s).
-  MinMaxCurve y = MinMaxCurve::Constant(0.0);           ///< Y velocity offset (units/s).
-  MinMaxCurve radial = MinMaxCurve::Constant(0.0);      ///< Outward radial speed from emitter center.
+  bool enabled = false;                             ///< Whether module is active.
+  SimulationSpace space = SimulationSpace::Local;   ///< Space of x/y components.
+  MinMaxCurve x = MinMaxCurve::Constant(0.0);       ///< X velocity offset (units/s).
+  MinMaxCurve y = MinMaxCurve::Constant(0.0);       ///< Y velocity offset (units/s).
+  MinMaxCurve radial = MinMaxCurve::Constant(0.0);  ///< Outward radial speed from emitter center.
 
   /// Equality comparison.
   bool operator==(const VelocityOverLifetimeModule& other) const = default;
@@ -411,8 +412,8 @@ struct RotationOverLifetimeModule {
 
 /// Color multiplier gradient evaluated over particle lifetime.
 struct ColorOverLifetimeModule {
-  bool enabled = false;                                                    ///< Whether module is active.
-  MinMaxGradient gradient = MinMaxGradient::Solid(ParticleColor());        ///< Color multiplier.
+  bool enabled = false;                                              ///< Whether module is active.
+  MinMaxGradient gradient = MinMaxGradient::Solid(ParticleColor());  ///< Color multiplier.
 
   /// Equality comparison.
   bool operator==(const ColorOverLifetimeModule& other) const = default;
@@ -424,10 +425,10 @@ struct NoiseModule {
   MinMaxCurve strength = MinMaxCurve::Constant(0.0);  ///< Turbulence amplitude.
   double frequency = 1.0;                             ///< Spatial frequency.
   double scrollSpeed = 0.0;                           ///< Temporal scroll rate.
-  std::uint32_t octaves = 1;                          ///< Fractal octave count in `[1, kMaxNoiseOctaves]`.
-  double positionAmount = 1.0;                        ///< Position perturbation weight.
-  double rotationAmount = 0.0;                        ///< Rotation perturbation weight (rad).
-  double sizeAmount = 0.0;                            ///< Size perturbation weight.
+  std::uint32_t octaves = 1;    ///< Fractal octave count in `[1, kMaxNoiseOctaves]`.
+  double positionAmount = 1.0;  ///< Position perturbation weight.
+  double rotationAmount = 0.0;  ///< Rotation perturbation weight (rad).
+  double sizeAmount = 0.0;      ///< Size perturbation weight.
 
   /// Equality comparison.
   bool operator==(const NoiseModule& other) const = default;
@@ -435,12 +436,13 @@ struct NoiseModule {
 
 /// Flipbook sprite sheet animation over particle lifetime.
 struct TextureSheetModule {
-  bool enabled = false;                                                          ///< Whether module is active.
-  std::uint32_t tilesX = 1;                                                      ///< Columns in sprite grid.
-  std::uint32_t tilesY = 1;                                                      ///< Rows in sprite grid.
-  MinMaxCurve frameOverTime = MinMaxCurve::FromCurve(AnimationCurve::Linear(0.0, 1.0));  ///< Normalized frame progression.
-  MinMaxCurve startFrame = MinMaxCurve::Constant(0.0);                           ///< Initial frame offset in `[0, 1]`.
-  double cycles = 1.0;                                                           ///< Number of animation cycles per lifetime.
+  bool enabled = false;      ///< Whether module is active.
+  std::uint32_t tilesX = 1;  ///< Columns in sprite grid.
+  std::uint32_t tilesY = 1;  ///< Rows in sprite grid.
+  MinMaxCurve frameOverTime =
+      MinMaxCurve::FromCurve(AnimationCurve::Linear(0.0, 1.0));  ///< Normalized frame progression.
+  MinMaxCurve startFrame = MinMaxCurve::Constant(0.0);  ///< Initial frame offset in `[0, 1]`.
+  double cycles = 1.0;  ///< Number of animation cycles per lifetime.
 
   /// Equality comparison.
   bool operator==(const TextureSheetModule& other) const = default;
@@ -449,13 +451,13 @@ struct TextureSheetModule {
 /// Sub-emitter binding triggered by parent particle events.
 struct SubEmitterEntry {
   SubEmitterTrigger trigger = SubEmitterTrigger::Death;  ///< Trigger event.
-  std::string emitterName;                               ///< Target emitter name in \ref ParticleEffectDescription::subEmitters.
-  std::optional<std::size_t> emitterIndex;               ///< Optional direct index into subEmitters.
-  double emitProbability = 1.0;                          ///< Probability in `[0, 1]` to trigger.
-  bool inheritPosition = true;                           ///< Spawn at parent particle position.
-  bool inheritColor = false;                             ///< Multiply child color by parent color.
-  bool inheritSize = false;                              ///< Multiply child size by parent size.
-  std::uint32_t emitCount = 1;                           ///< Particles to emit per trigger.
+  std::string emitterName;  ///< Target emitter name in \ref ParticleEffectDescription::subEmitters.
+  std::optional<std::size_t> emitterIndex;  ///< Optional direct index into subEmitters.
+  double emitProbability = 1.0;             ///< Probability in `[0, 1]` to trigger.
+  bool inheritPosition = true;              ///< Spawn at parent particle position.
+  bool inheritColor = false;                ///< Multiply child color by parent color.
+  bool inheritSize = false;                 ///< Multiply child size by parent size.
+  std::uint32_t emitCount = 1;              ///< Particles to emit per trigger.
 
   /// Equality comparison.
   bool operator==(const SubEmitterEntry& other) const = default;
@@ -463,16 +465,20 @@ struct SubEmitterEntry {
 
 /// Ribbon trail settings recorded behind live particles.
 struct TrailsModule {
-  bool enabled = false;                                                     ///< Whether trails are active.
-  double ratio = 1.0;                                                       ///< Fraction in `[0, 1]` of particles receiving trails.
-  MinMaxCurve lifetime = MinMaxCurve::Constant(0.5);                        ///< Trail point lifetime as fraction of particle lifetime.
-  double minVertexDistance = 2.0;                                           ///< Minimum distance before recording a new vertex.
-  MinMaxCurve widthOverTrail = MinMaxCurve::Constant(1.0);                  ///< Width multiplier along trail `[0=head, 1=tail]`.
-  MinMaxGradient colorOverLifetime = MinMaxGradient::Solid(ParticleColor());///< Color over particle lifetime.
-  MinMaxGradient colorOverTrail = MinMaxGradient::Solid(ParticleColor());   ///< Color along trail `[0=head, 1=tail]`.
-  bool inheritParticleColor = true;                                         ///< Multiply trail color by particle color.
-  bool dieWithParticles = true;                                             ///< Clear trail when its owning particle dies.
-  std::uint32_t maxPointsPerParticle = 32;                                  ///< Max vertices per trail.
+  bool enabled = false;  ///< Whether trails are active.
+  double ratio = 1.0;    ///< Fraction in `[0, 1]` of particles receiving trails.
+  MinMaxCurve lifetime =
+      MinMaxCurve::Constant(0.5);  ///< Trail point lifetime as fraction of particle lifetime.
+  double minVertexDistance = 2.0;  ///< Minimum distance before recording a new vertex.
+  MinMaxCurve widthOverTrail =
+      MinMaxCurve::Constant(1.0);  ///< Width multiplier along trail `[0=head, 1=tail]`.
+  MinMaxGradient colorOverLifetime =
+      MinMaxGradient::Solid(ParticleColor());  ///< Color over particle lifetime.
+  MinMaxGradient colorOverTrail =
+      MinMaxGradient::Solid(ParticleColor());  ///< Color along trail `[0=head, 1=tail]`.
+  bool inheritParticleColor = true;            ///< Multiply trail color by particle color.
+  bool dieWithParticles = true;                ///< Clear trail when its owning particle dies.
+  std::uint32_t maxPointsPerParticle = 32;     ///< Max vertices per trail.
 
   /// Equality comparison.
   bool operator==(const TrailsModule& other) const = default;
@@ -480,12 +486,13 @@ struct TrailsModule {
 
 /// Visual representation for particles produced by an emitter.
 struct VisualDescription {
-  VisualKind kind = VisualKind::BuiltinShape;            ///< Visual source kind.
-  BuiltinShapeKind builtinShape = BuiltinShapeKind::Circle;  ///< Shape used when \ref kind is \ref VisualKind::BuiltinShape.
-  std::string svgHref;                                   ///< `#id` reference for \ref VisualKind::SvgElementRef.
-  std::string svgPathData;                               ///< SVG path `d` string for \ref VisualKind::SvgPath.
-  std::string spritePath;                                ///< Optional image path for \ref VisualKind::Sprite.
-  double baseRadius = 4.0;                               ///< Base visual radius in SVG user units at size 1.0.
+  VisualKind kind = VisualKind::BuiltinShape;  ///< Visual source kind.
+  BuiltinShapeKind builtinShape =
+      BuiltinShapeKind::Circle;  ///< Shape used when \ref kind is \ref VisualKind::BuiltinShape.
+  std::string svgHref;           ///< `#id` reference for \ref VisualKind::SvgElementRef.
+  std::string svgPathData;       ///< SVG path `d` string for \ref VisualKind::SvgPath.
+  std::string spritePath;        ///< Optional image path for \ref VisualKind::Sprite.
+  double baseRadius = 4.0;       ///< Base visual radius in SVG user units at size 1.0.
 
   /// Equality comparison.
   bool operator==(const VisualDescription& other) const = default;
@@ -493,43 +500,46 @@ struct VisualDescription {
 
 /// Full configuration of a single particle emitter.
 struct EmitterDescription {
-  std::string name;                                              ///< Optional emitter identifier.
-  double duration = 5.0;                                         ///< Emitter cycle length in seconds.
-  bool loop = true;                                              ///< Restart cycle automatically after \ref duration.
-  bool prewarm = false;                                          ///< Simulate one full cycle on start when \ref loop is true.
-  bool playOnAwake = true;                                       ///< Start playing automatically when created.
-  double simulationSpeed = 1.0;                                  ///< Time multiplier for simulation.
-  MinMaxCurve startDelay = MinMaxCurve::Constant(0.0);           ///< Start delay in seconds.
-  MinMaxCurve startLifetime = MinMaxCurve::Constant(1.0);        ///< Initial particle lifetime in seconds.
-  MinMaxCurve startSpeed = MinMaxCurve::Constant(50.0);          ///< Initial particle speed in units/s.
-  MinMaxCurve startSize = MinMaxCurve::Constant(1.0);            ///< Initial particle scale multiplier.
-  MinMaxCurve startRotation = MinMaxCurve::Constant(0.0);        ///< Initial particle rotation in radians.
+  std::string name;              ///< Optional emitter identifier.
+  double duration = 5.0;         ///< Emitter cycle length in seconds.
+  bool loop = true;              ///< Restart cycle automatically after \ref duration.
+  bool prewarm = false;          ///< Simulate one full cycle on start when \ref loop is true.
+  bool playOnAwake = true;       ///< Start playing automatically when created.
+  double simulationSpeed = 1.0;  ///< Time multiplier for simulation.
+  MinMaxCurve startDelay = MinMaxCurve::Constant(0.0);  ///< Start delay in seconds.
+  MinMaxCurve startLifetime =
+      MinMaxCurve::Constant(1.0);                        ///< Initial particle lifetime in seconds.
+  MinMaxCurve startSpeed = MinMaxCurve::Constant(50.0);  ///< Initial particle speed in units/s.
+  MinMaxCurve startSize = MinMaxCurve::Constant(1.0);    ///< Initial particle scale multiplier.
+  MinMaxCurve startRotation =
+      MinMaxCurve::Constant(0.0);  ///< Initial particle rotation in radians.
   MinMaxGradient startColor = MinMaxGradient::Solid(ParticleColor());  ///< Initial particle color.
-  Vector2d gravity = Vector2d(0.0, 0.0);                         ///< Gravity acceleration vector (units/s^2).
-  MinMaxCurve gravityModifier = MinMaxCurve::Constant(1.0);      ///< Multiplier on \ref gravity.
-  SimulationSpace space = SimulationSpace::World;                ///< World or local simulation space.
-  ScalingMode scalingMode = ScalingMode::Hierarchy;              ///< Emitter transform scaling policy.
-  std::uint32_t maxParticles = 1000;                             ///< Maximum live particles for this emitter.
-  std::uint64_t seed = 1;                                        ///< Deterministic PRNG seed.
+  Vector2d gravity = Vector2d(0.0, 0.0);  ///< Gravity acceleration vector (units/s^2).
+  MinMaxCurve gravityModifier = MinMaxCurve::Constant(1.0);  ///< Multiplier on \ref gravity.
+  SimulationSpace space = SimulationSpace::World;            ///< World or local simulation space.
+  ScalingMode scalingMode = ScalingMode::Hierarchy;          ///< Emitter transform scaling policy.
+  std::uint32_t maxParticles = 1000;  ///< Maximum live particles for this emitter.
+  std::uint64_t seed = 1;             ///< Deterministic PRNG seed.
 
-  EmissionModule emission;                                       ///< Rate and burst emission settings.
-  ShapeModule shape;                                             ///< Emission region settings.
-  VelocityOverLifetimeModule velocityOverLifetime;               ///< Velocity modulation over lifetime.
-  LimitVelocityOverLifetimeModule limitVelocityOverLifetime;     ///< Speed cap and damping over lifetime.
-  SizeOverLifetimeModule sizeOverLifetime;                       ///< Size curve over lifetime.
-  RotationOverLifetimeModule rotationOverLifetime;               ///< Angular velocity over lifetime.
-  ColorOverLifetimeModule colorOverLifetime;                     ///< Color gradient over lifetime.
-  NoiseModule noise;                                             ///< Procedural turbulence settings.
-  TextureSheetModule textureSheet;                               ///< Flipbook texture sheet settings.
-  std::vector<SubEmitterEntry> subEmitters;                      ///< Sub-emitter bindings.
-  TrailsModule trails;                                           ///< Ribbon trail settings.
+  EmissionModule emission;                          ///< Rate and burst emission settings.
+  ShapeModule shape;                                ///< Emission region settings.
+  VelocityOverLifetimeModule velocityOverLifetime;  ///< Velocity modulation over lifetime.
+  LimitVelocityOverLifetimeModule
+      limitVelocityOverLifetime;                    ///< Speed cap and damping over lifetime.
+  SizeOverLifetimeModule sizeOverLifetime;          ///< Size curve over lifetime.
+  RotationOverLifetimeModule rotationOverLifetime;  ///< Angular velocity over lifetime.
+  ColorOverLifetimeModule colorOverLifetime;        ///< Color gradient over lifetime.
+  NoiseModule noise;                                ///< Procedural turbulence settings.
+  TextureSheetModule textureSheet;                  ///< Flipbook texture sheet settings.
+  std::vector<SubEmitterEntry> subEmitters;         ///< Sub-emitter bindings.
+  TrailsModule trails;                              ///< Ribbon trail settings.
 
-  RenderMode renderMode = RenderMode::Billboard;                 ///< Billboard or stretched billboard.
-  double velocityScale = 0.0;                                    ///< Velocity stretch factor for stretched billboards.
-  double lengthScale = 1.0;                                      ///< Base length multiplier for stretched billboards.
-  BlendMode blendMode = BlendMode::Normal;                       ///< Normal or additive blending.
-  SortMode sortMode = SortMode::None;                            ///< Particle draw sort order.
-  VisualDescription visual;                                      ///< Visual shape or sprite description.
+  RenderMode renderMode = RenderMode::Billboard;  ///< Billboard or stretched billboard.
+  double velocityScale = 0.0;               ///< Velocity stretch factor for stretched billboards.
+  double lengthScale = 1.0;                 ///< Base length multiplier for stretched billboards.
+  BlendMode blendMode = BlendMode::Normal;  ///< Normal or additive blending.
+  SortMode sortMode = SortMode::None;       ///< Particle draw sort order.
+  VisualDescription visual;                 ///< Visual shape or sprite description.
 
   /// Validate every field and module against \ref ParticleLimits and finiteness rules.
   [[nodiscard]] Expected<void, ParticleError> validate() const;
@@ -540,8 +550,9 @@ struct EmitterDescription {
 
 /// Complete particle effect composed of one or more root emitters and optional sub-emitters.
 struct ParticleEffectDescription {
-  std::vector<EmitterDescription> emitters;     ///< Root emitters played together.
-  std::vector<EmitterDescription> subEmitters;  ///< Sub-emitter definitions referenced by name or index.
+  std::vector<EmitterDescription> emitters;  ///< Root emitters played together.
+  std::vector<EmitterDescription>
+      subEmitters;  ///< Sub-emitter definitions referenced by name or index.
 
   /// Convenience builder for a single-emitter effect.
   static ParticleEffectDescription FromEmitter(EmitterDescription emitter);

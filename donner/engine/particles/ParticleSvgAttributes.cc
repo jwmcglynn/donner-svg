@@ -14,8 +14,8 @@ namespace donner::engine {
 namespace {
 
 std::string_view Trim(std::string_view s) {
-  while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' ||
-                        s.front() == '\n')) {
+  while (!s.empty() &&
+         (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' || s.front() == '\n')) {
     s.remove_prefix(1);
   }
   while (!s.empty() &&
@@ -28,15 +28,15 @@ std::string_view Trim(std::string_view s) {
 Expected<double, ParticleError> ParseDouble(std::string_view text, std::string_view field) {
   const std::string_view trimmed = Trim(text);
   if (trimmed.empty()) {
-    return Unexpected(
-        ParticleError{ParticleError::Code::InvalidSyntax, "Empty number for " + std::string(field)});
+    return Unexpected(ParticleError{ParticleError::Code::InvalidSyntax,
+                                    "Empty number for " + std::string(field)});
   }
   std::string copy(trimmed);
   char* endPtr = nullptr;
   const double value = std::strtod(copy.c_str(), &endPtr);
   if (endPtr != copy.c_str() + copy.size() || !std::isfinite(value)) {
-    return Unexpected(
-        ParticleError{ParticleError::Code::InvalidValue, "Invalid number for " + std::string(field)});
+    return Unexpected(ParticleError{ParticleError::Code::InvalidValue,
+                                    "Invalid number for " + std::string(field)});
   }
   return value;
 }
@@ -428,8 +428,8 @@ Expected<void, ParticleError> ParseModuleAttrs(const svg::SVGElement& element,
   if (auto v = GetNamespacedAttr(element, prefix, "texture-sheet")) {
     const auto parts = Split(*v, 'x');
     if (parts.size() != 2) {
-      return Unexpected(
-          ParticleError{ParticleError::Code::InvalidSyntax, "texture-sheet must be 'tilesXxtilesY'"});
+      return Unexpected(ParticleError{ParticleError::Code::InvalidSyntax,
+                                      "texture-sheet must be 'tilesXxtilesY'"});
     }
     auto tx = ParseUint32(parts[0], "texture-sheet.tilesX");
     auto ty = ParseUint32(parts[1], "texture-sheet.tilesY");

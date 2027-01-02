@@ -21,21 +21,21 @@ enum class PreviewRenderMode : std::uint8_t {
 
 /// Configuration for rendering a particle effect as a horizontal row of PNG frames.
 struct ParticlePreviewOptions {
-  std::uint32_t frameCount = 8;                      ///< Number of frames stitched side by side.
-  std::uint32_t frameWidth = 128;                    ///< Width of each frame, in pixels.
-  std::uint32_t frameHeight = 128;                   ///< Height of each frame, in pixels.
-  double durationSeconds = 1.0;                      ///< Total time span sampled across frames.
-  double fixedTimestep = 1.0 / 60.0;                 ///< Fixed simulation step size, in seconds.
-  std::optional<std::uint64_t> seedOverride;         ///< Optional deterministic seed override.
+  std::uint32_t frameCount = 8;               ///< Number of frames stitched side by side.
+  std::uint32_t frameWidth = 128;             ///< Width of each frame, in pixels.
+  std::uint32_t frameHeight = 128;            ///< Height of each frame, in pixels.
+  double durationSeconds = 1.0;               ///< Total time span sampled across frames.
+  double fixedTimestep = 1.0 / 60.0;          ///< Fixed simulation step size, in seconds.
+  std::optional<std::uint64_t> seedOverride;  ///< Optional deterministic seed override.
   PreviewRenderMode renderMode = PreviewRenderMode::Direct;  ///< Direct or DOM rendering path.
   css::RGBA backgroundColor = css::RGBA(18, 20, 28, 255);    ///< Frame background fill color.
 };
 
 /// Horizontal strip of rendered RGBA frames.
 struct ParticlePreviewStrip {
-  std::uint32_t width = 0;            ///< Total strip width (`frameCount * frameWidth`).
-  std::uint32_t height = 0;           ///< Strip height (`frameHeight`).
-  std::vector<std::uint8_t> rgba;     ///< Tightly packed unpremultiplied RGBA8 pixels.
+  std::uint32_t width = 0;         ///< Total strip width (`frameCount * frameWidth`).
+  std::uint32_t height = 0;        ///< Strip height (`frameHeight`).
+  std::vector<std::uint8_t> rgba;  ///< Tightly packed unpremultiplied RGBA8 pixels.
 };
 
 /**

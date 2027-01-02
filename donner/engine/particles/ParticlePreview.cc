@@ -28,8 +28,8 @@ Expected<void, ParticleError> ValidatePreviewOptions(const ParticlePreviewOption
     return Unexpected(ParticleError{ParticleError::Code::LimitExceeded,
                                     "Preview frame dimensions exceed limits"});
   }
-  const std::uint64_t totalWidth =
-      static_cast<std::uint64_t>(options.frameCount) * static_cast<std::uint64_t>(options.frameWidth);
+  const std::uint64_t totalWidth = static_cast<std::uint64_t>(options.frameCount) *
+                                   static_cast<std::uint64_t>(options.frameWidth);
   if (totalWidth > ParticleLimits::kMaxPreviewStripWidth) {
     return Unexpected(ParticleError{ParticleError::Code::LimitExceeded,
                                     "Preview strip total width exceeds kMaxPreviewStripWidth"});
@@ -55,7 +55,8 @@ void CopyFrameIntoStrip(const svg::RendererBitmap& bitmap, std::uint32_t frameIn
   const std::size_t dstOffsetX = static_cast<std::size_t>(frameIndex) * frameWidth;
 
   for (std::uint32_t y = 0; y < copyH; ++y) {
-    const std::uint8_t* srcRow = bitmap.pixels.data() + static_cast<std::size_t>(y) * bitmap.rowBytes;
+    const std::uint8_t* srcRow =
+        bitmap.pixels.data() + static_cast<std::size_t>(y) * bitmap.rowBytes;
     std::uint8_t* dstRow =
         strip.rgba.data() + (static_cast<std::size_t>(y) * strip.width + dstOffsetX) * 4u;
     std::memcpy(dstRow, srcRow, static_cast<std::size_t>(copyW) * 4u);
@@ -75,9 +76,8 @@ ParticleEffectDescription MakeDefaultPreviewEffect() {
   emitter.startSpeed = MinMaxCurve::Between(35.0, 95.0);
   emitter.startSize = MinMaxCurve::Between(0.7, 1.4);
   emitter.startRotation = MinMaxCurve::Between(0.0, 6.2831853);
-  emitter.startColor =
-      MinMaxGradient::Between(ParticleColor(1.0f, 0.9f, 0.35f, 1.0f),
-                              ParticleColor(1.0f, 0.45f, 0.15f, 1.0f));
+  emitter.startColor = MinMaxGradient::Between(ParticleColor(1.0f, 0.9f, 0.35f, 1.0f),
+                                               ParticleColor(1.0f, 0.45f, 0.15f, 1.0f));
   emitter.gravity = Vector2d(0.0, 120.0);
   emitter.emission.rateOverTime = MinMaxCurve::Constant(24.0);
   emitter.emission.bursts.push_back(Burst{.time = 0.0, .minCount = 24, .maxCount = 24});
@@ -86,9 +86,8 @@ ParticleEffectDescription MakeDefaultPreviewEffect() {
   emitter.sizeOverLifetime.enabled = true;
   emitter.sizeOverLifetime.curve = MinMaxCurve::FromCurve(AnimationCurve::Linear(1.0, 0.15));
   emitter.colorOverLifetime.enabled = true;
-  emitter.colorOverLifetime.gradient = MinMaxGradient::FromGradient(
-      ColorGradient::Linear(ParticleColor(1.0f, 1.0f, 1.0f, 1.0f),
-                            ParticleColor(0.95f, 0.25f, 0.1f, 0.0f)));
+  emitter.colorOverLifetime.gradient = MinMaxGradient::FromGradient(ColorGradient::Linear(
+      ParticleColor(1.0f, 1.0f, 1.0f, 1.0f), ParticleColor(0.95f, 0.25f, 0.1f, 0.0f)));
   emitter.rotationOverLifetime.enabled = true;
   emitter.rotationOverLifetime.angularVelocity = MinMaxCurve::Between(-3.0, 3.0);
   emitter.blendMode = BlendMode::Additive;
@@ -121,9 +120,8 @@ Expected<ParticlePreviewStrip, ParticleError> RenderParticlePreviewStrip(
   ParticlePreviewStrip strip;
   strip.width = options.frameCount * options.frameWidth;
   strip.height = options.frameHeight;
-  strip.rgba.assign(static_cast<std::size_t>(strip.width) * static_cast<std::size_t>(strip.height) *
-                        4u,
-                    0u);
+  strip.rgba.assign(
+      static_cast<std::size_t>(strip.width) * static_cast<std::size_t>(strip.height) * 4u, 0u);
 
   svg::Renderer renderer;
   const svg::RenderViewport viewport{
@@ -152,9 +150,9 @@ Expected<ParticlePreviewStrip, ParticleError> RenderParticlePreviewStrip(
     directRenderer.setSourceDocument(sourceDocument);
   }
 
-  const double interval = options.frameCount > 1
-                              ? options.durationSeconds / static_cast<double>(options.frameCount - 1)
-                              : options.durationSeconds;
+  const double interval =
+      options.frameCount > 1 ? options.durationSeconds / static_cast<double>(options.frameCount - 1)
+                             : options.durationSeconds;
 
   for (std::uint32_t frame = 0; frame < options.frameCount; ++frame) {
     const double targetTime =
@@ -181,17 +179,18 @@ Expected<ParticlePreviewStrip, ParticleError> RenderParticlePreviewStrip(
   return strip;
 }
 
-Expected<void, ParticleError> WriteParticlePreviewStripPng(
-    const ParticleEffectDescription& effect, const std::string& outputPngPath,
-    const ParticlePreviewOptions& options, const svg::SVGDocument* sourceDocument) {
+Expected<void, ParticleError> WriteParticlePreviewStripPng(const ParticleEffectDescription& effect,
+                                                           const std::string& outputPngPath,
+                                                           const ParticlePreviewOptions& options,
+                                                           const svg::SVGDocument* sourceDocument) {
   Expected<ParticlePreviewStrip, ParticleError> strip =
       RenderParticlePreviewStrip(effect, options, sourceDocument);
   if (!strip) {
     return Unexpected(strip.error());
   }
-  const bool ok = svg::RendererImageIO::writeRgbaPixelsToPngFile(
-      outputPngPath.c_str(), strip->rgba, static_cast<int>(strip->width),
-      static_cast<int>(strip->height));
+  const bool ok = svg::RendererImageIO::writeRgbaPixelsToPngFile(outputPngPath.c_str(), strip->rgba,
+                                                                 static_cast<int>(strip->width),
+                                                                 static_cast<int>(strip->height));
   if (!ok) {
     return Unexpected(ParticleError{ParticleError::Code::IoError,
                                     "Failed to write preview PNG: " + outputPngPath});

@@ -369,13 +369,13 @@ private:
                 return Unexpected(MakeError(ParticleError::Code::InvalidSyntax,
                                             "Invalid low UTF-16 surrogate", pos_));
               }
-              const std::uint32_t cp =
-                  0x10000u + ((static_cast<std::uint32_t>(*codeUnit) - 0xD800u) << 10) +
-                  (static_cast<std::uint32_t>(*low) - 0xDC00u);
+              const std::uint32_t cp = 0x10000u +
+                                       ((static_cast<std::uint32_t>(*codeUnit) - 0xD800u) << 10) +
+                                       (static_cast<std::uint32_t>(*low) - 0xDC00u);
               AppendUtf8(out, cp);
             } else if (*codeUnit >= 0xDC00u && *codeUnit <= 0xDFFFu) {
-              return Unexpected(MakeError(ParticleError::Code::InvalidSyntax,
-                                          "Lone low UTF-16 surrogate", pos_));
+              return Unexpected(
+                  MakeError(ParticleError::Code::InvalidSyntax, "Lone low UTF-16 surrogate", pos_));
             } else {
               AppendUtf8(out, *codeUnit);
             }
@@ -487,8 +487,7 @@ private:
       pos_ += 4;
       return JsonValue{};
     }
-    return Unexpected(
-        MakeError(ParticleError::Code::InvalidSyntax, "Unexpected JSON token", pos_));
+    return Unexpected(MakeError(ParticleError::Code::InvalidSyntax, "Unexpected JSON token", pos_));
   }
 
   std::string_view input_;
@@ -707,8 +706,7 @@ Expected<MinMaxCurve, ParticleError> ParseMinMaxCurveJson(const JsonValue& v) {
   if (const JsonValue* minC = v.find("minCurve"); minC != nullptr) {
     const JsonValue* maxC = v.find("maxCurve");
     if (!maxC) {
-      return Unexpected(
-          MakeError(ParticleError::Code::InvalidValue, "minCurve requires maxCurve"));
+      return Unexpected(MakeError(ParticleError::Code::InvalidValue, "minCurve requires maxCurve"));
     }
     auto cMin = ParseAnimationCurveJson(*minC);
     auto cMax = ParseAnimationCurveJson(*maxC);
@@ -755,8 +753,8 @@ Expected<MinMaxCurve, ParticleError> ParseMinMaxCurveJson(const JsonValue& v) {
 
 Expected<ColorGradient, ParticleError> ParseColorGradientJson(const JsonValue& v) {
   if (!v.isObject() && !v.isArray()) {
-    return Unexpected(
-        MakeError(ParticleError::Code::InvalidValue, "ColorGradient must be object or stops array"));
+    return Unexpected(MakeError(ParticleError::Code::InvalidValue,
+                                "ColorGradient must be object or stops array"));
   }
   ColorGradient grad;
   const JsonValue* stops = v.isArray() ? &v : v.find("stops");
@@ -867,8 +865,7 @@ Expected<MinMaxGradient, ParticleError> ParseMinMaxGradientJson(const JsonValue&
     return MinMaxGradient::Solid(*c);
   }
   if (!v.isObject()) {
-    return Unexpected(
-        MakeError(ParticleError::Code::InvalidValue, "Invalid MinMaxGradient value"));
+    return Unexpected(MakeError(ParticleError::Code::InvalidValue, "Invalid MinMaxGradient value"));
   }
   if (const JsonValue* minG = v.find("minGradient")) {
     const JsonValue* maxG = v.find("maxGradient");
@@ -1024,7 +1021,8 @@ Expected<void, ParticleError> ParseShapeJson(const JsonValue& v, ShapeModule& sh
     return {};
   }
   if (!v.isObject()) {
-    return Unexpected(MakeError(ParticleError::Code::InvalidValue, "shape must be string or object"));
+    return Unexpected(
+        MakeError(ParticleError::Code::InvalidValue, "shape must be string or object"));
   }
   if (const JsonValue* en = v.find("enabled")) {
     auto b = ExpectBool(*en, "shape.enabled");
