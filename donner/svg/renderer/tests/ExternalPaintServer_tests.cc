@@ -1122,20 +1122,19 @@ TEST_P(ExternalPaintServerFeImageUseTests, ReachesAUseThatOnlyFeImageDraws) {
   }
 }
 
-/// A filter loads the file only when a drawn element uses it. It can also be used by what another
-/// `<feImage>` draws.
-TEST(ExternalPaintServerFileTests, OnlyAUsedFilterRequestsThePaintOfItsFeImage) {
-  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
-    GTEST_SKIP() << "Filter effects are not available";
-  }
+using LabeledContent = std::pair<std::string, std::string>;
+
+/// What the `<feImage>` of the filter `outer` can draw. All of it uses the rectangle `r`, directly
+/// or in an `<feImage>` of the filter `inner`.
+std::vector<LabeledContent> UsedFilterTargets() {
   const std::string size = " width=\"32\" height=\"32\"";
   const std::string space = "Units=\"userSpaceOnUse\"" + size;
   const std::string filtered = "<rect" + size + " filter=\"url(#inner)\"/>";
-  const std::pair<std::string_view, std::string> targets[] = {
-      {"painted element", "<use id=\"s\" href=\"#r\"/>"},
-      {"element with a filter", "<g id=\"s\">" + filtered + "</g>"},
-      {"use of it", "<g id=\"k\">" + filtered + "</g><use id=\"s\" href=\"#k\"/>"},
-      {"use with a filter",
+  return {
+      {"painted_element", "<use id=\"s\" href=\"#r\"/>"},
+      {"element_with_a_filter", "<g id=\"s\">" + filtered + "</g>"},
+      {"use_of_it", "<g id=\"k\">" + filtered + "</g><use id=\"s\" href=\"#k\"/>"},
+      {"use_with_a_filter",
        "<circle id=\"k\" r=\"9\"/><use id=\"s\" href=\"#k\" filter=\"url(#inner)\"/>"},
       {"mask", "<mask id=\"k\" mask" + space + ">" + filtered + "</mask><rect id=\"s\"" + size +
                    " mask=\"url(#k)\"/>"},
@@ -1146,7 +1145,24 @@ TEST(ExternalPaintServerFileTests, OnlyAUsedFilterRequestsThePaintOfItsFeImage) 
        "markerHeight=\"32\">" +
            filtered + "</marker><path id=\"s\" d=\"M0 0H9\" marker-start=\"url(#k)\"/>"},
   };
-  const auto content = [&](const std::string& target, std::string_view paint) {
+}
+
+class ExternalPaintServerUsedFilterTests : public testing::TestWithParam<LabeledContent> {};
+
+INSTANTIATE_TEST_SUITE_P(Targets, ExternalPaintServerUsedFilterTests,
+                         testing::ValuesIn(UsedFilterTargets()),
+                         [](const auto& info) { return info.param.first; });
+
+/// A filter loads the file only when a drawn element uses it. It can also be used by what another
+/// `<feImage>` draws.
+TEST_P(ExternalPaintServerUsedFilterTests, OnlyAUsedFilterRequestsThePaintOfItsFeImage) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not available";
+  }
+  const std::string size = " width=\"32\" height=\"32\"";
+  const std::string space = "Units=\"userSpaceOnUse\"" + size;
+  const std::string& target = GetParam().second;
+  const auto content = [&](std::string_view paint) {
     const auto filter = [&](std::string_view id, std::string_view image) {
       return "<filter id=\"" + std::string(id) + "\" filter" + space + "><feImage href=\"#" +
              std::string(image) + "\"/></filter>";
@@ -1163,26 +1179,23 @@ TEST(ExternalPaintServerFileTests, OnlyAUsedFilterRequestsThePaintOfItsFeImage) 
     // A list of filters is stored in another way than a single one.
     const std::string_view use =
         mode == ThreadingMode::ConcurrentDom ? "url(#outer)" : "opacity(1) url(#outer)";
-    for (const auto& [label, target] : targets) {
-      SCOPED_TRACE(testing::Message()
-                   << label << ", concurrent " << (mode == ThreadingMode::ConcurrentDom));
-      const auto server = ServerWith({{"paint.svg", Svg("", gradient)}});
-      SVGDocument document = ParseWithFiles(Host(content(target, "url(paint.svg#g)")), server);
-      document.setThreadingMode(mode);
-      SVGDocument expected = Parse(Host(gradient + content(target, "url(#g)")));
-      CompareBitmapToBitmap(Draw(document), Draw(expected), "file_fe_image_unused",
-                            PixelmatchIdentityParams());
-      EXPECT_THAT(server->requests, IsEmpty());
+    SCOPED_TRACE(testing::Message() << "concurrent " << (mode == ThreadingMode::ConcurrentDom));
+    const auto server = ServerWith({{"paint.svg", Svg("", gradient)}});
+    SVGDocument document = ParseWithFiles(Host(content("url(paint.svg#g)")), server);
+    document.setThreadingMode(mode);
+    SVGDocument expected = Parse(Host(gradient + content("url(#g)")));
+    CompareBitmapToBitmap(Draw(document), Draw(expected), "file_fe_image_unused",
+                          PixelmatchIdentityParams());
+    EXPECT_THAT(server->requests, IsEmpty());
 
-      Get(document, "#user").setAttribute("filter", use);
-      Get(expected, "#user").setAttribute("filter", use);
-      for (int frame = 0; frame < 2; ++frame) {
-        CompareBitmapToBitmap(Draw(document), Draw(expected), "file_fe_image_used",
-                              PixelmatchIdentityParams());
-        EXPECT_EQ(LinearGradientCount(document), 1u);
-      }
-      EXPECT_THAT(server->requests, ElementsAre("paint.svg"));
+    Get(document, "#user").setAttribute("filter", use);
+    Get(expected, "#user").setAttribute("filter", use);
+    for (int frame = 0; frame < 2; ++frame) {
+      CompareBitmapToBitmap(Draw(document), Draw(expected), "file_fe_image_used",
+                            PixelmatchIdentityParams());
+      EXPECT_EQ(LinearGradientCount(document), 1u);
     }
+    EXPECT_THAT(server->requests, ElementsAre("paint.svg"));
   }
 }
 
@@ -1659,7 +1672,20 @@ TEST(ExternalPaintServerFileTests, RelativeUrlsInDataStyleSheetsRequestNothing) 
   EXPECT_THAT(server->requests, IsEmpty());
 }
 
-TEST(ExternalPaintServerFileTests, MaskShowsNothingIfALimitRefusedTheFile) {
+class ExternalPaintServerThreadingTests : public testing::TestWithParam<ThreadingMode> {};
+
+INSTANTIATE_TEST_SUITE_P(Modes, ExternalPaintServerThreadingTests,
+                         testing::ValuesIn(kThreadingEnabled
+                                               ? std::vector{ThreadingMode::SingleThreaded,
+                                                             ThreadingMode::ConcurrentDom}
+                                               : std::vector{ThreadingMode::SingleThreaded}),
+                         [](const auto& info) {
+                           return std::string(info.param == ThreadingMode::ConcurrentDom
+                                                  ? "concurrent"
+                                                  : "single_threaded");
+                         });
+
+TEST_P(ExternalPaintServerThreadingTests, MaskShowsNothingIfALimitRefusedTheFile) {
   const std::string black = Linear("black", "black");
   const std::string masked =
       MaskedSquare("<rect width=\"9\" height=\"32\" fill=\"url(@) white\"/>");
@@ -1668,38 +1694,31 @@ TEST(ExternalPaintServerFileTests, MaskShowsNothingIfALimitRefusedTheFile) {
     return result.replace(result.find('@'), 1, url);
   };
   const std::string longUrl = std::string(5000, 'a') + ".svg";
-  for (const ThreadingMode mode : {ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom}) {
-    if (!kThreadingEnabled && mode == ThreadingMode::ConcurrentDom) {
-      continue;
-    }
-    const auto expectDraws = [&](const std::string& content, const std::string& expected,
-                                 const std::shared_ptr<FileServer>& server,
-                                 std::string_view label) {
-      SCOPED_TRACE(testing::Message()
-                   << label << ", concurrent " << (mode == ThreadingMode::ConcurrentDom));
-      SVGDocument document = ParseWithFiles(Host(content), server);
-      document.setThreadingMode(mode);
-      ExpectDraws(document, expected, "file_mask_" + std::string(label));
-    };
-    const auto newServer = [&] {
-      const auto server = ServerWith({{"paint.svg", Svg("", black)}});
-      server->tooLarge = {"large.svg"};
-      return server;
-    };
-    expectDraws(maskedWith("paint.svg#g"), black + maskedWith("#g"), newServer(), "loaded");
-    expectDraws(maskedWith("missing.svg#g"), MaskedSquare(""), newServer(), "missing");
-    expectDraws(maskedWith("large.svg#g"), "", newServer(), "large");
-    expectDraws(DocumentsPastTheLimit() + maskedWith("paint.svg#g"), "", newServer(), "documents");
+  const auto expectDraws = [&](const std::string& content, const std::string& expected,
+                               const std::shared_ptr<FileServer>& server, std::string_view label) {
+    SCOPED_TRACE(label);
+    SVGDocument document = ParseWithFiles(Host(content), server);
+    document.setThreadingMode(GetParam());
+    ExpectDraws(document, expected, "file_mask_" + std::string(label));
+  };
+  const auto newServer = [&] {
+    const auto server = ServerWith({{"paint.svg", Svg("", black)}});
+    server->tooLarge = {"large.svg"};
+    return server;
+  };
+  expectDraws(maskedWith("paint.svg#g"), black + maskedWith("#g"), newServer(), "loaded");
+  expectDraws(maskedWith("missing.svg#g"), MaskedSquare(""), newServer(), "missing");
+  expectDraws(maskedWith("large.svg#g"), "", newServer(), "large");
+  expectDraws(DocumentsPastTheLimit() + maskedWith("paint.svg#g"), "", newServer(), "documents");
 
-    // A URL over the limit is not requested, and later files still load.
-    const auto server = newServer();
-    const auto corner = [](std::string_view paint) {
-      return "<rect width=\"4\" height=\"4\" fill=\"" + std::string(paint) + "\"/>";
-    };
-    expectDraws(maskedWith(longUrl + "#g") + corner("url(paint.svg#g)"), corner("black"), server,
-                "long_url");
-    EXPECT_THAT(server->requests, ElementsAre("paint.svg"));
-  }
+  // A URL over the limit is not requested, and later files still load.
+  const auto server = newServer();
+  const auto corner = [](std::string_view paint) {
+    return "<rect width=\"4\" height=\"4\" fill=\"" + std::string(paint) + "\"/>";
+  };
+  expectDraws(maskedWith(longUrl + "#g") + corner("url(paint.svg#g)"), corner("black"), server,
+              "long_url");
+  EXPECT_THAT(server->requests, ElementsAre("paint.svg"));
 }
 
 /// The loader answers a limited number of requests for a document.
@@ -1748,23 +1767,21 @@ TEST(ExternalPaintServerFileTests, ADrawingInTheLastRequestDoesNotRefuseTheFile)
 }
 
 /// The application has the file only after the first frames, and gives the document a new loader.
-TEST(ExternalPaintServerFileTests, AFileThatArrivesLaterReachesTheNextFrame) {
+TEST_P(ExternalPaintServerFileUseTests, AFileThatArrivesLaterReachesTheNextFrame) {
+  const PaintUse& use = GetParam();
   const std::string gradient = Linear("red", "blue");
-  for (const PaintUse& use : PaintUses()) {
-    SCOPED_TRACE(use.label);
-    const std::string content = use.content("url(paint.svg#g) lime");
-    SVGDocument document = ParseWithFiles(Host(content), std::make_shared<FileServer>());
-    for (int frame = 0; frame < 3; ++frame) {
-      ExpectDraws(document, use.content("lime"), "file_late_before");
-    }
-    const auto server = ServerWith({{"paint.svg", Svg("", gradient)}});
-    SetFiles(document, server);
-    for (int frame = 0; frame < 3; ++frame) {
-      ExpectDraws(document, gradient + use.content("url(#g)"),
-                  "file_late_after_" + std::string(use.label));
-    }
-    EXPECT_THAT(server->requests, ElementsAre("paint.svg"));
+  const std::string content = use.content("url(paint.svg#g) lime");
+  SVGDocument document = ParseWithFiles(Host(content), std::make_shared<FileServer>());
+  for (int frame = 0; frame < 3; ++frame) {
+    ExpectDraws(document, use.content("lime"), "file_late_before");
   }
+  const auto server = ServerWith({{"paint.svg", Svg("", gradient)}});
+  SetFiles(document, server);
+  for (int frame = 0; frame < 3; ++frame) {
+    ExpectDraws(document, gradient + use.content("url(#g)"),
+                "file_late_after_" + std::string(use.label));
+  }
+  EXPECT_THAT(server->requests, ElementsAre("paint.svg"));
 }
 
 /// The image of one element is cut out around what the element paints.
