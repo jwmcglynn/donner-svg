@@ -263,16 +263,16 @@ void Install() {
         const f64 = base >> 3;
 
         const publishViewport = function() {
-          HEAP32[i32 + 0] = Math.max(1, Math.floor(window.innerWidth));
-          HEAP32[i32 + 1] = Math.max(1, Math.floor(window.innerHeight));
+          Atomics.store(HEAP32, i32 + 0, Math.max(1, Math.floor(window.innerWidth)));
+          Atomics.store(HEAP32, i32 + 1, Math.max(1, Math.floor(window.innerHeight)));
           HEAPF64[f64 + 2] = window.devicePixelRatio || 1.0;
-          HEAP32[i32 + 2] = 1;
+          Atomics.store(HEAP32, i32 + 2, 1);
         };
         publishViewport();
         window.addEventListener('resize', publishViewport, {passive : true});
 
         const requestFrame = function() {
-          HEAP32[i32 + 2] = 1;
+          Atomics.store(HEAP32, i32 + 2, 1);
         };
         // Capture at window scope: worker canvases and transient DOM overlays
         // can be the event target even though GLFW routes the interaction to
@@ -313,7 +313,7 @@ void Install() {
         const pump = function() {
           if (window['__donnerEditorFrameRequested']) {
             window['__donnerEditorFrameRequested'] = false;
-            HEAP32[i32 + 2] = 1;
+            Atomics.store(HEAP32, i32 + 2, 1);
           }
           requestAnimationFrame(pump);
         };
@@ -323,10 +323,10 @@ void Install() {
         // across a focus change, so clear on blur and on tab hide.
         const canvas = document.getElementById('canvas');
         const setModifier = function(event) {
-          HEAP32[i32 + 3] = (event.ctrlKey || event.metaKey) ? 1 : 0;
+          Atomics.store(HEAP32, i32 + 3, (event.ctrlKey || event.metaKey) ? 1 : 0);
         };
         const clearModifier = function() {
-          HEAP32[i32 + 3] = 0;
+          Atomics.store(HEAP32, i32 + 3, 0);
         };
         if (canvas) {
           canvas.addEventListener('wheel', setModifier, {capture : true, passive : true});
@@ -346,7 +346,8 @@ void Install() {
         window.addEventListener('mousedown',
                                 function() {
                                   HEAPF64[f64 + 3] = performance.timeOrigin + performance.now();
-                                  HEAP32[i32 + 8] = (HEAP32[i32 + 8] | 0) + 1;
+                                  Atomics.store(HEAP32, i32 + 8,
+                                                (Atomics.load(HEAP32, i32 + 8) | 0) + 1);
                                 },
                                 {capture : true, passive : true});
 
@@ -358,19 +359,19 @@ void Install() {
         const readbackEnabled =
             seededReadback || readbackParams.has('wgpuReadbackOnFailure');
         const initialReadbackRequest = seededReadback ? 1 : 0;
-        HEAP32[i32 + 11] = readbackEnabled ? 1 : 0;
+        Atomics.store(HEAP32, i32 + 11, readbackEnabled ? 1 : 0);
         if (readbackEnabled) {
           window['__donnerWgpuReadbackRequested'] = initialReadbackRequest;
           window['__donnerWgpuReadbackCompleted'] = 0;
           window['__donnerWgpuReadbackCaptureStarts'] = 0;
           window['__donnerWgpuReadbackCaptureCompletions'] = 0;
           window['__donnerWgpuReadbackCaptureFailures'] = 0;
-          HEAP32[i32 + 9] = initialReadbackRequest;
+          Atomics.store(HEAP32, i32 + 9, initialReadbackRequest);
           window['__donnerRequestWgpuReadback'] = function() {
             const request = Number(window['__donnerWgpuReadbackRequested'] || 0) + 1;
             window['__donnerWgpuReadbackRequested'] = request;
-            HEAP32[i32 + 9] = request;
-            HEAP32[i32 + 2] = 1;
+            Atomics.store(HEAP32, i32 + 9, request);
+            Atomics.store(HEAP32, i32 + 2, 1);
             window['__donnerEditorFrameRequested'] = true;
             return request;
           };
