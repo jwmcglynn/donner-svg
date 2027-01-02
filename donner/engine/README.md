@@ -13,7 +13,9 @@ The interfaces may change at any time.
 | `physics2d` | 2D physics on Box2D, character controller, and debug shapes as SVG           |
 | `audio`     | Decoder, mixer and outputs, and an offline tool that renders sound to a file |
 | `gltf`      | glTF 2.0 importer with limits, and a GLB writer                              |
+| `render3d`  | Toon shaded 3D renderer with outlines, shadows, and SVG cards and decals     |
 | `net`       | WebSocket client and two-player turn-based session                           |
+| `editor`    | Tool for scenes, tiles and SVG assets, with an embedded SVG editor and play  |
 
 Run all tests with `bazel test //donner/engine/...`.
 
