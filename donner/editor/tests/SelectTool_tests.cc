@@ -2297,6 +2297,20 @@ TEST_F(SelectToolGeometryResizeTest, AFilterWithATemplateScalesTheTransform) {
   EXPECT_EQ(source(), Document(std::string(kRect) + "/>"));
 }
 
+TEST_F(SelectToolGeometryResizeTest, QueuesOneValueForEachAttributeUntilTheFlush) {
+  ASSERT_NO_FATAL_FAILURE(loadTarget(
+      R"svg(<polygon class="target" points="30 30, 70 50, 30 50" style="stroke-width: 2"/>)svg"));
+  tool.onMouseDown(app, Vector2d(70, 50), MouseModifiers{});
+  for (int x = 75; x <= 90; ++x) {
+    tool.onMouseMove(app, Vector2d(x, 60), /*buttonHeld=*/true);
+  }
+  EXPECT_THAT(app.document().queue(), testing::SizeIs(1));
+
+  release(90, 60);
+  EXPECT_EQ(source(), Document(R"svg(<polygon class="target" points="30 30, 90 60, 30 60" )svg"
+                               R"svg(style="stroke-width: 2"/>)svg"));
+}
+
 TEST_F(SelectToolTest, ShiftCornerResizePreservesAspectRatio) {
   loadSvg(kResizeRectSvg);
   app.setSelection(elementById("#target"));
