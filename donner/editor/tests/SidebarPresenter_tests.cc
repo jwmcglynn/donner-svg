@@ -839,6 +839,117 @@ TEST(SidebarTransformEditTest, UnattainableGroupSizeDoesNotMutateTheDocument) {
   }
 }
 
+/// Document with \p element as the only content.
+std::string StrokedDocument(std::string_view element) {
+  return R"(<svg xmlns="http://www.w3.org/2000/svg" width="500" height="400" stroke="black">)" +
+         std::string(element) + "</svg>";
+}
+
+constexpr std::string_view kStrokedRect =
+    R"(<rect id="target" x="20" y="30" width="100" height="50" stroke-width="10"/>)";
+
+TEST(SidebarGeometryResizeTest, SizeFieldsWriteTheGeometryOfAShape) {
+  EditorApp app;
+  SidebarPresenter presenter;
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelectTarget(app, presenter, StrokedDocument(kStrokedRect)));
+  ASSERT_NO_FATAL_FAILURE(
+      EditTransformField(app, presenter, SidebarPresenter::TransformField::Width, 150.0));
+  ASSERT_NO_FATAL_FAILURE(
+      EditTransformField(app, presenter, SidebarPresenter::TransformField::Height, 25.0));
+
+  EXPECT_EQ(std::string(app.document().sourceText()),
+            StrokedDocument(
+                R"(<rect id="target" x="20" y="30" width="150" height="25" stroke-width="10"/>)"));
+  EXPECT_THAT(presenter.inspectorBoundsForTesting(),
+              testing::Optional(Box2d::FromXYWH(20, 30, 150, 25)));
+  EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(2u));
+  app.undo();
+  app.flushFrame();
+  app.undo();
+  app.flushFrame();
+  EXPECT_EQ(std::string(app.document().sourceText()), StrokedDocument(kStrokedRect));
+}
+
+TEST(SidebarGeometryResizeTest, WidthAndHeightInOneFrameBothReachTheGeometry) {
+  EditorApp app;
+  SidebarPresenter presenter;
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelectTarget(app, presenter, StrokedDocument(kStrokedRect)));
+  presenter.beginTransformEditForTesting(app, SidebarPresenter::TransformField::Width);
+  EXPECT_TRUE(presenter.applyTransformEditForTesting(app, 150.0));
+  presenter.commitTransformEditForTesting(app);
+  presenter.beginTransformEditForTesting(app, SidebarPresenter::TransformField::Height);
+  EXPECT_TRUE(presenter.applyTransformEditForTesting(app, 25.0));
+  presenter.commitTransformEditForTesting(app);
+  EXPECT_TRUE(app.flushFrame());
+
+  EXPECT_EQ(std::string(app.document().sourceText()),
+            StrokedDocument(
+                R"(<rect id="target" x="20" y="30" width="150" height="25" stroke-width="10"/>)"));
+}
+
+TEST(SidebarGeometryResizeTest, ScaleStrokesWritesTheTransform) {
+  EditorApp app;
+  app.setScaleStrokes(true);
+  SidebarPresenter presenter;
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelectTarget(app, presenter, StrokedDocument(kStrokedRect)));
+  ASSERT_NO_FATAL_FAILURE(
+      EditTransformField(app, presenter, SidebarPresenter::TransformField::Width, 150.0));
+
+  const auto target = app.document().document().querySelector("#target");
+  ASSERT_THAT(target, testing::Ne(std::nullopt));
+  EXPECT_THAT(target->getAttribute("width"), testing::Optional(testing::Eq("100")));
+  EXPECT_THAT(target->getAttribute("transform"), testing::Ne(std::nullopt));
+}
+
+TEST(SidebarGeometryResizeTest, AnUnattainableSizeKeepsTheGeometry) {
+  for (const double value : {0.0, std::numeric_limits<double>::infinity()}) {
+    SCOPED_TRACE(value);
+    EditorApp app;
+    SidebarPresenter presenter;
+    ASSERT_NO_FATAL_FAILURE(LoadAndSelectTarget(app, presenter, StrokedDocument(kStrokedRect)));
+    presenter.beginTransformEditForTesting(app, SidebarPresenter::TransformField::Width);
+    EXPECT_FALSE(presenter.applyTransformEditForTesting(app, value));
+    presenter.commitTransformEditForTesting(app);
+    app.flushFrame();
+    EXPECT_EQ(std::string(app.document().sourceText()), StrokedDocument(kStrokedRect));
+    EXPECT_FALSE(app.canUndo());
+  }
+}
+
+TEST(SidebarGeometryResizeTest, SaysWhichStrokesStillScale) {
+  constexpr std::string_view kScales = "The stroke of this element scales with it.";
+  struct Case {
+    std::string_view name;
+    std::string_view content;
+    std::string_view hint;
+  };
+  constexpr Case kCases[] = {
+      {"rect", kStrokedRect, ""},
+      {"circle", R"(<circle id="target" cx="50" cy="50" r="20"/>)",
+       "Stretching this element also scales its stroke."},
+      {"path", R"(<path id="target" d="M 10 10 H 50 V 40 Z"/>)", kScales},
+      {"path without stroke", R"(<path id="target" d="M 10 10 H 50 V 40 Z" stroke="none"/>)", ""},
+      {"path with a fixed stroke",
+       R"(<path id="target" d="M 10 10 H 50 V 40 Z" vector-effect="non-scaling-stroke"/>)", ""},
+      {"group", R"(<g id="target"><rect width="40" height="20"/></g>)", kScales},
+      {"group without stroke", R"(<g id="target"><rect width="40" height="20" stroke="none"/></g>)",
+       ""},
+      {"group with a fixed stroke",
+       R"(<g id="target"><rect width="40" height="20" vector-effect="non-scaling-stroke"/></g>)",
+       ""},
+  };
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.name);
+    EditorApp app;
+    SidebarPresenter presenter;
+    ASSERT_NO_FATAL_FAILURE(LoadAndSelectTarget(app, presenter, StrokedDocument(testCase.content)));
+    EXPECT_THAT(presenter.strokeScalingHintForTesting(), testing::Eq(testCase.hint));
+    app.setScaleStrokes(true);
+    presenter.refreshSnapshot(app);
+    EXPECT_THAT(presenter.strokeScalingHintForTesting(), testing::IsEmpty());
+  }
+}
+
 TEST(SidebarTransformEditTest, RotationUnderNonUniformOrMirroredParentKeepsTypedLocalAngle) {
   for (const std::string_view parentTransform : {"scale(-1 1)", "scale(2 1)"}) {
     SCOPED_TRACE(parentTransform);
@@ -2209,7 +2320,9 @@ TEST_F(SidebarPresenterImGuiTest, MiterLimitStepsMatchFieldHeightAndUpdateStyle)
   SidebarPresenter presenter;
   presenter.refreshSnapshot(app);
   constexpr char kWindowName[] = "##sidebar_miter_step_test";
-  ASSERT_FALSE(RenderInspectorFrame(presenter, &app, kWindowName));
+  constexpr float kHeight = 560.0f;
+  ASSERT_FALSE(
+      RenderInspectorFrame(presenter, &app, kWindowName, ImVec2(-1.0f, -1.0f), false, kHeight));
   const auto field = presenter.strokeMiterLimitRectForTesting();
   const auto up = presenter.strokeMiterIncrementRectForTesting();
   const auto down = presenter.strokeMiterDecrementRectForTesting();
@@ -2221,9 +2334,9 @@ TEST_F(SidebarPresenterImGuiTest, MiterLimitStepsMatchFieldHeightAndUpdateStyle)
   EXPECT_NEAR(up->bottomRight.y, down->topLeft.y, 0.001);
   EXPECT_NEAR(field->bottomRight.y, down->bottomRight.y, 0.001);
 
-  RenderInspectorFrame(presenter, &app, kWindowName, RectCenter(*up), /*mouseDown=*/true);
+  RenderInspectorFrame(presenter, &app, kWindowName, RectCenter(*up), /*mouseDown=*/true, kHeight);
   EXPECT_TRUE(RenderInspectorFrame(presenter, &app, kWindowName, RectCenter(*up),
-                                   /*mouseDown=*/false));
+                                   /*mouseDown=*/false, kHeight));
   ASSERT_TRUE(app.flushFrame());
   EXPECT_EQ(target->getComputedStyle().strokeMiterlimit.get().value(), 5.0);
 }
@@ -3178,6 +3291,45 @@ TEST_F(SidebarPresenterImGuiTest, InspectorRendersEditableTransformFields) {
   ASSERT_NE(drawData, nullptr);
   EXPECT_GT(drawData->TotalVtxCount, 0);
   EXPECT_FALSE(app.canUndo()) << "rendering alone must not record undo entries";
+}
+
+TEST_F(SidebarPresenterImGuiTest, EscapeInASizeFieldRestoresTheGeometry) {
+  constexpr std::string_view kSvg =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+  <rect id="target" x="10" y="20" width="40.0" height="30" stroke="black"/></svg>)";
+  EditorApp app;
+  SidebarPresenter presenter;
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelectTarget(app, presenter, kSvg));
+  ASSERT_NO_FATAL_FAILURE(TypeIntoTransformField(presenter, app, "##sidebar_geometry_escape",
+                                                 SidebarPresenter::TransformField::Width, "80",
+                                                 ImGuiKey_Escape));
+  EXPECT_EQ(std::string(app.document().sourceText()), kSvg);
+  EXPECT_FALSE(app.canUndo());
+}
+
+TEST_F(SidebarPresenterImGuiTest, ScaleStrokesCheckboxChangesTheSetting) {
+  EditorApp app;
+  SidebarPresenter presenter;
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelectTarget(app, presenter, kInspectorSvg));
+  constexpr char kWindowName[] = "##sidebar_scale_strokes";
+  const auto click = [&](EditorApp* liveApp) {
+    RenderInspectorFrame(presenter, liveApp, kWindowName);
+    const std::optional<Box2d> box = presenter.scaleStrokesRectForTesting();
+    ASSERT_THAT(box, testing::Ne(std::nullopt));
+    RenderInspectorFrame(presenter, liveApp, kWindowName, RectCenter(*box), /*mouseDown=*/true);
+    RenderInspectorFrame(presenter, liveApp, kWindowName, RectCenter(*box), /*mouseDown=*/false);
+  };
+
+  ASSERT_NO_FATAL_FAILURE(click(&app));
+  RenderInspectorFrame(presenter, &app, kWindowName);
+  EXPECT_TRUE(app.scaleStrokes());
+
+  // While the renderer has the document, the choice waits for the next frame that has it.
+  ASSERT_NO_FATAL_FAILURE(click(nullptr));
+  EXPECT_TRUE(app.scaleStrokes());
+  RenderInspectorFrame(presenter, &app, kWindowName);
+  EXPECT_FALSE(app.scaleStrokes());
+  EXPECT_FALSE(app.canUndo());
 }
 
 TEST_F(SidebarPresenterImGuiTest, TransformAppearsBeforeStroke) {
@@ -5175,7 +5327,8 @@ TEST_F(SidebarDashOverflowTest, LongPatternRememberedFromAnotherDocumentIsNotCop
 // A pattern longer than the whole presenter object: before the fix the copy runs off the heap
 // allocation (a direct out-of-bounds write), so this is the unambiguous sanitizer case.
 TEST_F(SidebarDashOverflowTest, PatternLongerThanThePresenterObjectIsNotCopied) {
-  const std::string pattern = Ones(3000);  // 5999 bytes, larger than sizeof(SidebarPresenter).
+  constexpr int kDashes = static_cast<int>(sizeof(SidebarPresenter) / 2 + 1);
+  const std::string pattern = Ones(kDashes);
   ASSERT_GT(pattern.size(), sizeof(SidebarPresenter));
   const auto owned = std::make_unique<SidebarPresenter>();
   SidebarPresenter& presenter = *owned;
@@ -5196,7 +5349,7 @@ TEST_F(SidebarDashOverflowTest, PatternLongerThanThePresenterObjectIsNotCopied) 
 
   app.flushFrame();
   presenter.refreshSnapshot(app);
-  EXPECT_EQ(computedDashCount(app, "#a"), 3000);
+  EXPECT_EQ(computedDashCount(app, "#a"), kDashes);
 }
 
 // A pattern of exactly buffer_size - 1 bytes is the longest the field edits inline, and copies

@@ -156,6 +156,54 @@ TEST_F(CommandQueueTest, SetAttributeCoalescesByQualifiedName) {
                           attributeIs("xlink", "style", "fill: red")));
 }
 
+TEST_F(CommandQueueTest, QueuesOneValueForEachAttribute) {
+  CommandQueue queue;
+  for (const std::string_view value : {"1", "2", "3"}) {
+    for (const std::optional<svg::SVGElement>& element : {a, b}) {
+      queue.push(EditorCommand::SetAttributeCommand(*element, "width", std::string(value)));
+      queue.push(EditorCommand::SetAttributeCommand(*element, "height", std::string(value)));
+    }
+  }
+
+  EXPECT_THAT(queue, testing::SizeIs(4));
+  EXPECT_THAT(queue.flush().effectiveCommands,
+              testing::AllOf(testing::SizeIs(4),
+                             testing::Each(Field("attributeValue", &EditorCommand::attributeValue,
+                                                 testing::Eq("3")))));
+}
+
+TEST_F(CommandQueueTest, KeepsAnAttributeOnBothSidesOfAnotherKindOfChange) {
+  const auto set = [&](std::string_view value) {
+    return EditorCommand::SetAttributeCommand(*a, "width", std::string(value));
+  };
+  const auto isSet = [](std::string_view value) {
+    return AllOf(CommandKindIs(EditorCommand::Kind::SetAttribute),
+                 Field("attributeValue", &EditorCommand::attributeValue, std::string(value)));
+  };
+  CommandQueue queue;
+  queue.push(set("1"));
+  queue.push(EditorCommand::RemoveAttributeCommand(*a, "width"));
+  queue.push(set("2"));
+  const std::uint64_t position = queue.split();
+  queue.push(set("3"));
+  queue.dropFrom(position);
+  queue.push(set("4"));
+  queue.push(set("5"));
+  EXPECT_THAT(queue.flush().effectiveCommands,
+              ElementsAre(isSet("1"), CommandKindIs(EditorCommand::Kind::RemoveAttribute),
+                          isSet("2"), isSet("5")));
+
+  queue.push(set("6"));
+  EXPECT_THAT(queue.flush().effectiveCommands, ElementsAre(isSet("6")))
+      << "a flushed command takes no later value";
+
+  queue.push(set("7"));
+  queue.push(EditorCommand::ReplaceDocumentCommand(std::string(kThreeRectsSvg)));
+  queue.push(set("8"));
+  EXPECT_THAT(queue.flush().effectiveCommands,
+              ElementsAre(CommandKindIs(EditorCommand::Kind::ReplaceDocument), isSet("8")));
+}
+
 TEST_F(CommandQueueTest, RemovingUnprefixedAttributeKeepsPrefixedSlot) {
   CommandQueue queue;
   queue.push(EditorCommand::SetPrefixedAttributeCommand(*a, "xlink", "href", "#one"));

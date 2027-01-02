@@ -4,17 +4,18 @@
 /// touching document source text or including ECS component headers.
 
 #include <cstdint>
+#include <string_view>
 
 #include "donner/base/Transform.h"
 #include "donner/svg/SVGElement.h"
 
 namespace donner::svg::internal {
 
-/// Classification of the winning `transform` declaration on an element.
-enum class CssTransformCascade : std::uint8_t {
-  None,       ///< No CSS/inline-style `transform` winner (presentation attribute or unset).
-  Normal,     ///< Winning CSS rule or inline-style `transform` without `!important`.
-  Important,  ///< Winning CSS rule or inline-style `transform` marked `!important`.
+/// Where the winning declaration of a property of an element comes from.
+enum class CssCascade : std::uint8_t {
+  None,       ///< A presentation attribute, or the property is not set.
+  Normal,     ///< A CSS rule or the inline style, without `!important`.
+  Important,  ///< A CSS rule or the inline style, with `!important`.
 };
 
 /// Apply a transient parent-space transform override to \p element without mutating document
@@ -31,8 +32,13 @@ void ClearTransientElementTransform(const SVGElement& element);
 /// edit builds on. The next render that prepares the document presents the animation again.
 void RestoreUnanimatedTransform(const SVGElement& element);
 
+/// Classify \p element's winning declaration of \p name, a property with a presentation attribute
+/// that only some elements use, such as `transform` or `width`.
+[[nodiscard]] CssCascade ClassifyCssCascadedProperty(const SVGElement& element,
+                                                     std::string_view name);
+
 /// Classify \p element's winning `transform` declaration in one style computation.
-[[nodiscard]] CssTransformCascade ClassifyCssCascadedTransform(const SVGElement& element);
+[[nodiscard]] CssCascade ClassifyCssCascadedTransform(const SVGElement& element);
 
 /// Return true when \p element's computed style contains a `transform` declaration from a CSS
 /// rule or inline `style` attribute (rather than the `transform` presentation attribute).
