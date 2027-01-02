@@ -2985,6 +2985,7 @@ void strokeSubpath(const FlatSubpath& subpath, const StrokeStyle& style, double 
 struct ResolvedDashPattern {
   std::vector<double> lengths;  ///< Even-length sequence: on, off, on, off, ...
   double totalLength = 0.0;     ///< Sum of all entries.
+  double offset = 0.0;          ///< Offset of the dashes, which can be many patterns.
   double startPhase = 0.0;      ///< Phase within [0, totalLength) to begin the walk.
   bool pointHasDash = false;    ///< Whether a subpath without a length has a dash on its point.
   /// Only dashes that touch this box are stroked, or all of them when it is unset.
@@ -2996,15 +2997,19 @@ struct ResolvedDashPattern {
 /// after it. The end of a dash therefore belongs to the dash, and the end of a gap to the gap,
 /// whatever entry follows.
 std::optional<double> GapAtStartPhase(const ResolvedDashPattern& pattern) {
-  const double epsilon = pattern.totalLength * 1e-12;
+  // INVARIANT: The rounding error depends on the offset and on the entries up to there, not on the
+  // length of a long entry after it. Otherwise a point well inside a very long gap gets a dash.
+  constexpr double kRounding = 1e-12;
+  const double offsetError = kRounding * std::abs(pattern.offset);
   // INVARIANT: Rounding can leave the phase of a whole pattern just below its length. Without this,
   // a point would be in the last gap instead of the first dash.
-  const double phase =
-      pattern.totalLength - pattern.startPhase <= epsilon ? 0.0 : pattern.startPhase;
+  const bool isWholePattern =
+      std::abs(std::remainder(pattern.offset, pattern.totalLength)) <= offsetError;
+  const double phase = isWholePattern ? 0.0 : pattern.startPhase;
   double entryEnd = 0.0;
   for (size_t i = 0; i < pattern.lengths.size(); ++i) {
     entryEnd += pattern.lengths[i];
-    if (entryEnd + epsilon >= phase) {
+    if (entryEnd + kRounding * entryEnd + offsetError >= phase) {
       return i % 2u == 0u ? std::nullopt : std::optional(std::max(entryEnd - phase, 0.0));
     }
   }
@@ -3064,6 +3069,7 @@ std::optional<ResolvedDashPattern> resolveDashPattern(std::span<const double> ra
   if (phase < 0.0) {
     phase += result.totalLength;
   }
+  result.offset = effectiveOffset;
   result.startPhase = phase;
   result.pointHasDash = !GapAtStartPhase(result).has_value();
   return result;
@@ -3904,6 +3910,16 @@ bool Path::isSubpathLongerThan(size_t begin, size_t end, double length) const {
   }
   Path subpath;
   appendSubpathTo(subpath, begin, end);
+  const bool hasCurve = std::ranges::any_of(subpath.commands_, [](const Command& command) {
+    return command.verb == Verb::QuadTo || command.verb == Verb::CurveTo;
+  });
+  // INVARIANT: pathLength() measures curves with an absolute tolerance. A small curve is scaled up
+  // with `length` first, or it can measure shorter than `length` although it is a little longer.
+  constexpr double kMeasuredLength = 1000.0;
+  if (hasCurve && length > 0.0 && length < kMeasuredLength) {
+    return !(subpath.transformed(Transform2d::Scale(kMeasuredLength / length)).pathLength() <=
+             kMeasuredLength);
+  }
   return !(subpath.pathLength() <= length);
 }
 

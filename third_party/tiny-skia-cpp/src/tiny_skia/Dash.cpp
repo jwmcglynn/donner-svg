@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <numeric>
 #include <optional>
 #include <utility>
@@ -260,16 +261,25 @@ bool isEven(std::size_t x) { return (x % 2) == 0; }
 /// first entry of the pattern that ends at the offset or after it decides. So the end of a dash
 /// belongs to the dash, and the end of a gap to the gap. A contour with a length starts with the
 /// next entry there (see findFirstInterval).
-bool pointHasDash(const std::vector<float>& dashArray, const DashParams& params) {
-  // Rounding can move the offset a little past the end of an entry, or just below the end of the
-  // whole pattern, which is the start of the next one.
-  const float tolerance = params.intervalLen * 1e-6f;
-  const float offset =
-      params.intervalLen - params.adjustedOffset <= tolerance ? 0.0f : params.adjustedOffset;
-  float entryEnd = 0.0f;
-  for (std::size_t i = 0; i < dashArray.size(); ++i) {
-    entryEnd += dashArray[i];
-    if (entryEnd + tolerance >= offset) {
+bool pointHasDash(const StrokeDash& dash) {
+  // The entries and the offset are rounded to floats. That can move the offset a little past the
+  // end of an entry, or away from a whole number of patterns. The error depends on the offset and
+  // on the entries up to there, not on the length of a long entry after it.
+  constexpr double kRounding = 2.0 * std::numeric_limits<float>::epsilon();
+  const double offset = dash.offset;
+  const double offsetError = kRounding * std::abs(offset);
+  const double patternLength = std::accumulate(dash.array.begin(), dash.array.end(), 0.0);
+  double phase = std::fmod(offset, patternLength);
+  if (phase < 0.0) {
+    phase += patternLength;
+  }
+  if (std::abs(std::remainder(offset, patternLength)) <= offsetError) {
+    phase = 0.0;
+  }
+  double entryEnd = 0.0;
+  for (std::size_t i = 0; i < dash.array.size(); ++i) {
+    entryEnd += dash.array[i];
+    if (entryEnd + kRounding * entryEnd + offsetError >= phase) {
       return isEven(i);
     }
   }
@@ -757,8 +767,7 @@ std::optional<Path> dashImpl(const Path& src, const StrokeDash& dash, float resS
     bool addedSegment = false;
     float length = contour->length;
     if (length == 0.0f) {
-      pushPoint(*contour, pointHasDash(dash.array, *params), pb, contourDirections,
-                precedingDirection);
+      pushPoint(*contour, pointHasDash(dash), pb, contourDirections, precedingDirection);
       continue;
     }
     if (contourDirections != nullptr) {
