@@ -6892,11 +6892,18 @@ std::optional<RenderingContext::FeImageSubtreeResult> FeImageBranchRange(
   return RenderingContext::FeImageSubtreeResult{root, lastEntity};
 }
 
+/// Entities that the shadow trees of this document have now.
+std::size_t GeneratedShadowEntities(const Registry& registry) {
+  const auto* budget = registry.ctx().find<ShadowTreeResourceBudget>();
+  return budget ? budget->generatedEntities() : 0;
+}
+
 }  // namespace
 
 std::optional<RenderingContext::FeImageSubtreeResult> RenderingContext::createFeImageShadowTree(
     Entity hostEntity, Entity targetEntity, bool verbose) {
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+  const std::size_t entitiesBefore = GeneratedShadowEntities(registry_);
   auto& computedShadow = registry_.get_or_emplace<ComputedShadowTreeComponent>(hostEntity);
 
   // INVARIANT: Keep at most one branch per target. The render tree and these branches stay while
@@ -6926,6 +6933,7 @@ std::optional<RenderingContext::FeImageSubtreeResult> RenderingContext::createFe
     break;
   }
 
+  const std::size_t rebuiltEntities = entitiesBefore - GeneratedShadowEntities(registry_);
   const std::optional<size_t> maybeIndex = createShadowTreeSystem().populateInstance(
       EntityHandle(registry_, hostEntity), computedShadow, ShadowBranchType::OffscreenFeImage,
       targetEntity, RcString(), disabledSink);
@@ -6967,7 +6975,7 @@ std::optional<RenderingContext::FeImageSubtreeResult> RenderingContext::createFe
     return std::nullopt;
   }
 
-  return FeImageSubtreeResult{shadowRoot, lastEntity};
+  return FeImageSubtreeResult{shadowRoot, lastEntity, rebuiltEntities};
 }
 
 namespace {

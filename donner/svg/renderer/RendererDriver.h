@@ -603,6 +603,9 @@ private:
   bool reservePreparedFilterMaterialization(const components::FilterGraph& filterGraph);
   std::optional<std::uint64_t> reservePreparedFilterImage(Vector2i size);
   bool reservePreparedFilterShadowTree(Registry& registry, Entity targetEntity);
+  /// Counts \p count entities of a fragment copy that was built again in this frame.
+  /// @return False when that is past the limit of the frame.
+  bool reserveRebuiltFilterShadowEntities(std::size_t count);
   std::shared_ptr<const std::vector<std::uint8_t>> adoptPreparedFilterSnapshot(
       RendererBitmap snapshot, std::uint64_t reservedBytes, Registry& registry);
   /**

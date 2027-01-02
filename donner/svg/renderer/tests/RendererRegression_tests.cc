@@ -59,6 +59,7 @@
 #include "donner/svg/components/resources/StylesheetImportLoader.h"
 #include "donner/svg/components/resources/SubDocumentCache.h"
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
+#include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeSystem.h"
 #include "donner/svg/components/shape/ShapeSystem.h"
 #include "donner/svg/components/style/StyleSystem.h"
@@ -30213,6 +30214,85 @@ TEST_F(RendererRegressionTests,
   editor::tests::CompareBitmapToBitmap(finalFrame, firstFrame,
                                        "external_doc_two_sizes_feimage_shadow_budget",
                                        editor::tests::PixelmatchIdentityParams());
+}
+
+void CountCreatedCopy(std::size_t& count, Registry& /*registry*/, Entity /*copy*/) {
+  ++count;
+}
+
+// Each size of an external document builds the copy of its <feImage> fragment again. The copies
+// return their share of the shadow tree budget, so another limit must end this work within a frame.
+// A pattern that a <use> in the fragment passes on is part of each copy.
+TEST_F(RendererRegressionTests, RebuiltFeImageFragmentsOfOneFrameHaveALimit) {
+  constexpr std::size_t kSizes = 4;
+  constexpr std::size_t kPatternShapes = 8;
+  std::string external = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+      <defs>
+        <filter id="f" x="0" y="0" width="1" height="1"><feImage href="#art"/></filter>
+        <pattern id="p" width="16" height="16" patternUnits="userSpaceOnUse">)svg";
+  for (std::size_t i = 0; i < kPatternShapes; ++i) {
+    external += R"svg(<rect width="16" height="16" fill="red"/>)svg";
+  }
+  external += R"svg(</pattern>
+        <rect id="shape" width="16" height="16"/>
+        <g id="art"><use href="#shape" fill="url(#p)"/></g>
+      </defs>
+      <symbol id="s" viewBox="0 0 16 16">
+        <rect width="16" height="16" fill="black" filter="url(#f)"/>
+      </symbol>
+    </svg>)svg";
+  constexpr std::string_view kHost = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <use href="external.svg#s" width="16" height="16"/>
+      <use href="external.svg#s" x="32" width="32" height="32"/>
+      <use href="external.svg#s" y="32" width="16" height="16"/>
+      <use href="external.svg#s" x="32" y="32" width="32" height="32"/>
+    </svg>)svg";
+
+  SVGDocument::Settings settings;
+  settings.processingMode = ProcessingMode::DynamicInteractive;
+  settings.resourceLoader = std::make_unique<MapSvgResourceLoader>(
+      std::vector<std::pair<std::string, std::string>>{{"external.svg", external}});
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(kHost, warnings, parser::SVGParser::Options(),
+                                            std::move(settings));
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  document.setCanvasSize(64, 64);
+
+  std::unique_ptr<RendererInterface> renderer = CreateRendererInstance(ActiveRendererBackend());
+  RendererFilterPreparationBudget* frameBudget = renderer->filterPreparationBudget();
+  ASSERT_NE(frameBudget, nullptr);
+  renderer->draw(document);
+  ASSERT_THAT(PixelAt(renderer->takeSnapshot(), 48, 48), testing::ElementsAre(255, 0, 0, 255));
+
+  const std::vector<SVGDocumentHandle> files =
+      document.unsafeRegistry().ctx().get<components::SubDocumentCache>().documents();
+  ASSERT_THAT(files, testing::SizeIs(1));
+  SVGDocument file = SVGDocument::CreateFromHandle(files.front());
+  std::size_t created = 0;
+  file.unsafeRegistry()
+      .on_construct<components::ShadowEntityComponent>()
+      .connect<&CountCreatedCopy>(created);
+
+  for (int frame = 0; frame < 2; ++frame) {
+    SCOPED_TRACE(frame);
+    created = 0;
+    renderer->draw(document);
+    EXPECT_THAT(created, testing::Ge(kSizes * kPatternShapes)) << "each size builds a copy";
+    EXPECT_THAT(frameBudget->rebuiltShadowEntities(), testing::Eq(created));
+    EXPECT_FALSE(frameBudget->rejected());
+  }
+
+  // Room for one copy: the second one is past the limit, and no more are built in this frame.
+  const std::size_t copySize = created / kSizes;
+  frameBudget->setLimitsForTesting({.rebuiltShadowEntities = copySize});
+  created = 0;
+  renderer->draw(document);
+  EXPECT_THAT(created, testing::Eq(2 * copySize));
+  EXPECT_THAT(frameBudget->rebuiltShadowEntities(), testing::Eq(copySize));
+  EXPECT_TRUE(frameBudget->rejected());
 }
 
 }  // namespace

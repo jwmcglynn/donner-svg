@@ -388,6 +388,8 @@ public:
   struct FeImageSubtreeResult {
     Entity firstEntity;  //!< First entity in the shadow subtree.
     Entity lastEntity;   //!< Last entity in the shadow subtree.
+    /// Entities of the copy that was destroyed to build this one, with the patterns inside it.
+    std::size_t rebuiltEntities = 0;
   };
 
   /**

@@ -1642,6 +1642,15 @@ bool RendererDriver::reservePreparedFilterShadowTree(Registry& registry, Entity 
   return accepted;
 }
 
+bool RendererDriver::reserveRebuiltFilterShadowEntities(std::size_t count) {
+  const bool accepted = filters_->budget->reserveRebuiltShadowEntities(count);
+  syncFilterPreparationStats();
+  if (!accepted) {
+    cssMaskWorkBudget_->recordRefusal();
+  }
+  return accepted;
+}
+
 std::shared_ptr<const std::vector<std::uint8_t>> RendererDriver::adoptPreparedFilterSnapshot(
     RendererBitmap snapshot, std::uint64_t reservedBytes, Registry& registry) {
   const std::optional<std::uint64_t> actualBytes = BoundedRgbaBytes(snapshot.dimensions);
@@ -2418,7 +2427,8 @@ std::optional<std::uint64_t> PreparedFragmentRoot(Registry& registry, Entity hos
 
 std::optional<std::pair<Entity, Entity>> ResolveFeImageSliceRange(
     Registry& registry, Entity hostEntity, Entity targetEntity, bool verbose,
-    const std::function<bool(Registry&, Entity)>& reserveShadowTree) {
+    const std::function<bool(Registry&, Entity)>& reserveShadowTree,
+    const std::function<bool(std::size_t)>& reserveRebuiltEntities) {
   if (CanReuseVisibleFeImageTarget(registry, hostEntity, targetEntity)) {
     const auto& targetInstance = registry.get<components::RenderingInstanceComponent>(targetEntity);
     const Entity lastEntity = targetInstance.subtreeLastEntity != entt::null
@@ -2433,10 +2443,11 @@ std::optional<std::pair<Entity, Entity>> ResolveFeImageSliceRange(
     registry.ctx().emplace<components::RenderingContext>(registry);
   }
   auto& renderCtx = registry.ctx().get<components::RenderingContext>();
-  if (auto shadowResult = renderCtx.createFeImageShadowTree(hostEntity, targetEntity, verbose)) {
-    return std::make_pair(shadowResult->firstEntity, shadowResult->lastEntity);
+  const auto shadowResult = renderCtx.createFeImageShadowTree(hostEntity, targetEntity, verbose);
+  if (!shadowResult || !reserveRebuiltEntities(shadowResult->rebuiltEntities)) {
+    return std::nullopt;
   }
-  return std::nullopt;
+  return std::make_pair(shadowResult->firstEntity, shadowResult->lastEntity);
 }
 
 }  // namespace
@@ -2513,9 +2524,9 @@ void RendererDriver::renderFeImageFragmentNode(
   VectorInsertUnique(*filters_->fragmentGuard, entityId);
 
   const auto sliceRange = ResolveFeImageSliceRange(
-      registry, hostEntity, targetEntity, verbose_, [this](Registry& reg, Entity target) {
-        return reservePreparedFilterShadowTree(reg, target);
-      });
+      registry, hostEntity, targetEntity, verbose_,
+      [this](Registry& reg, Entity target) { return reservePreparedFilterShadowTree(reg, target); },
+      [this](std::size_t count) { return reserveRebuiltFilterShadowEntities(count); });
   if (!sliceRange.has_value()) {
     const auto* trees = registry.try_get<components::ComputedShadowTreeComponent>(hostEntity);
     if (trees && trees->isRefused(components::ShadowBranchType::OffscreenFeImage)) {
