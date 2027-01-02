@@ -145,7 +145,6 @@ BACKLOG = {
     "donner/svg/compositor/CompositorController_tests.cc": 2,
     "donner/svg/renderer/geode/tests/GeodeDevice_tests.cc": 3,
     "donner/svg/renderer/geode/tests/GeodeSnapshotReadback_tests.cc": 1,
-    "donner/svg/renderer/tests/RendererDrawAccess_tests.cc": 1,
     "donner/svg/renderer/tests/RendererGeode_tests.cc": 1,
     "donner/svg/renderer/tests/RendererSnapshot_tests.cc": 3,
     "donner/svg/tests/SVGDocumentConcurrency_tests.cc": 1,

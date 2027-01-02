@@ -1422,7 +1422,7 @@ public:
                                      const Box2d& selectionBounds) {
     const std::array<Box2d, 1> bounds = {selectionBounds};
     return shell.selectTool_.tryStartRedragOnSelected(shell.app_, documentPoint, MouseModifiers{},
-                                                      bounds);
+                                                      SelectionBoxes{bounds, bounds});
   }
 
   static bool MoveSelectedShapeDrag(EditorShell& shell, const Vector2d& documentPoint) {

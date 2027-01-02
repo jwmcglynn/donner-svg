@@ -410,7 +410,10 @@ py_test(
     size = "small",
     srcs = ["ci_concurrency_policy_tests.py"],
     data = ["//:github_action_definitions"],
-    deps = ["@rules_python//python/runfiles"],
+    deps = [
+        "//tools/ci:main_settle",
+        "@rules_python//python/runfiles",
+    ],
 )
 
 py_test(

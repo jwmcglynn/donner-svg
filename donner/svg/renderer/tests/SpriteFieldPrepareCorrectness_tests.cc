@@ -283,7 +283,8 @@ TEST_F(FontCollectionFieldTest, ShortcutMatchesTheFullGraph) {
   (void)drawFrames(kWarmFrames, kMeasuredFrames);
   for (int use = 0; use < kField.sheets; ++use) {
     SVGDocument sheet = sheetOf(use);
-    const Registry& registry = sheet.registry();
+    const DocumentReadAccess access = sheet.readAccess();
+    const Registry& registry = access.registry();
     const components::FontResourceGraph graph(registry);
     for (int index = 0; index < kField.spritesPerSheet; ++index) {
       const std::string id = "#sprite-" + std::to_string(index);

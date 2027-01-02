@@ -17,13 +17,17 @@ struct ExternalStylesheetSpec {
   RcString href;   ///< External stylesheet URI.
   RcString type;   ///< Optional MIME type (empty or `text/css`).
   RcString media;  ///< Optional media query list.
+  /// Whether a limit refused to read the instruction, so that it can name any style sheet. The
+  /// other values are empty then.
+  bool isRefused = false;
 };
 
 /**
  * Parse W3C `xml-stylesheet` processing-instruction pseudo-attributes.
  *
- * Returns `std::nullopt` if malformed, missing or empty `href`, `alternate="yes"`, non-CSS `type`,
- * or exceeding the pseudo-attribute cap.
+ * Returns `std::nullopt` if malformed, missing or empty `href`, `alternate="yes"`, or non-CSS
+ * `type`. The result is \ref ExternalStylesheetSpec::isRefused if the instruction has more than 64
+ * pseudo-attributes.
  *
  * @param data Processing-instruction data payload (everything after `<?xml-stylesheet`).
  */
