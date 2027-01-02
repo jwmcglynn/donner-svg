@@ -99,6 +99,25 @@ std::string_view CheckTokenBounds(const XMLToken& token, std::string_view source
   return text;
 }
 
+struct SplitFuzzerInput {
+  BitStream bits;
+  std::string_view source;
+};
+
+/// Splits raw fuzzer bytes into optional control bits and the XML source to tokenize. Inputs
+/// starting with `<` are real XML/SVG documents and are tokenized from byte 0 with no control
+/// prefix; other inputs use byte 0 as a control-byte count.
+SplitFuzzerInput SplitInput(const uint8_t* data, std::size_t size) {
+  if (data[0] == '<') {
+    return {BitStream(nullptr, 0), std::string_view(reinterpret_cast<const char*>(data), size)};
+  }
+  const std::size_t controlSize = data[0] % size;
+  const std::size_t availableControlSize = std::min<std::size_t>(controlSize, size - 1);
+  const char* sourceData = reinterpret_cast<const char*>(data + 1 + availableControlSize);
+  const std::size_t sourceSize = size - 1 - availableControlSize;
+  return {BitStream(data + 1, availableControlSize), std::string_view(sourceData, sourceSize)};
+}
+
 }  // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
@@ -107,14 +126,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   }
 
   const std::string_view fullInput(reinterpret_cast<const char*>(data), size);
-  const std::size_t controlSize = data[0] % size;
-  const uint8_t* controlData = data + 1;
-  const std::size_t availableControlSize = std::min<std::size_t>(controlSize, size - 1);
-  BitStream bits(controlData, availableControlSize);
-
-  const char* sourceData = reinterpret_cast<const char*>(data + 1 + availableControlSize);
-  const std::size_t sourceSize = size - 1 - availableControlSize;
-  const std::string_view source(sourceData, sourceSize);
+  SplitFuzzerInput split = SplitInput(data, size);
+  BitStream& bits = split.bits;
+  const std::string_view source = split.source;
 
   std::vector<FileOffset> elementStartOffsets;
   std::vector<XMLToken> recordedTokens;

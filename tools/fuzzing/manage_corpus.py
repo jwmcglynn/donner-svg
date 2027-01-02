@@ -36,8 +36,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from run_continuous_fuzz import (
     REPO_ROOT,
     STATE_DIR,
+    _copy_seed_files,
     discover_targets,
     build_targets,
+    fuzzer_runfiles_env,
     FuzzerTarget,
 )
 
@@ -118,8 +120,13 @@ def minimize_target(
         if persistent_target_dir.is_dir() and result["before_persistent"] > 0:
             cmd.append(str(persistent_target_dir))
 
-        # Add in-tree corpus as input (to preserve seed coverage)
-        if target.corpus_dir and target.corpus_dir.is_dir():
+        # Add declared target corpus (or in-tree corpus dir) as input to preserve seed coverage
+        if target.corpus_files:
+            declared_dir = Path(tmp) / "declared_corpus"
+            declared_dir.mkdir()
+            _copy_seed_files(target.corpus_files, declared_dir)
+            cmd.append(str(declared_dir))
+        elif target.corpus_dir and target.corpus_dir.is_dir():
             cmd.append(str(target.corpus_dir))
 
         proc = subprocess.run(
@@ -127,6 +134,7 @@ def minimize_target(
             capture_output=True,
             text=True,
             timeout=300,  # 5 minute timeout for merge
+            env=fuzzer_runfiles_env(target.binary_path),
         )
 
         if proc.returncode != 0:

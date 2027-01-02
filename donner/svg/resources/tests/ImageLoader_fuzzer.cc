@@ -135,6 +135,13 @@ void ExerciseGifAnimation(const std::vector<uint8_t>& bytes, std::size_t fuzzCan
   }
 }
 
+#ifndef DONNER_IMAGE_LOADER_FUZZ_PRODUCTION_BUDGET
+/// Explicit prefix selecting a small per-input decoded-byte budget (`DLIM` + 1 scale byte) so real
+/// image files (including GIF ending in `00 3B` and JPEG ending in `FF D9`) always use the full
+/// fuzz decode budget.
+constexpr std::array<uint8_t, 4> kSmallBudgetPrefix = {'D', 'L', 'I', 'M'};
+#endif
+
 }  // namespace
 
 /// Fuzzer entry point, see https://llvm.org/docs/LibFuzzer.html
@@ -152,8 +159,10 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   constexpr size_t kMaximumFuzzDecodedImageSize = 1u << 20;
   const size_t fuzzCanvasCap = kMaximumFuzzDecodedImageSize;
   size_t maximumDecodedImageSize = kMaximumFuzzDecodedImageSize;
-  if (size >= 2 && (data[size - 1] & 1u) != 0) {
-    maximumDecodedImageSize = 4u * (static_cast<size_t>(data[size - 2]) + 1u);
+  if (size >= kSmallBudgetPrefix.size() + 1 &&
+      std::ranges::equal(rawInput.first(kSmallBudgetPrefix.size()), kSmallBudgetPrefix)) {
+    maximumDecodedImageSize = 4u * (static_cast<size_t>(data[kSmallBudgetPrefix.size()]) + 1u);
+    bytes.assign(data + kSmallBudgetPrefix.size() + 1, data + size);
   }
 #endif
 

@@ -39,6 +39,7 @@ import subprocess
 import sys
 import threading
 import time
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -58,8 +59,10 @@ class FuzzerTarget:
     name: str
     # Path to the built binary (populated after build)
     binary_path: Optional[Path] = None
-    # In-tree corpus directory (populated during discovery)
+    # In-tree corpus directory (fallback when declared corpus files are unavailable)
     corpus_dir: Optional[Path] = None
+    # Explicit corpus files declared by the target's Bazel `corpus` attribute
+    corpus_files: list[Path] = field(default_factory=list)
 
 
 @dataclass
@@ -142,6 +145,95 @@ def parse_bazel_query_output(
     return results
 
 
+def _label_to_path(repo_root: Path, label: str) -> Optional[Path]:
+    """Convert an in-repo Bazel source-file label like //pkg:rel/file to a Path."""
+    if not label.startswith("//") or ":" not in label:
+        return None
+    package, rel = label[2:].split(":", 1)
+    return repo_root / package / rel if package else repo_root / rel
+
+
+def parse_declared_corpora_xml(repo_root: Path, xml_output: str) -> dict[str, list[Path]]:
+    """Parse `bazel query --output=xml` output mapping binary labels to declared corpus files."""
+    if not xml_output.strip():
+        return {}
+    try:
+        root = ET.fromstring(xml_output)
+    except ET.ParseError:
+        return {}
+
+    soak_corpora: dict[str, str] = {}
+    filegroups: dict[str, list[str]] = {}
+    source_files: set[str] = set()
+
+    for elem in root:
+        if elem.tag == "source-file":
+            name = elem.attrib.get("name")
+            if name:
+                source_files.add(name)
+        elif elem.tag == "rule":
+            rule_class = elem.attrib.get("class")
+            rule_name = elem.attrib.get("name", "")
+            if rule_class == "_fuzzer_soak_test":
+                binary_label = None
+                corpus_label = None
+                for child in elem:
+                    if child.tag == "label" and child.attrib.get("name") == "binary":
+                        binary_label = child.attrib.get("value")
+                    elif child.tag == "label" and child.attrib.get("name") == "corpus":
+                        corpus_label = child.attrib.get("value")
+                if binary_label and corpus_label:
+                    soak_corpora[binary_label] = corpus_label
+            elif rule_class == "filegroup" and rule_name:
+                srcs: list[str] = []
+                for child in elem:
+                    if child.tag == "list" and child.attrib.get("name") == "srcs":
+                        for item in child:
+                            val = item.attrib.get("value")
+                            if val:
+                                srcs.append(val)
+                filegroups[rule_name] = srcs
+
+    def _expand(label: str, visited: set[str]) -> list[Path]:
+        if label in visited:
+            return []
+        visited.add(label)
+        if label in filegroups:
+            files: list[Path] = []
+            for src in filegroups[label]:
+                files.extend(_expand(src, visited))
+            return files
+        if label in source_files or label.startswith("//"):
+            path = _label_to_path(repo_root, label)
+            if path is not None and path.is_file():
+                return [path]
+        return []
+
+    resolved: dict[str, list[Path]] = {}
+    for binary_label, corpus_label in soak_corpora.items():
+        files = sorted(set(_expand(corpus_label, set())))
+        if files:
+            resolved[binary_label] = files
+    return resolved
+
+
+def discover_declared_corpora(repo_root: Path) -> dict[str, list[Path]]:
+    """Query Bazel for the declared corpus files of all fuzzer soak targets."""
+    query = (
+        'let s = kind("_fuzzer_soak_test rule", attr(tags, "fuzz_target", //...)) in '
+        '$s + deps(labels(corpus, $s))'
+    )
+    result = subprocess.run(
+        ["bazel", "query", query, "--output=xml"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        return {}
+    return parse_declared_corpora_xml(repo_root, result.stdout)
+
+
 def discover_targets(repo_root: Path, name_filter: Optional[str] = None) -> list[FuzzerTarget]:
     """Discover fuzzer targets via Bazel query."""
     print("Discovering fuzzer targets...")
@@ -159,9 +251,12 @@ def discover_targets(repo_root: Path, name_filter: Optional[str] = None) -> list
         print(f"ERROR: bazel query failed:\n{result.stderr}", file=sys.stderr)
         sys.exit(1)
 
+    declared_corpora = discover_declared_corpora(repo_root)
+
     targets = []
     for label, name in parse_bazel_query_output(result.stdout, name_filter):
         target = FuzzerTarget(label=label, name=name)
+        target.corpus_files = declared_corpora.get(label, [])
         target.corpus_dir = find_corpus_dir(repo_root, label, name)
         targets.append(target)
 
@@ -202,11 +297,11 @@ def find_corpus_dir(repo_root: Path, label: str, name: str) -> Optional[Path]:
 # ---------------------------------------------------------------------------
 
 def build_targets(repo_root: Path, targets: list[FuzzerTarget]) -> bool:
-    """Build all fuzzer targets with --config=asan-fuzzer."""
+    """Build all fuzzer targets with --config=asan-fuzzer and --config=text-full."""
     labels = [t.label for t in targets]
     print(f"Building {len(labels)} fuzzer targets...")
     result = subprocess.run(
-        ["bazel", "build", "--config=asan-fuzzer"] + labels,
+        ["bazel", "build", "--config=asan-fuzzer", "--config=text-full"] + labels,
         cwd=repo_root,
     )
     if result.returncode != 0:
@@ -259,11 +354,40 @@ def parse_stats_line(line: str) -> Optional[dict]:
     return result if result else None
 
 
+def fuzzer_runfiles_env(
+    binary_path: Path, base_env: Optional[dict[str, str]] = None
+) -> dict[str, str]:
+    """Build the subprocess environment with RUNFILES_DIR set for a Bazel-built fuzzer binary."""
+    env = dict(os.environ if base_env is None else base_env)
+    runfiles_dir = Path(f"{binary_path}.runfiles")
+    if runfiles_dir.is_dir():
+        env["RUNFILES_DIR"] = str(runfiles_dir)
+        env["TEST_SRCDIR"] = str(runfiles_dir)
+    else:
+        manifest = Path(f"{binary_path}.runfiles_manifest")
+        if manifest.is_file():
+            env["RUNFILES_MANIFEST_FILE"] = str(manifest)
+    return env
+
+
+def _copy_seed_files(files: list[Path], dest_dir: Path) -> None:
+    """Copy seed files into dest_dir, disambiguating colliding basenames."""
+    for index, src in enumerate(files):
+        if not src.is_file():
+            continue
+        dest = dest_dir / src.name
+        if dest.exists():
+            dest = dest_dir / f"{index}_{src.name}"
+        shutil.copy2(src, dest)
+
+
 def _seed_corpus(target: FuzzerTarget, work_corpus: Path,
                   persistent_corpus_dir: Optional[Path]) -> None:
-    """Seed the working corpus directory from in-tree and persistent sources."""
-    # Seed from in-tree corpus
-    if target.corpus_dir and target.corpus_dir.is_dir():
+    """Seed the working corpus directory from declared target corpus, in-tree, and persistent sources."""
+    # Seed from declared target corpus files when available, else in-tree corpus directory
+    if target.corpus_files:
+        _copy_seed_files(target.corpus_files, work_corpus)
+    elif target.corpus_dir and target.corpus_dir.is_dir():
         for f in target.corpus_dir.iterdir():
             if f.is_file():
                 dest = work_corpus / f.name
@@ -368,6 +492,7 @@ def run_fuzzer(
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             cwd=output_dir / target.name,
+            env=fuzzer_runfiles_env(target.binary_path),
         )
 
         # Use os-level fd for non-blocking reads with select() so we can
@@ -616,7 +741,12 @@ def main() -> None:
         sys.exit(1)
     print(f"Found {len(targets)} fuzzer target(s):")
     for t in targets:
-        corpus_info = f" (corpus: {t.corpus_dir})" if t.corpus_dir else " (no corpus)"
+        if t.corpus_files:
+            corpus_info = f" (corpus: {len(t.corpus_files)} files)"
+        elif t.corpus_dir:
+            corpus_info = f" (corpus: {t.corpus_dir})"
+        else:
+            corpus_info = " (no corpus)"
         print(f"  {t.name}{corpus_info}")
 
     # Build
