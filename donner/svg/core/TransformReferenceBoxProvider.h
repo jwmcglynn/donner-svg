@@ -31,8 +31,6 @@ struct TransformReferenceBoxProvider {
 struct TransformReferenceBox {
   /// The box, or none if nothing contributes to it or if measuring it exceeded a visit limit.
   std::optional<Box2d> box;
-  /// Elements visited by this box's own walk.
-  std::size_t ownVisits = 0;
   /// Elements visited to measure this box and every transform reference box inside its content.
   std::size_t visits = 0;
   /// Whether this box or one inside its content exceeded the per-box visit limit, or was cut off
@@ -119,7 +117,6 @@ public:
         if (!result) {
           result = it->second;
         } else {
-          result->ownVisits = std::min(result->ownVisits, it->second.ownVisits);
           result->visits = std::max(result->visits, it->second.visits);
           result->limitExceeded = result->limitExceeded || it->second.limitExceeded;
         }
