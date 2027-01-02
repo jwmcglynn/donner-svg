@@ -1693,6 +1693,7 @@ void ExpectPresentationSlot(gui::EditorWindow& window);
 svg::RendererBitmap CaptureShellFrame(gui::EditorWindow& window, EditorShell& shell,
                                       bool contentOnly = false);
 void RunIdleFramesToQuiescence(gui::EditorWindow& window, EditorShell& shell, int frames = 4);
+void SeekPausedPreviewAndWait(gui::EditorWindow& window, EditorShell& shell, double seconds);
 void RunFramesUntilDisplayedSelectionBounds(gui::EditorWindow& window, EditorShell& shell);
 std::uint64_t HoldRasterWhileLiveDocumentAdvances(gui::EditorWindow& window, EditorShell& shell);
 bool WaitForStyleSourceDecorations(EditorShell& shell);
