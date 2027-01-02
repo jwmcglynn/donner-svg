@@ -29,7 +29,8 @@ using AddLineNumbers = std::function<SourceRange(SourceRange)>;
  * @param addLineNumbers Finds the lines of the scripts for error messages. If the text is not
  * known, the messages count the lines from the start of the code.
  * @param warnings Gets the errors of the scripts, and a warning for each script that is not
- *     supported.
+ *     supported. Their \ref ParseDiagnostic::kind says if all scripts ended. It gets that
+ *     one even if its limits are reached.
  */
 void RunDocumentScripts(svg::SVGDocument& document, const ScriptLimits& limits,
                         const AddLineNumbers& addLineNumbers, ParseWarningSink& warnings);

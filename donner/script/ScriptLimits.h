@@ -28,10 +28,16 @@ struct ScriptLimits {
   std::size_t sourceBytes = 1024 * 1024;  ///< Length of one script.
 
   /// Time for one outermost call into the engine. The engine checks it often, but not all the time,
-  /// so a script can run somewhat longer.
+  /// so a script can run somewhat longer. See also \ref pauseTime.
   std::chrono::milliseconds runTime{100};
 
-  /// Time for all `<script>` elements of a document together, when the document is parsed.
+  /// Time that does not have to count for \ref runTime, so that a pause of the computer does not
+  /// stop a script. Of the time between two checks of the engine, at most 10 ms count, and the rest
+  /// uses this up. A slow function looks like a pause, so all calls share it. It fills up again by
+  /// 10 ms for each second. When it is used up, all real time counts.
+  std::chrono::milliseconds pauseTime{1000};
+
+  /// Real time for all `<script>` elements of a document together, when the document is parsed.
   std::chrono::milliseconds loadTime{1000};
 
   std::uint32_t pendingJobs = 10'000;  ///< Promise callbacks for one outermost call.

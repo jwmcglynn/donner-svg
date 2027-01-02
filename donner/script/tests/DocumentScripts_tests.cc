@@ -37,6 +37,7 @@ using svg::SVGElement;
 using svg::parser::SVGParser;
 using testing::ElementsAre;
 using testing::Eq;
+using testing::Field;
 using testing::Gt;
 using testing::HasSubstr;
 using testing::IsEmpty;
@@ -300,6 +301,15 @@ TEST_F(DocumentScriptsTest, AnErrorEndsOnlyOneScript) {
   EXPECT_THAT(document.takeScriptDiagnostics(), IsEmpty());
 }
 
+TEST_F(DocumentScriptsTest, KindOfAnErrorSaysIfAllScriptsEnded) {
+  const auto kind = [](DiagnosticKind value) { return Field(&ParseDiagnostic::kind, value); };
+  SVGDocument document = parse(Source("", "onclick='throw 1' onfocus='for (;;) {}'"));
+  Send(document, "root", "click");
+  Send(document, "root", "focus");
+  EXPECT_THAT(document.takeScriptDiagnostics(),
+              ElementsAre(kind(DiagnosticKind::ScriptError), kind(DiagnosticKind::ScriptsStopped)));
+}
+
 TEST_F(DocumentScriptsTest, KeepsAtMostOneHundredErrors) {
   SVGDocument document = parse(Source("", "onclick='throw 1'"));
   for (int i = 0; i < 103; ++i) {
@@ -308,6 +318,36 @@ TEST_F(DocumentScriptsTest, KeepsAtMostOneHundredErrors) {
   const std::vector<std::string> reasons = Reasons(document.takeScriptDiagnostics());
   ASSERT_THAT(reasons, SizeIs(101));
   EXPECT_EQ(reasons.back(), "3 more script errors were dropped");
+}
+
+TEST_F(DocumentScriptsTest, KeepsTheErrorThatStoppedAllScriptsAfterOneHundredOthers) {
+  SVGDocument document = parse(Source(R"(<script>
+    for (let i = 100; i > 0; --i) {
+      setTimeout(() => { throw i; });
+    }
+    setTimeout(() => { for (;;) {} });
+  </script>)"));
+  EXPECT_THAT(warnings, IsEmpty());
+
+  document.setTime(1.0);
+  const std::vector<ParseDiagnostic> diagnostics = document.takeScriptDiagnostics();
+  ASSERT_THAT(diagnostics, SizeIs(101));
+  EXPECT_EQ(diagnostics.back().kind, DiagnosticKind::ScriptsStopped);
+  EXPECT_THAT(std::string(diagnostics.back().reason), HasSubstr("takes too long"));
+}
+
+TEST_F(DocumentScriptsTest, ErrorThatStoppedAllScriptsNeedsNoPlaceAmongTheWarnings) {
+  SVGParser::Options tooLittleMemory = TestOptions();
+  tooLittleMemory.scriptLimits.memoryBytes = 1024;
+  const std::string source = Source("<script>throw 1</script><script>for (;;) {}</script>");
+  for (const auto& [options, reason] :
+       {std::pair(TestOptions(), "takes too long"), std::pair(tooLittleMemory, "to start")}) {
+    SCOPED_TRACE(reason);
+    ParseWarningSink full = ParseWarningSink::Bounded(0, 0);
+    EXPECT_THAT(SVGParser::ParseSVG(source, full, options), NoParseError());
+    ASSERT_THAT(Reasons(full.warnings()), ElementsAre(HasSubstr(reason)));
+    EXPECT_EQ(full.warnings().front().kind, DiagnosticKind::ScriptsStopped);
+  }
 }
 
 TEST_F(DocumentScriptsTest, LoadTimeCoversAllElements) {

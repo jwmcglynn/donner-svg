@@ -37,6 +37,11 @@ enum class DiagnosticKind : uint8_t {
   NodeLimit,        ///< The tree has more nodes than the limit.
   DepthLimit,       ///< The tree is deeper than the limit.
   AttributeLimit,   ///< An element or the tree has more attributes than the limit.
+  ScriptError,      ///< A script failed or did not run. The other scripts of the document can still
+                    ///< run.
+  ScriptsStopped,   ///< A limit ended all scripts of the document.
+  ScriptLowStack,   ///< The thread has too little free stack, which ended all scripts of the
+                    ///< document.
 };
 
 /// Whether \p kind says that a text or a tree goes over a resource limit.
@@ -47,11 +52,13 @@ constexpr bool IsLimit(DiagnosticKind kind) {
     case DiagnosticKind::NodeLimit:
     case DiagnosticKind::DepthLimit:
     case DiagnosticKind::AttributeLimit: return true;
-    case DiagnosticKind::General:
-    case DiagnosticKind::UnclosedSection:
-    case DiagnosticKind::UnclosedElement: return false;
+    default: return false;
   }
-  return false;
+}
+
+/// Whether \p kind says that no script of the document can run anymore.
+constexpr bool StopsAllScripts(DiagnosticKind kind) {
+  return kind == DiagnosticKind::ScriptsStopped || kind == DiagnosticKind::ScriptLowStack;
 }
 
 /**
@@ -86,13 +93,15 @@ struct ParseDiagnostic {
   }
 
   /// Create a warning diagnostic at a single offset.
-  static ParseDiagnostic Warning(RcString reason, FileOffset location) {
-    return {DiagnosticSeverity::Warning, std::move(reason), {location, location}};
+  static ParseDiagnostic Warning(RcString reason, FileOffset location,
+                                 DiagnosticKind kind = DiagnosticKind::General) {
+    return {DiagnosticSeverity::Warning, std::move(reason), {location, location}, kind};
   }
 
   /// Create a warning diagnostic with a source range.
-  static ParseDiagnostic Warning(RcString reason, SourceRange range) {
-    return {DiagnosticSeverity::Warning, std::move(reason), range};
+  static ParseDiagnostic Warning(RcString reason, SourceRange range,
+                                 DiagnosticKind kind = DiagnosticKind::General) {
+    return {DiagnosticSeverity::Warning, std::move(reason), range, kind};
   }
 
   /// Equality operator.

@@ -184,6 +184,26 @@ TEST(ParseWarningSink, BoundsWarningBytes) {
   EXPECT_TRUE(sink.resourceLimitExceeded());
 }
 
+TEST(ParseWarningSink, TakesAnImportantWarningBeyondItsLimits) {
+  ParseWarningSink full = ParseWarningSink::Bounded(1, 4);
+  full.add(ParseDiagnostic::Warning("kept", FileOffset::Offset(0)));
+  full.addBeyondLimits(ParseDiagnostic::Warning("important", FileOffset::Offset(1)));
+  full.add(ParseDiagnostic::Warning("", FileOffset::Offset(2)));
+  EXPECT_THAT(full.warnings(), ElementsAre(WarningAt("kept", 0), WarningAt("important", 1)));
+  EXPECT_TRUE(full.resourceLimitExceeded());
+  EXPECT_FALSE(full.remainingAllowance().isEnabled());
+
+  ParseWarningSink withPlace;
+  withPlace.addBeyondLimits(ParseDiagnostic::Warning("important", FileOffset::Offset(0)));
+  withPlace.add(ParseDiagnostic::Warning("later", FileOffset::Offset(1)));
+  EXPECT_THAT(withPlace.warnings(), ElementsAre(WarningAt("important", 0), WarningAt("later", 1)));
+  EXPECT_FALSE(withPlace.resourceLimitExceeded());
+
+  ParseWarningSink disabled = ParseWarningSink::Disabled();
+  disabled.addBeyondLimits(ParseDiagnostic::Warning("important", FileOffset::Offset(0)));
+  EXPECT_THAT(disabled.warnings(), IsEmpty());
+}
+
 TEST(ParseWarningSink, MarkResourceLimitExceededReportsIncompleteAndDropsLaterWarnings) {
   ParseWarningSink sink;
   sink.add(ParseDiagnostic::Warning("kept", FileOffset::Offset(0)));

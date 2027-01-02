@@ -1712,6 +1712,82 @@ TEST(EditorShellTest, PreviewScriptSeesTheKeysThatAreHeld) {
   RunShellFrame(window, shell);
 }
 
+/// Draw only the bar with the playback controls of Preview in one frame, and return its text. ImGui
+/// hands a logged window to the clipboard function when the window ends; this one keeps the system
+/// clipboard out of it.
+std::string PreviewBarText(gui::EditorWindow& window, EditorShell& shell) {
+  static std::string text;
+  text.clear();
+  window.beginFrame();
+  ImGuiPlatformIO& platform = ImGui::GetPlatformIO();
+  const auto setClipboardText = std::exchange(
+      platform.Platform_SetClipboardTextFn, [](ImGuiContext*, const char* value) { text = value; });
+  ImGui::LogToClipboard();
+  EditorShellTestAccess::RenderPreviewTransport(shell);
+  ImGui::LogFinish();
+  platform.Platform_SetClipboardTextFn = setClipboardText;
+  window.endFrame();
+  return text;
+}
+
+constexpr std::string_view kHowToRestartScripts = "Click Edit, then Preview to start them again.";
+
+/// Matches the text of \ref PreviewBarText if it has the time, but nothing about scripts.
+auto HasNoScriptMessage() {
+  return testing::AllOf(testing::HasSubstr(" / "), testing::Not(testing::HasSubstr("cript")));
+}
+
+TEST(EditorShellTest, PreviewSaysThatALimitStoppedTheScripts) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  ASSERT_TRUE(window.valid());
+  EditorShell shell(window, OptionsWithSource(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" onmousedown="for (;;) {}">
+      <rect x="10" y="10" width="80" height="80"/>
+    </svg>)svg"));
+  EditorShellTestAccess::SetAnimationPreview(shell, true);
+  const std::optional<Vector2d> point = AwaitPreviewPointerTarget(window, shell, Vector2d(50, 50));
+  ASSERT_TRUE(point.has_value());
+  EXPECT_THAT(PreviewBarText(window, shell), HasNoScriptMessage()) << "Nothing went wrong yet";
+  const ImGuiWindow* const bar = ImGui::FindWindowByName("##preview_transport");
+  ASSERT_THAT(bar, testing::NotNull());
+  const float heightWithoutMessage = bar->Size.y;
+
+  ImGuiIO& io = ImGui::GetIO();
+  io.AddMousePosEvent(static_cast<float>(point->x), static_cast<float>(point->y));
+  RunShellFrame(window, shell);
+  io.AddMouseButtonEvent(0, true);
+  RunShellFrame(window, shell);
+  io.AddMouseButtonEvent(0, false);
+  RunIdleFramesToQuiescence(window, shell);
+  EXPECT_THAT(PreviewBarText(window, shell),
+              testing::AllOf(testing::HasSubstr("The script takes too long"),
+                             testing::HasSubstr(kHowToRestartScripts)));
+  EXPECT_THAT(bar->Size.y, testing::Gt(heightWithoutMessage)) << "The bar has room for the message";
+
+  EditorShellTestAccess::SetAnimationPreview(shell, false);
+  EditorShellTestAccess::SetAnimationPreview(shell, true);
+  RunIdleFramesToQuiescence(window, shell);
+  EXPECT_THAT(PreviewBarText(window, shell), HasNoScriptMessage()) << "The scripts run again";
+}
+
+TEST(EditorShellTest, PreviewShowsAnErrorOfAScript) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  ASSERT_TRUE(window.valid());
+  EditorShell shell(window, OptionsWithSource(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <script>missingFunction()</script>
+    </svg>)svg"));
+  RunIdleFramesToQuiescence(window, shell);
+
+  EditorShellTestAccess::SetAnimationPreview(shell, true);
+  RunIdleFramesToQuiescence(window, shell);
+
+  EXPECT_THAT(
+      PreviewBarText(window, shell),
+      testing::AllOf(testing::HasSubstr("in line 3: "), testing::HasSubstr("missingFunction"),
+                     testing::Not(testing::HasSubstr(kHowToRestartScripts))));
+}
+
 TEST(EditorShellTest, PreviewRunsScriptsWithoutChangingTheDocument) {
   constexpr std::string_view source = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">

@@ -453,6 +453,8 @@ animated GIFs. Preview drives the document through the same public API an embedd
   disabled; viewport navigation stays available. Each rendered frame captures bounded hit geometry,
   so pointer events are hit-tested against the frame on screen and delivered with
   `SVGDocument::dispatchMouseEvent()` to `begin`/`end` event triggers.
+- **Script errors.** The bar with the playback controls shows the last error of the document's
+  scripts, or why all of them stopped and how to start them again.
 
 The **Animation** sample in the sample catalog exercises hover, press, click and motion timing.
 

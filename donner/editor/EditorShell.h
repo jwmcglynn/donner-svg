@@ -1308,6 +1308,7 @@ private:
   bool previewDragging_ = false;
   std::optional<double> pendingPreviewSeek_;
   std::optional<AsyncSVGDocument::PreviewRange> previewRange_;
+  std::string previewScriptMessage_;  ///< What the last frame showed above the controls.
   AsyncSVGDocument::AnimationFrameSchedule previewSchedule_;
   std::uint64_t previewScheduleVersion_ = 0;
   AsyncSVGDocument::AnimationFrameSchedule previewFrameSchedule();
@@ -1315,6 +1316,7 @@ private:
   bool holdPreviewTransport(double nowSeconds);
   std::optional<float> nextPlayingWakeSeconds();
   void renderPreviewTransport();
+  void renderPreviewScriptMessage();
   double displayedPreviewTime(double nowSeconds) const;
   void renderPreviewPlayhead(double nowSeconds, bool showTimes);
   void togglePreviewPlayback(double now);

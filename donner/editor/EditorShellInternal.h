@@ -188,6 +188,10 @@ struct DocumentLoadFailureNotice {
 [[nodiscard]] DocumentLoadFailureNotice DocumentLoadFailureNoticeFor(
     std::string_view reason, std::optional<std::size_t> line);
 
+/// Explain in Preview why the scripts of the document stopped, or what was wrong in one of them.
+/// @param error An error of \ref AsyncSVGDocument::previewScriptError.
+[[nodiscard]] std::string PreviewScriptMessageFor(const ParseDiagnostic& error);
+
 /// Discoverability hint for the idle text tool ("double-click places point
 /// text, drag draws a box"). Empty while a session or box drag is active -
 /// the hint only shows when the next click/drag would act on empty canvas.

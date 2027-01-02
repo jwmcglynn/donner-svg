@@ -3,6 +3,9 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <chrono>
+#include <cstdint>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -30,10 +33,11 @@ using testing::AllOf;
 using testing::AnyOf;
 using testing::Eq;
 using testing::Field;
+using testing::Ge;
 using testing::Gt;
 using testing::HasSubstr;
 using testing::IsEmpty;
-
+using testing::Lt;
 using testing::NotNull;
 using testing::Optional;
 using testing::SizeIs;
@@ -156,6 +160,128 @@ TEST(ScriptEngine, RealTimeLimitEndsAnEndlessLoop) {
   const auto engine = ScriptEngine::Create({.limits = {.runTime = std::chrono::milliseconds(20)}});
   ASSERT_THAT(engine, NotNull());
   EXPECT_THAT(engine->run({.code = "for (;;) {}"}), IsError(ScriptErrorType::TimeLimit));
+}
+
+/// Runs scripts with a clock that only moves when the test or the function `pause` moves it.
+class ScriptPauseTest : public testing::Test {
+protected:
+  using Milliseconds = std::chrono::milliseconds;
+
+  void SetUp() override {
+    ASSERT_THAT(engine, NotNull());
+    ASSERT_THAT(engine->call([this](JSContext* context) { return addPause(context); }),
+                Eq(std::nullopt));
+  }
+
+  /// Define `pause(milliseconds)`. It stands for a slow DOM function, or for a pause of the
+  /// computer: the engine checks the time before and after it.
+  bool addPause(JSContext* context) {
+    JS_SetContextOpaque(context, this);
+    const JSValue global = JS_GetGlobalObject(context);
+    const int result =
+        JS_SetPropertyStr(context, global, "pause", JS_NewCFunction(context, &Pause, "pause", 1));
+    JS_FreeValue(context, global);
+    return result >= 0;
+  }
+
+  static JSValue Pause(JSContext* context, JSValueConst, int, JSValueConst* arguments) {
+    auto& self = *static_cast<ScriptPauseTest*>(JS_GetContextOpaque(context));
+    std::int32_t milliseconds = 0;
+    if (JS_ToInt32(context, &milliseconds, arguments[0]) < 0) {
+      return JS_EXCEPTION;
+    }
+    if (self.engine->checkLimits()) {
+      self.now += Milliseconds(milliseconds);
+      self.engine->checkLimits();
+    }
+    return JS_UNDEFINED;
+  }
+
+  /// Run a script and return how much time it took.
+  Milliseconds timeOf(std::string_view code) {
+    const auto start = now;
+    error = engine->run({.code = code});
+    return std::chrono::duration_cast<Milliseconds>(now - start);
+  }
+
+  std::chrono::steady_clock::time_point now;
+  std::chrono::steady_clock::duration timeOfACheck{0};  ///< Added each time the engine asks.
+  std::optional<ScriptError> error;                     ///< Result of the last \ref timeOf.
+  std::unique_ptr<ScriptEngine> engine =
+      ScriptEngine::Create({.limitClock = [this] { return now += timeOfACheck; }});
+};
+
+TEST_F(ScriptPauseTest, APauseDoesNotStopAScript) {
+  EXPECT_EQ(timeOf("pause(500)"), Milliseconds(500));
+  EXPECT_THAT(error, Eq(std::nullopt));
+  EXPECT_THAT(engine->run({.code = "1"}), Eq(std::nullopt)) << "The next script runs too";
+}
+
+TEST_F(ScriptPauseTest, AnEndlessScriptStopsAfterTheRunTime) {
+  timeOfACheck = Milliseconds(1);
+  EXPECT_THAT(timeOf("for (;;) {}"), AllOf(Ge(Milliseconds(100)), Lt(Milliseconds(110))));
+  EXPECT_THAT(error, IsError(ScriptErrorType::TimeLimit));
+}
+
+TEST_F(ScriptPauseTest, AnEndlessScriptWithSlowFunctionsStopsWhenTheAllowanceIsUsedUp) {
+  // Two calls use the allowance of 1 s. The third one has nothing left, so it counts in full.
+  EXPECT_EQ(timeOf("for (;;) pause(500)"), Milliseconds(1500));
+  EXPECT_THAT(error, IsError(ScriptErrorType::TimeLimit));
+}
+
+TEST_F(ScriptPauseTest, APauseLongerThanTheAllowanceStopsAScript) {
+  timeOf("pause(1099)");
+  EXPECT_THAT(error, Eq(std::nullopt));
+  now += std::chrono::hours(1);
+  timeOf("pause(1100)");
+  EXPECT_THAT(error, IsError(ScriptErrorType::TimeLimit))
+      << "The allowance fills up, but never holds more than 1 s";
+}
+
+TEST_F(ScriptPauseTest, ScriptsThatStayBelowTheLimitShareOneAllowance) {
+  timeOf("pause(1010)");
+  ASSERT_THAT(error, Eq(std::nullopt)) << "This uses up the allowance";
+
+  timeOf("for (let i = 0; i < 5; ++i) pause(18)");
+  EXPECT_THAT(error, Eq(std::nullopt)) << "90 ms are below the limit";
+  timeOf("for (let i = 0; i < 6; ++i) pause(18)");
+  EXPECT_THAT(error, IsError(ScriptErrorType::TimeLimit)) << "Each slow function counts in full";
+}
+
+TEST_F(ScriptPauseTest, WithoutPauseTimeAllRealTimeCounts) {
+  engine = ScriptEngine::Create(
+      {.limits = {.pauseTime = Milliseconds(0)}, .limitClock = [this] { return now; }});
+  ASSERT_NO_FATAL_FAILURE(SetUp());
+  timeOf("pause(99)");
+  EXPECT_THAT(error, Eq(std::nullopt));
+  timeOf("pause(100)");
+  EXPECT_THAT(error, IsError(ScriptErrorType::TimeLimit));
+}
+
+TEST_F(ScriptPauseTest, CallsInOneScopeShareTheRunTime) {
+  const auto work = [this](JSContext*) {
+    for (int i = 0; i < 6; ++i) {
+      now += Milliseconds(10);
+      engine->checkLimits();
+    }
+    return true;
+  };
+  const auto scope = std::make_shared<const std::atomic<bool>>(false);
+  EXPECT_THAT(engine->call(work, scope), Eq(std::nullopt));
+  EXPECT_THAT(engine->call(work), Eq(std::nullopt)) << "Without a scope, a call has its own time";
+  EXPECT_THAT(engine->call(work, scope), IsError(ScriptErrorType::TimeLimit));
+}
+
+TEST_F(ScriptPauseTest, TheAllowanceFillsUpSlowly) {
+  timeOf("pause(1010)");
+  ASSERT_THAT(error, Eq(std::nullopt)) << "This uses up the allowance";
+
+  now += std::chrono::seconds(20);
+  timeOf("pause(250)");
+  EXPECT_THAT(error, Eq(std::nullopt)) << "20 s give 200 ms back";
+  now += std::chrono::seconds(1);
+  timeOf("pause(250)");
+  EXPECT_THAT(error, IsError(ScriptErrorType::TimeLimit)) << "1 s gives only 10 ms back";
 }
 
 /// Each script spends its time in a built-in function, or in an operator that is slow for its

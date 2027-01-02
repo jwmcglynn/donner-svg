@@ -2023,6 +2023,24 @@ bool PreviewTimeSlider(double& seconds, double limit, float width) {
 }
 }  // namespace
 
+void EditorShell::renderPreviewScriptMessage() {
+  const std::optional<ParseDiagnostic>& error = app_.document().previewScriptError();
+  std::string message = error ? internal::PreviewScriptMessageFor(*error) : std::string();
+  if (message != previewScriptMessage_) {
+    previewScriptMessage_ = std::move(message);
+    // INVARIANT: This frame only measures the text, and the next one has room for it.
+    window_.wakeEventLoop();
+  }
+  if (previewScriptMessage_.empty()) {
+    return;
+  }
+  ImGui::PushStyleColor(ImGuiCol_Text, EditorTheme::Active().warning);
+  ImGui::PushTextWrapPos(0.0f);
+  ImGui::TextUnformatted(previewScriptMessage_.c_str());
+  ImGui::PopTextWrapPos();
+  ImGui::PopStyleColor();
+}
+
 void EditorShell::renderPreviewTransport() {
   if (!animationPreview_ || contentOnlyCaptureThisFrame_ || showSamplePicker_) {
     return;
@@ -2046,6 +2064,7 @@ void EditorShell::renderPreviewTransport() {
                    ImGuiWindowFlags_NoFocusOnAppearing);
   ImGui::PopStyleColor();
   ImGui::PopStyleVar(2);
+  renderPreviewScriptMessage();
   const double now = AnimationPreviewClockSeconds();
   if (TransportButton("##preview_play", previewPaused_ ? TransportIcon::Play : TransportIcon::Pause,
                       previewPaused_ ? "Play" : "Pause")) {

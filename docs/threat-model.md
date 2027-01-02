@@ -111,7 +111,9 @@ These risks remain:
 - A script can change what the document shows at any time, also in answer to the user's input. An
   application must not treat a picture as proof of what the file contains, and should set
   `runScripts` to false before it saves a document.
-- Each event and each `setTime` call can use its whole time limit. An application with many documents
+- Each event and each `setTime` call can use its whole time limit. All calls together can take 1 s
+  more, and then 10 ms more for each second, because that much is not counted in case the computer
+  paused (`scriptLimits.pauseTime`). An application with many documents
   should use lower limits in `SVGParser::Options::scriptLimits`.
 - A script can set an address, for example of an image. The application's resource loader, if there is
   one, gets it like an address in the file, so it can carry data of the document. The same is true for

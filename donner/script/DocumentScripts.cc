@@ -119,9 +119,20 @@ std::vector<ElementScript> ReadScripts(const svg::SVGDocument& document, const S
   return result;
 }
 
+/// Get what an error is about. Every error that is not listed is a limit, which ends the engine.
+DiagnosticKind KindOf(ScriptErrorType type) {
+  switch (type) {
+    case ScriptErrorType::Exception:
+    case ScriptErrorType::SourceTooLong: return DiagnosticKind::ScriptError;
+    case ScriptErrorType::StackTooSmall: return DiagnosticKind::ScriptLowStack;
+    default: return DiagnosticKind::ScriptsStopped;
+  }
+}
+
 ParseDiagnostic ToDiagnostic(const ScriptError& error, SourceRange location) {
   const std::string line = error.line ? " in line " + std::to_string(*error.line) : std::string();
-  return ParseDiagnostic::Warning(RcString("Script error" + line + ": " + error.message), location);
+  return ParseDiagnostic::Warning(RcString("Script error" + line + ": " + error.message), location,
+                                  KindOf(error.type));
 }
 
 /**
@@ -157,7 +168,8 @@ private:
   /// Return whether this thread can enter the engine. Adds a diagnostic if not.
   bool canRun();
 
-  /// Keep a diagnostic for \ref takeDiagnostics, unless there are too many.
+  /// Keep a diagnostic for \ref takeDiagnostics, unless there are too many. The error that ended
+  /// all scripts is always kept.
   void addDiagnostic(ParseDiagnostic diagnostic);
 
   std::weak_ptr<svg::DocumentState> document_;
@@ -186,13 +198,14 @@ void DocumentScripts::runElements(const svg::SVGDocument& document, const Script
   for (const ElementScript& script : ReadScripts(document, limits, addLineNumbers)) {
     if (script.notSupported) {
       if (!script.notSupported->empty()) {
-        addDiagnostic(ParseDiagnostic::Warning(RcString(*script.notSupported), script.location));
+        addDiagnostic(ParseDiagnostic::Warning(RcString(*script.notSupported), script.location,
+                                               DiagnosticKind::ScriptError));
       }
       continue;
     }
     if (std::chrono::steady_clock::now() >= end) {
-      addDiagnostic(
-          ParseDiagnostic::Warning("The scripts together reached the time limit", script.location));
+      addDiagnostic(ParseDiagnostic::Warning("The scripts together reached the time limit",
+                                             script.location, DiagnosticKind::ScriptError));
       return;
     }
     const std::optional<ScriptError> error =
@@ -248,9 +261,12 @@ std::vector<ParseDiagnostic> DocumentScripts::takeDiagnostics() {
 }
 
 void DocumentScripts::addDiagnostic(ParseDiagnostic diagnostic) {
-  constexpr std::size_t kMaximumDiagnostics = 100;
+  constexpr std::size_t kMaximumErrors = 100;
+  // INVARIANT: At most 101 diagnostics wait. The last place is only for the error that ended all
+  // scripts, which comes once and must not be dropped.
+  const std::size_t maximum = kMaximumErrors + (StopsAllScripts(diagnostic.kind) ? 1 : 0);
   const donner::LockGuard lock(mutex_);
-  if (diagnostics_.size() < kMaximumDiagnostics) {
+  if (diagnostics_.size() < maximum) {
     diagnostics_.push_back(std::move(diagnostic));
   } else {
     ++droppedDiagnostics_;
@@ -270,11 +286,16 @@ void RunDocumentScripts(svg::SVGDocument& document, const ScriptLimits& limits,
   }
   std::vector<ParseDiagnostic> diagnostics = scripts->takeDiagnostics();
   if (!scripts->started() && diagnostics.empty()) {
-    warnings.add(ParseDiagnostic::Warning("Scripts need a higher memory or time limit to start",
-                                          NoLocation()));
+    warnings.addBeyondLimits(
+        ParseDiagnostic::Warning("Scripts need a higher memory or time limit to start",
+                                 NoLocation(), DiagnosticKind::ScriptsStopped));
   }
   for (ParseDiagnostic& diagnostic : diagnostics) {
-    warnings.add(std::move(diagnostic));
+    if (StopsAllScripts(diagnostic.kind)) {
+      warnings.addBeyondLimits(std::move(diagnostic));
+    } else {
+      warnings.add(std::move(diagnostic));
+    }
   }
 }
 
