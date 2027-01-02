@@ -82,6 +82,27 @@ class ReleaseAndFuzzWorkflowPolicyTest(unittest.TestCase):
                 self.assertIn("testlogs: ${{ runner.temp }}/fuzz-phase-artifacts",
                               job_text[retain_pos:])
 
+    def test_the_limit_for_all_fuzz_phases_ends_before_the_job_limit(self):
+        # A job that reaches its own limit is cancelled, and a cancelled job does not save its cache.
+        workflow = _read(".github/workflows/fuzz.yml")
+        phases = re.findall(r'(?m)^  FUZZ_LANE_MINUTES: "(\d+)"$', workflow)
+        self.assertEqual(len(phases), 1, "expected one FUZZ_LANE_MINUTES for both jobs")
+        jobs = re.findall(r"(?m)^    timeout-minutes: (\d+)$", workflow)
+        self.assertEqual(len(jobs), 2, "expected a limit for the linux and the macos job")
+        for limit in jobs:
+            self.assertGreaterEqual(int(limit), int(phases[0]) + 15,
+                                    "setup, stopping Bazel and the cache save need 15 minutes")
+
+    def test_fuzz_jobs_run_the_longest_phase_last(self):
+        workflow = _read(".github/workflows/fuzz.yml")
+        for job in ("linux", "macos"):
+            with self.subTest(job=job):
+                text = re.split(r"(?m)^  (?=\w+:$)", workflow.split("\njobs:\n", 1)[1])
+                section = next(part for part in text if part.startswith(job + ":"))
+                lanes = re.findall(r"fuzz_lane\.py (\S+) ", section)
+                self.assertEqual(lanes[0], "fuzz-lane-production-soak")
+                self.assertEqual(lanes[-1], "fuzz-lane")
+
     def test_module_bazel_has_no_dangling_frozen_repo(self):
         module_bazel = _read("MODULE.bazel")
         self.assertNotIn("third_party/frozen", module_bazel)
