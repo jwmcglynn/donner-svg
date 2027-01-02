@@ -96,6 +96,7 @@
 #include "donner/svg/core/NonScalingStroke.h"
 #include "donner/svg/core/SupportedColorSchemes.h"
 #include "donner/svg/core/TextDecoration.h"
+#include "donner/svg/core/TransformReferenceBoxProvider.h"
 #include "donner/svg/graph/RecursionGuard.h"
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/parser/TransformParser.h"
@@ -158,6 +159,14 @@ bool IsInstanceRoot(const Registry& registry, Entity entity) {
   }
   const auto* type = registry.try_get<ElementTypeComponent>(entity);
   return entity == ExternalUseInstanceRoot(registry) && type && type->type() == ElementType::Symbol;
+}
+
+/// Whether \p entity is the root of the content that a `<use>` shows, which inherits from the
+/// `<use>`. The roots of other copies inherit from the place of their element in the document.
+bool IsRootOfUseContent(const Registry& registry, Entity entity) {
+  return registry.all_of<ShadowTreeRootComponent>(entity) &&
+         !registry.all_of<OffscreenBranchPlaceComponent>(entity) &&
+         ReferencedPatternOrMarkerRoot(registry, entity) == entt::null;
 }
 
 /// Whether a limit refused the whole style of an element.
@@ -530,15 +539,29 @@ public:
   }
 
   /// Whether a limit refused an animation of \p text, of an element in it, or of a path that its
-  /// characters are on.
-  bool lacksTextAnimation(EntityHandle text) const {
+  /// characters are on. Values that they inherit from around the text count if \p withInherited.
+  bool lacksTextAnimation(EntityHandle text, bool withInherited) const {
     bool isLost = false;
     donner::components::ForAllChildrenRecursive(text, [&](EntityHandle element) {
       const auto* path = element.try_get<TextPathLaidOutTargetComponent>();
-      isLost = isLost || HasLostAnimation(registry_, element.entity()) ||
-               (path && path->target != entt::null && HasLostAnimation(registry_, path->target));
+      isLost = isLost || HasLostAnimation(registry_, element.entity(), withInherited) ||
+               (path && path->target != entt::null &&
+                HasLostAnimation(registry_, path->target, /*withInherited=*/false));
     });
     return isLost;
+  }
+
+  /// Whether \p element can lack a value that the element in the document inherits. The content
+  /// that a `<use>` shows inherits from the `<use>`, which counts on its own.
+  bool canLackInheritedAnimation(EntityHandle element) const {
+    if (registry_.view<const LostInheritedAnimationTag>().empty()) {
+      return false;
+    }
+    Entity entity = element.entity();
+    while (entity != entt::null && !IsRootOfUseContent(registry_, entity)) {
+      entity = registry_.get<donner::components::TreeComponent>(entity).parent();
+    }
+    return entity == entt::null;
   }
 
   /// Whether a limit refused an animation of \p element, which can be an instance of the element.
@@ -548,8 +571,10 @@ public:
     }
     const auto* shadow = element.try_get<ShadowEntityComponent>();
     const EntityHandle data = shadow ? EntityHandle(registry_, shadow->lightEntity) : element;
-    return data.all_of<TextRootComponent>() ? lacksTextAnimation(data)
-                                            : HasLostAnimation(registry_, data.entity());
+    const bool withInherited = canLackInheritedAnimation(element);
+    return data.all_of<TextRootComponent>()
+               ? lacksTextAnimation(data, withInherited)
+               : HasLostAnimation(registry_, data.entity(), withInherited);
   }
 
   /// Counts \p element if it lacks an animation and \p isDrawn. An animation can change whether the
@@ -694,7 +719,7 @@ public:
     }
 
     const std::size_t lostAnimationsBefore =
-        countLostAnimation(dataHandle, /*isDrawn=*/!isShadowOnlyInLightTree);
+        countLostAnimation(EntityHandle(registry_, treeEntity), !isShadowOnlyInLightTree);
 
     const auto& styleComponent = registry_.get<ComputedStyleComponent>(styleEntity);
     const auto& properties = *styleComponent.properties();
@@ -1705,6 +1730,7 @@ public:
     if (entity.entity() == clipPathRoot) {
       return Transform2d();
     }
+    const ScopedTransformReferenceBoxPass referenceBoxPass(registry_);
     Transform2d clipPathFromEntity;
     Entity current = entity.entity();
     LayoutSystem layout;
@@ -2192,7 +2218,8 @@ public:
     }
     const auto* shadow = entity.try_get<ShadowEntityComponent>();
     const EntityHandle data = shadow ? EntityHandle(registry_, shadow->lightEntity) : entity;
-    return (documentLostStylesheet_ || LacksRefusedValues(entity, data) || lacksAnimation(data)) &&
+    return (documentLostStylesheet_ || LacksRefusedValues(entity, data) ||
+            lacksAnimation(entity)) &&
            isClipShape(data);
   }
 
@@ -2204,6 +2231,11 @@ public:
         !(clipChildIsVisible(*style->properties(), enforceVisibility) || lacksAnimation(entity))) {
       return;
     }
+    appendRefusedClipRecord(collection);
+  }
+
+  /// Adds an empty clip child, and marks the clip as refused.
+  void appendRefusedClipRecord(ClipPathCollection& collection) {
     // INVARIANT: Every clip child has a record, or a clip path that lost its only child has no list
     // to hold the mark.
     appendClipShapeEntry(emptyClipGeometry_, Transform2d(), ClipRule::NonZero, false,
@@ -2235,6 +2267,7 @@ public:
       return;
     }
     if (!collectNestedClipForEntity(entity, geometry->path, collection)) {
+      collection.geometryRefused = collection.geometryRefused || isRefusedClipChild(entity);
       collection.valid = false;
       return;
     }
@@ -2378,6 +2411,7 @@ public:
     const ClipTransformBounds savedTransformBounds = collection.transformBounds;
     const bool hadChildren = collection.hasAnyChildren;
     const bool savedContentRefused = collection.contentRefused;
+    const bool savedGeometryRefused = collection.geometryRefused;
     appendClipChildGeometryAndUse(child, collection);
     if (!collection.valid) {
       collection.entries.erase(collection.entries.begin() + entryCount, collection.entries.end());
@@ -2387,6 +2421,9 @@ public:
       if (!collection.state.budgetExceeded) {
         collection.contentRefused = savedContentRefused;
         collection.valid = true;
+        if (collection.geometryRefused && !savedGeometryRefused) {
+          appendRefusedClipRecord(collection);
+        }
       }
     }
   }
@@ -3097,12 +3134,6 @@ public:
     return styleHandle;
   }
 
-  enum class MaskElementLayerStatus {
-    Populated,
-    InvalidOrAbsent,
-    BudgetRejected,
-  };
-
   bool isShadowBudgetRejected() const {
     const auto* budget = registry_.ctx().find<ShadowTreeResourceBudget>();
     return budget != nullptr && budget->rejected();
@@ -3121,65 +3152,85 @@ public:
     return offscreen != nullptr && offscreen->maskBranchesRejected();
   }
 
-  MaskElementLayerStatus populateMaskElementLayer(EntityHandle styleHandle,
-                                                  EntityHandle shadowTreeHost,
-                                                  const ComputedShadowTreeComponent* computedShadow,
-                                                  const Reference& ref, ResolvedMaskLayer& layer) {
-    auto resolvedRef = ref.resolve(*styleHandle.registry());
+  /// Finds the `<mask>` that \p ref refers to, if it can be a layer of the mask of \p styleHandle.
+  /// The result is empty if it cannot.
+  /// @param styleHandle Element with the mask.
+  /// @param ref Reference of the layer.
+  /// @param outRefused Set to true if a limit refused the `<mask>` or its copy.
+  ResolvedReference findMaskElement(EntityHandle styleHandle, const Reference& ref,
+                                    bool& outRefused) const {
+    const auto resolvedRef = ref.resolve(*styleHandle.registry());
     if (!resolvedRef && IsReferenceLost(registry_, ref)) {
-      return MaskElementLayerStatus::BudgetRejected;
+      outRefused = true;
+      return {};
     }
     if (!resolvedRef || !IsValidMask(resolvedRef->handle) ||
         maskHasDirectCycle(resolvedRef->handle)) {
-      return MaskElementLayerStatus::InvalidOrAbsent;
+      return {};
     }
     if (isAtOffscreenReferenceLimit()) {
-      return MaskElementLayerStatus::BudgetRejected;
+      outRefused = true;
+      return {};
     }
-    const Entity maskElement = resolvedRef->handle.entity();
+    const auto* computedShadow =
+        resolveOffscreenShadowHost(styleHandle).try_get<ComputedShadowTreeComponent>();
     if (computedShadow == nullptr ||
-        !computedShadow->findOffscreenShadow(ShadowBranchType::OffscreenMask, maskElement)
+        !computedShadow
+             ->findOffscreenShadow(ShadowBranchType::OffscreenMask, resolvedRef->handle.entity())
              .has_value()) {
-      return isShadowBudgetRejected() ? MaskElementLayerStatus::BudgetRejected
-                                      : MaskElementLayerStatus::InvalidOrAbsent;
+      outRefused |= isShadowBudgetRejected();
+      return {};
     }
-    activeMaskElements_.insert(maskElement);
-    auto subtree =
-        instantiateOffscreenSubtree(shadowTreeHost, ShadowBranchType::OffscreenMask, maskElement);
-    activeMaskElements_.erase(maskElement);
-    layer.reference = resolvedRef.value();
-    layer.subtreeInfo = std::move(subtree);
-    layer.contentUnits =
-        PresentedMaskComponent(*resolvedRef->handle.registry(), maskElement)->maskContentUnits;
-    return MaskElementLayerStatus::Populated;
+    return *resolvedRef;
   }
 
-  bool populateMaskLayerSource(EntityHandle styleHandle, EntityHandle shadowTreeHost,
-                               const ComputedShadowTreeComponent* computedShadow,
-                               const MaskImageSource& src, ResolvedMaskLayer& layer,
-                               bool& outBudgetRejected) {
-    if (std::holds_alternative<MaskImageSource::None>(src.value)) {
-      layer.isNone = true;
-      return false;
+  /// Finds the `<mask>` of each layer in \p images, or returns std::nullopt if a limit refused one.
+  std::optional<std::vector<ResolvedReference>> findMaskElements(
+      EntityHandle styleHandle, const std::vector<MaskImageSource>& images) const {
+    std::vector<ResolvedReference> result(images.size());
+    bool refused = false;
+    for (std::size_t i = 0; i < images.size() && !refused; ++i) {
+      if (const auto* ref = std::get_if<Reference>(&images[i].value)) {
+        result[i] = findMaskElement(styleHandle, *ref, refused);
+      }
     }
-    if (const auto* ref = std::get_if<Reference>(&src.value)) {
-      const MaskElementLayerStatus status =
-          populateMaskElementLayer(styleHandle, shadowTreeHost, computedShadow, *ref, layer);
-      if (status == MaskElementLayerStatus::Populated) {
-        return true;
-      }
-      if (status == MaskElementLayerStatus::BudgetRejected) {
-        outBudgetRejected = true;
-      }
-      layer.isNone = true;
-      return false;
+    return refused ? std::nullopt : std::optional(std::move(result));
+  }
+
+  void populateMaskElementLayer(EntityHandle styleHandle, const ResolvedReference& mask,
+                                ResolvedMaskLayer& layer) {
+    const Entity maskElement = mask.handle.entity();
+    activeMaskElements_.insert(maskElement);
+    layer.subtreeInfo = instantiateOffscreenSubtree(resolveOffscreenShadowHost(styleHandle),
+                                                    ShadowBranchType::OffscreenMask, maskElement);
+    activeMaskElements_.erase(maskElement);
+    layer.reference = mask;
+    layer.contentUnits =
+        PresentedMaskComponent(*mask.handle.registry(), maskElement)->maskContentUnits;
+  }
+
+  /// Fills in the image of \p layer.
+  /// @param styleHandle Element with the mask.
+  /// @param src Source of the layer.
+  /// @param mask The `<mask>` of the layer, or empty if the layer has none.
+  /// @param layer Layer to fill in.
+  /// @return False if the layer has no image.
+  bool populateMaskLayerSource(EntityHandle styleHandle, const MaskImageSource& src,
+                               const ResolvedReference& mask, ResolvedMaskLayer& layer) {
+    if (mask.valid()) {
+      populateMaskElementLayer(styleHandle, mask, layer);
+      return true;
     }
     if (const auto* lin = std::get_if<CssLinearGradient>(&src.value)) {
       layer.cssImage = lin;
       return true;
     }
-    layer.cssImage = &std::get<CssRadialGradient>(src.value);
-    return true;
+    if (const auto* radial = std::get_if<CssRadialGradient>(&src.value)) {
+      layer.cssImage = radial;
+      return true;
+    }
+    layer.isNone = true;
+    return false;
   }
 
   template <typename T>
@@ -3223,13 +3274,18 @@ public:
     const auto* sizes = properties.maskSize.getStoredValue();
     const auto* composites = properties.maskComposite.getStoredValue();
 
-    const EntityHandle shadowTreeHost = resolveOffscreenShadowHost(styleHandle);
-    const auto* computedShadow = shadowTreeHost.try_get<ComputedShadowTreeComponent>();
+    // INVARIANT: Look for a refused layer before any content is instantiated. The renderer draws
+    // the instances of a layer like other content if no mask refers to them.
+    const std::optional<std::vector<ResolvedReference>> maskElements =
+        findMaskElements(styleHandle, images);
+    outAnyValidLayer = false;
+    outBudgetRejected = !maskElements;
+    if (!maskElements) {
+      return nullptr;
+    }
 
     std::vector<ResolvedMaskLayer> built;
     built.reserve(images.size());
-    outAnyValidLayer = false;
-    outBudgetRejected = false;
     for (std::size_t i = 0; i < images.size(); ++i) {
       ResolvedMaskLayer layer;
       layer.mode = IndexedMaskProp(modes, i, MaskMode::MatchSource);
@@ -3239,11 +3295,8 @@ public:
       layer.origin = IndexedMaskProp(origins, i, MaskGeometryBox::BorderBox);
       layer.size = IndexedMaskProp(sizes, i, MaskSize{});
       layer.composite = IndexedMaskProp(composites, i, MaskComposite::Add);
-      outAnyValidLayer |= populateMaskLayerSource(styleHandle, shadowTreeHost, computedShadow,
-                                                  images[i], layer, outBudgetRejected);
-      if (outBudgetRejected) {
-        return nullptr;
-      }
+      outAnyValidLayer |=
+          populateMaskLayerSource(styleHandle, images[i], (*maskElements)[i], layer);
       built.push_back(std::move(layer));
     }
     if (!outAnyValidLayer) {
@@ -3930,6 +3983,19 @@ void RecordUnrenderedChangesBeforePrepare(Registry& registry, RenderTreeState& r
 
 namespace {
 
+/// Warns about what the prepared frame of \p registry lacks, if no warning has told it yet.
+void ReportMissingParts(Registry& registry, ParseWarningSink& warningSink) {
+  ReportOmittedFilters(registry, warningSink);
+  // INVARIANT: Ask here and not in the passes. A query without a warning sink can have prepared the
+  // frame.
+  StyleSystem::reportUnreportedLimit(registry, warningSink);
+  auto* animations = registry.ctx().find<AnimationResourceBudget>();
+  if (animations && warningSink.isEnabled() && animations->reportLimitWarning()) {
+    warningSink.add(ParseDiagnostic::Warning(
+        "Animation work limit exceeded; some elements lack animations", FileOffset::Offset(0)));
+  }
+}
+
 bool IsRenderTreeCurrent(const RenderTreeState& renderState, bool hasDirtyEntities) {
   return renderState.hasBeenBuilt && !renderState.needsFullStyleRecompute &&
          !renderState.needsFullRebuild && !renderState.needsInstanceRebuild && !hasDirtyEntities;
@@ -3971,12 +4037,13 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
   }
 
   auto& renderState = getRenderTreeState(registry_);
+  StyleSystem::beginDraw(registry_);
   const ContentFrameMarksAside contentFrames(registry_);
   const bool hasDirtyEntities = !registry_.view<DirtyFlagsComponent>().empty();
 
   if (IsRenderTreeCurrent(renderState, hasDirtyEntities)) {
     renderState.counters.contentFrameOnlyPrepares += contentFrames.any() ? 1 : 0;
-    ReportOmittedFilters(registry_, warningSink);
+    ReportMissingParts(registry_, warningSink);
     return true;
   }
   const StyleResourceBudget::ScopedOccurrenceWork preparationStyleWork(registry_);
@@ -4004,7 +4071,7 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
   renderState.needsInstanceRebuild = false;
   renderState.hasBeenBuilt = true;
   renderState.markPreRenderQueriesCurrent();
-  ReportOmittedFilters(registry_, warningSink);
+  ReportMissingParts(registry_, warningSink);
   return true;
 }
 
@@ -6966,6 +7033,7 @@ std::optional<RenderingContext::FeImageSubtreeResult> RenderingContext::createFe
     return std::nullopt;
   }
 
+  LayoutSystem().cacheAbsoluteTransforms(registry_, trees.back());
   RenderingContextImpl impl(registry_, verbose, disabledSink);
   impl.beginFeImageFragment();
   Entity lastEntity = entt::null;
@@ -7015,6 +7083,24 @@ std::vector<Entity> BuildIsolatedTargetSpine(const Registry& registry, Entity ro
   return isolatedSpine;
 }
 
+/// The elements whose transform depends on the bounds of their content. With an \p instanceRoot,
+/// only those in that external instance: the absolute transforms of the elements around it are
+/// different when another instance is drawn from the same document.
+std::vector<Entity> DrawnBoxDependentEntities(Registry& registry, Entity instanceRoot) {
+  const auto boxDependent = registry.view<BoxDependentTransformTag>();
+  if (boxDependent.empty() || instanceRoot == entt::null) {
+    return {boxDependent.begin(), boxDependent.end()};
+  }
+  std::vector<Entity> drawn;
+  donner::components::ForAllChildrenRecursive(EntityHandle(registry, instanceRoot),
+                                              [&](EntityHandle element) {
+                                                if (element.all_of<BoxDependentTransformTag>()) {
+                                                  drawn.push_back(element.entity());
+                                                }
+                                              });
+  return drawn;
+}
+
 }  // namespace
 
 bool RenderingContext::instantiateRenderTreeWithPrecomputedTree(
@@ -7052,6 +7138,10 @@ bool RenderingContext::instantiateRenderTreeWithPrecomputedTree(
   RenderingContextImpl impl(registry_, verbose, warningSink, initialContext,
                             /*ignoreNonrenderable=*/false, shouldCancel ? &shouldCancel : nullptr,
                             isolatedSpine);
+  // INVARIANT: Compute these transforms together. The traversal asks for one after the other, and
+  // would measure the content of nested groups again for each.
+  LayoutSystem().cacheAbsoluteTransforms(registry_,
+                                         DrawnBoxDependentEntities(registry_, instanceRoot));
   impl.traverseTree(rootEntity);
   if (impl.wasCancelled()) {
     invalidateRenderTree();

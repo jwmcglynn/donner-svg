@@ -1,7 +1,7 @@
 {
   "tree": {
-    "lines": 6122,
-    "comment_lines": 633,
+    "lines": 6131,
+    "comment_lines": 635,
     "multiline_runs": 71,
     "longest_run": 225,
     "run_expressions": 9,
@@ -121,12 +121,12 @@
       "longest_if": 25
     },
     ".github/workflows/perf.yml": {
-      "lines": 179,
-      "comment_lines": 14,
+      "lines": 188,
+      "comment_lines": 16,
       "multiline_runs": 3,
-      "longest_run": 18,
+      "longest_run": 15,
       "run_expressions": 2,
-      "longest_if": 85
+      "longest_if": 81
     },
     ".github/workflows/pr_base_change.yml": {
       "lines": 42,
