@@ -69,9 +69,10 @@ MAXIMUM_STACK_FOR_COUNTED_BYTE = 1.125
 # The calculation of the values in QuickJsCallStack.cc assumes that browsers can need twice as much
 # stack for a function as Node, and this much more.
 MORE_BYTES_FOR_FUNCTION = 624
-# Two stacks for Node, too small for 32 times the normal limit.
+# Two stacks for Node, too small for 32 times the normal limit. Node needs less stack for each call on
+# x86-64 than on Arm, so the larger one uses only about half of that limit on Arm.
 SMALLER_STACK_KIB = 200
-LARGER_STACK_KIB = 640
+LARGER_STACK_KIB = 400
 
 STACK_ERROR = r"(?i)call stack size exceeded|stack overflow"
 # The report for a thrown object that is not an Error, if too little stack is left to call its
@@ -172,8 +173,8 @@ class ScriptCallStackTest(unittest.TestCase):
                                            node_options=["--stack-trace-limit=100000"])
             stop = re.search(r"^RangeError functions=(\d+) counted=(\d+)$", result.stdout,
                              re.MULTILINE)
-            self.assertIsNotNone(stop, "Node has to stop the script before the limit of the engine "
-                                 "does.\n" + transcript)
+            self.assertIsNotNone(stop, "With %d KiB of stack, Node has to stop the script before the "
+                                 "limit of the engine does.\n%s" % (stack_kib, transcript))
             stops.append([int(value) for value in stop.groups()])
         (functions, counted), (more_functions, more_counted) = stops
         needed = (MORE_BYTES_FOR_FUNCTION * (more_functions - functions) + 2 * 1024 *
