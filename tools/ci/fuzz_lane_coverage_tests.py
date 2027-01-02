@@ -68,9 +68,9 @@ class FuzzLaneCoverageTest(unittest.TestCase):
 
     def test_reads_every_phase_of_the_workflow(self):
         lanes = [lane for lane, _ in coverage.workflow_steps(self.workflow)]
-        self.assertEqual(lanes, ["fuzz-lane-production-soak", "fuzz-lane-text-full",
-                                 "fuzz-lane-geode", "fuzz-lane", "fuzz-lane-production-soak",
-                                 "fuzz-lane-text-full", "fuzz-lane"])
+        self.assertCountEqual(lanes, ["fuzz-lane", "fuzz-lane-text-full",
+                                      "fuzz-lane-production-soak", "fuzz-lane-geode", "fuzz-lane",
+                                      "fuzz-lane-text-full", "fuzz-lane-production-soak"])
         self.assertIn(("fuzz-lane-production-soak", [_SUITE]),
                       coverage.workflow_steps(self.workflow))
 

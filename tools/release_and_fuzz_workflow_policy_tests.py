@@ -82,16 +82,16 @@ class ReleaseAndFuzzWorkflowPolicyTest(unittest.TestCase):
                 self.assertIn("testlogs: ${{ runner.temp }}/fuzz-phase-artifacts",
                               job_text[retain_pos:])
 
-    def test_fuzz_phase_limit_ends_before_the_job_limit(self):
+    def test_the_limit_for_all_fuzz_phases_ends_before_the_job_limit(self):
         # A job that reaches its own limit is cancelled, and a cancelled job does not save its cache.
         workflow = _read(".github/workflows/fuzz.yml")
-        phase = re.findall(r'(?m)^  FUZZ_PHASE_MINUTES: "(\d+)"$', workflow)
-        self.assertEqual(len(phase), 1, "expected one FUZZ_PHASE_MINUTES for every phase")
+        phases = re.findall(r'(?m)^  FUZZ_LANE_MINUTES: "(\d+)"$', workflow)
+        self.assertEqual(len(phases), 1, "expected one FUZZ_LANE_MINUTES for both jobs")
         jobs = re.findall(r"(?m)^    timeout-minutes: (\d+)$", workflow)
         self.assertEqual(len(jobs), 2, "expected a limit for the linux and the macos job")
         for limit in jobs:
-            self.assertGreaterEqual(int(limit), int(phase[0]) + 30,
-                                    "setup, the short phases and the cache save need 30 minutes")
+            self.assertGreaterEqual(int(limit), int(phases[0]) + 15,
+                                    "setup, stopping Bazel and the cache save need 15 minutes")
 
     def test_fuzz_jobs_run_the_longest_phase_last(self):
         workflow = _read(".github/workflows/fuzz.yml")

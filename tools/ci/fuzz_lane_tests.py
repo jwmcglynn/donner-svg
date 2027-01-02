@@ -95,7 +95,7 @@ class FuzzLaneScriptTest(unittest.TestCase):
             env.pop("FUZZ_FAILURE_FILE", None)
             env.pop("FUZZ_ARTIFACTS_DIR", None)
             env.pop("FUZZ_TESTLOGS_DIR", None)
-            env.pop("FUZZ_PHASE_MINUTES", None)
+            env.pop("FUZZ_LANE_MINUTES", None)
             if extra_env:
                 env.update(extra_env)
             result = subprocess.run([str(self.python), str(self.script), *args], env=env,
@@ -204,17 +204,36 @@ class FuzzLaneScriptTest(unittest.TestCase):
         self.addCleanup(signal.pthread_sigmask, signal.SIG_SETMASK, previous)
         with tempfile.TemporaryDirectory() as temp_dir:
             extra = {"FUZZ_DEFER_FAILURES": "1", "RUNNER_TEMP": temp_dir,
-                     "FUZZ_PHASE_MINUTES": "0.001"}
+                     "FUZZ_LANE_MINUTES": "0.001"}
             result, _ = self._run("fuzz-lane", "//...", events=[_result("//a:soak")], status=8,
                                   extra_env=dict(extra, RUN_UNTIL_INTERRUPTED="1"))
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("interrupted", result.stdout)
             self.assertEqual((Path(temp_dir) / fuzz_lane.FAILURE_FILENAME).read_text(),
-                             "fuzz-lane: stopped at the phase limit of 0.001 minutes\n")
+                             "fuzz-lane: stopped at the limit of 0.001 minutes for all phases\n")
+
+    def test_phase_without_time_left_starts_nothing_and_is_recorded(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            (Path(temp_dir) / fuzz_lane.STARTED_FILENAME).write_text("0")
+            extra = {"RUNNER_TEMP": temp_dir, "FUZZ_LANE_MINUTES": "75"}
+            result, call = self._run("fuzz-lane", "//...", extra_env=extra)
+            self.assertEqual((result.returncode, call), (1, None), result.stdout + result.stderr)
+            result, call = self._run("fuzz-lane", "//...",
+                                     extra_env=dict(extra, FUZZ_DEFER_FAILURES="1"))
+            self.assertEqual((result.returncode, call), (0, None), result.stdout + result.stderr)
+            self.assertEqual((Path(temp_dir) / fuzz_lane.FAILURE_FILENAME).read_text(),
+                             "fuzz-lane: not started, earlier phases used all 75 minutes\n")
+
+    def test_phases_share_one_limit(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            self.assertEqual(fuzz_lane.seconds_left(75, temp_dir, now=1000), 75 * 60)
+            self.assertEqual(fuzz_lane.seconds_left(75, temp_dir, now=1600), 65 * 60)
+            self.assertEqual(fuzz_lane.seconds_left(75, temp_dir, now=6000), -500)
+        self.assertEqual(fuzz_lane.seconds_left(75, None, now=6000), 75 * 60)
 
     def test_phase_within_its_limit_passes(self):
         result, _ = self._run("fuzz-lane", "//...", events=[_result("//a:soak")],
-                              extra_env={"FUZZ_PHASE_MINUTES": "60"})
+                              extra_env={"FUZZ_LANE_MINUTES": "60"})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_phase_that_ignores_the_interrupt_is_killed(self):
