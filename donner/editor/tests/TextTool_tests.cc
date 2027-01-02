@@ -2226,5 +2226,278 @@ TEST_F(TextToolTest, CaretHasOwnPositionBeforeAndAfterHebrewMaqaf) {
   EXPECT_NEAR(caretXAt(), behindMaqafX, 1e-6);
 }
 
+void InsertTextWithNewlines(EditorApp& app, TextTool& tool, std::u32string_view content) {
+  for (const char32_t codepoint : content) {
+    if (codepoint == U'\n') {
+      tool.insertNewline(app);
+    } else {
+      tool.insertCodepoint(app, codepoint);
+    }
+  }
+}
+
+void MoveCaretToIndex(EditorApp& app, TextTool& tool, std::size_t target) {
+  const std::size_t maxSteps = tool.sessionContent().size() + 1u;
+  std::size_t steps = 0u;
+  while (tool.caretIndex() > target && steps < maxSteps) {
+    tool.moveCaret(app, TextTool::CaretMove::Left);
+    ++steps;
+  }
+  while (tool.caretIndex() < target && steps < maxSteps) {
+    tool.moveCaret(app, TextTool::CaretMove::Right);
+    ++steps;
+  }
+  ASSERT_THAT(tool.caretIndex(), Eq(target));
+}
+
+Vector2d CharStartPos(svg::SVGTextElement& element, std::size_t domIndex) {
+  return element.withWriteAccess([&](svg::DocumentWriteAccess&, EntityHandle) {
+    return ValueOrTestFailure(element.getStartPositionOfChar(domIndex));
+  });
+}
+
+Vector2d CharEndPos(svg::SVGTextElement& element, std::size_t domIndex) {
+  return element.withWriteAccess([&](svg::DocumentWriteAccess&, EntityHandle) {
+    return ValueOrTestFailure(element.getEndPositionOfChar(domIndex));
+  });
+}
+
+struct ExpectedCaretStop {
+  std::size_t caretIndex = 0u;
+  double expectedX = 0.0;
+  double clickY = 0.0;
+  bool expectSameIndexOnClick = true;
+};
+
+void ExpectCaretAndClickAtStop(EditorApp& app, TextTool& tool, std::string_view inputLabel,
+                               const ExpectedCaretStop& stop) {
+  MoveCaretToIndex(app, tool, stop.caretIndex);
+  const std::optional<TextTool::EditingChrome> chrome = tool.editingChrome(app);
+  ASSERT_THAT(chrome, testing::Optional(testing::_))
+      << "input=" << inputLabel << " caretIndex=" << stop.caretIndex;
+  const double drawnX = chrome->caretTopDoc.x;
+  EXPECT_THAT(drawnX, testing::DoubleNear(stop.expectedX, 1e-6))
+      << "input=" << inputLabel << " caretIndex=" << stop.caretIndex
+      << " expectedX=" << stop.expectedX << " actualX=" << drawnX;
+
+  const std::size_t awayIndex = stop.caretIndex == 0u ? tool.sessionContent().size() : 0u;
+  MoveCaretToIndex(app, tool, awayIndex);
+  const Vector2d clickPoint(drawnX, stop.clickY);
+  tool.onMouseDown(app, clickPoint, MouseModifiers{});
+  tool.onMouseUp(app, clickPoint);
+  ASSERT_TRUE(tool.isEditing()) << "input=" << inputLabel << " clickAt=(" << clickPoint.x << ", "
+                                << clickPoint.y << ")";
+  if (stop.expectSameIndexOnClick) {
+    EXPECT_THAT(tool.caretIndex(), Eq(stop.caretIndex))
+        << "input=" << inputLabel << " clickAt=(" << clickPoint.x << ", " << clickPoint.y
+        << ") expectedCaretIndex=" << stop.caretIndex << " actualCaretIndex=" << tool.caretIndex();
+  }
+  const std::optional<TextTool::EditingChrome> afterClick = tool.editingChrome(app);
+  ASSERT_THAT(afterClick, testing::Optional(testing::_)) << "input=" << inputLabel;
+  EXPECT_THAT(afterClick->caretTopDoc.x, testing::DoubleNear(stop.expectedX, 1e-6))
+      << "input=" << inputLabel << " clickAt=(" << clickPoint.x << ", " << clickPoint.y
+      << ") expectedX=" << stop.expectedX << " actualX=" << afterClick->caretTopDoc.x;
+}
+
+void ExpectSingleCharSelectionX(EditorApp& app, TextTool& tool, std::string_view inputLabel,
+                                std::size_t logicalIndex, double expectedMinX,
+                                double expectedMaxX) {
+  MoveCaretToIndex(app, tool, logicalIndex);
+  tool.moveCaret(app, TextTool::CaretMove::Right, /*extendSelection=*/true);
+  const std::optional<TextTool::EditingChrome> chrome = tool.editingChrome(app);
+  ASSERT_THAT(chrome, testing::Optional(testing::_))
+      << "input=" << inputLabel << " logicalIndex=" << logicalIndex;
+  ASSERT_THAT(chrome->selectionQuadsDoc, testing::SizeIs(1))
+      << "input=" << inputLabel << " logicalIndex=" << logicalIndex;
+  EXPECT_THAT(chrome->selectionQuadsDoc[0][0].x, testing::DoubleNear(expectedMinX, 1e-6))
+      << "input=" << inputLabel << " selection=[" << logicalIndex << "," << (logicalIndex + 1u)
+      << ") expectedMinX=" << expectedMinX << " actualMinX=" << chrome->selectionQuadsDoc[0][0].x;
+  EXPECT_THAT(chrome->selectionQuadsDoc[0][1].x, testing::DoubleNear(expectedMaxX, 1e-6))
+      << "input=" << inputLabel << " selection=[" << logicalIndex << "," << (logicalIndex + 1u)
+      << ") expectedMaxX=" << expectedMaxX << " actualMaxX=" << chrome->selectionQuadsDoc[0][1].x;
+  if (tool.selectionRange().has_value()) {
+    tool.moveCaret(app, TextTool::CaretMove::Right);
+  }
+}
+
+void VerifyRtlTwoLineCaretSelectionAndClick(EditorApp& app, TextTool& tool,
+                                            svg::SVGTextElement& element,
+                                            std::string_view inputLabel, double originX) {
+  ASSERT_THAT(element.getNumberOfChars(), Eq(4));
+  const Vector2d alefStart = CharStartPos(element, 0u);
+  const Vector2d alefEnd = CharEndPos(element, 0u);
+  const Vector2d betEnd = CharEndPos(element, 1u);
+  const Vector2d gimelStart = CharStartPos(element, 2u);
+  const Vector2d gimelEnd = CharEndPos(element, 2u);
+  const Vector2d daletEnd = CharEndPos(element, 3u);
+  ASSERT_THAT(alefStart.x, testing::Gt(betEnd.x));
+  ASSERT_THAT(gimelStart.x, testing::Gt(daletEnd.x));
+  ASSERT_THAT(gimelStart.y, testing::Gt(alefStart.y));
+
+  const double line0Y = alefStart.y - 5.0;
+  const double line1Y = gimelStart.y - 5.0;
+  const std::array<ExpectedCaretStop, 6> stops{{
+      {.caretIndex = 0u, .expectedX = alefStart.x, .clickY = line0Y},
+      {.caretIndex = 1u, .expectedX = alefEnd.x, .clickY = line0Y},
+      {.caretIndex = 2u, .expectedX = betEnd.x, .clickY = line0Y},
+      {.caretIndex = 3u, .expectedX = gimelStart.x, .clickY = line1Y},
+      {.caretIndex = 4u, .expectedX = gimelEnd.x, .clickY = line1Y},
+      {.caretIndex = 5u, .expectedX = daletEnd.x, .clickY = line1Y},
+  }};
+  for (const ExpectedCaretStop& stop : stops) {
+    ExpectCaretAndClickAtStop(app, tool, inputLabel, stop);
+  }
+
+  ExpectSingleCharSelectionX(app, tool, inputLabel, 0u, alefEnd.x, alefStart.x);
+  ExpectSingleCharSelectionX(app, tool, inputLabel, 3u, gimelEnd.x, gimelStart.x);
+
+  MoveCaretToIndex(app, tool, 5u);
+  tool.insertNewline(app);
+  const std::optional<TextTool::EditingChrome> emptyLineChrome = tool.editingChrome(app);
+  ASSERT_THAT(emptyLineChrome, testing::Optional(testing::_))
+      << "input=" << inputLabel << " empty third line";
+  EXPECT_THAT(emptyLineChrome->caretTopDoc.x, testing::DoubleNear(originX, 1e-6))
+      << "input=" << inputLabel << " caretIndex=6 (empty line) expectedX=" << originX
+      << " actualX=" << emptyLineChrome->caretTopDoc.x;
+}
+
+void VerifyMixedDirectionCaretSelectionAndClick(EditorApp& app, TextTool& tool,
+                                                svg::SVGTextElement& element,
+                                                std::string_view inputLabel) {
+  ASSERT_THAT(element.getNumberOfChars(), Eq(10));
+  const Vector2d a0Start = CharStartPos(element, 0u);
+  const Vector2d a0End = CharEndPos(element, 0u);
+  const Vector2d b0End = CharEndPos(element, 1u);
+  const Vector2d space0End = CharEndPos(element, 2u);
+  const Vector2d alef0Start = CharStartPos(element, 3u);
+  const Vector2d alef0End = CharEndPos(element, 3u);
+  const Vector2d bet0Start = CharStartPos(element, 4u);
+  const Vector2d bet0End = CharEndPos(element, 4u);
+  const Vector2d alef1Start = CharStartPos(element, 5u);
+  const Vector2d alef1End = CharEndPos(element, 5u);
+  const Vector2d bet1End = CharEndPos(element, 6u);
+  const Vector2d space1End = CharEndPos(element, 7u);
+  const Vector2d a1End = CharEndPos(element, 8u);
+  const Vector2d b1End = CharEndPos(element, 9u);
+  ASSERT_THAT(a0Start.x, testing::Lt(space0End.x));
+  ASSERT_THAT(alef0Start.x, testing::Gt(bet0End.x));
+  ASSERT_THAT(alef1Start.x, testing::Gt(bet1End.x));
+  ASSERT_THAT(alef1Start.y, testing::Gt(a0Start.y));
+
+  const double line0Y = a0Start.y - 5.0;
+  const double line1Y = alef1Start.y - 5.0;
+  const std::array<ExpectedCaretStop, 12> stops{{
+      {.caretIndex = 0u, .expectedX = a0Start.x, .clickY = line0Y},
+      {.caretIndex = 1u, .expectedX = a0End.x, .clickY = line0Y},
+      {.caretIndex = 2u, .expectedX = b0End.x, .clickY = line0Y},
+      {.caretIndex = 3u, .expectedX = space0End.x, .clickY = line0Y},
+      {.caretIndex = 4u, .expectedX = alef0End.x, .clickY = line0Y},
+      {.caretIndex = 5u, .expectedX = bet0End.x, .clickY = line0Y, .expectSameIndexOnClick = false},
+      {.caretIndex = 6u, .expectedX = alef1Start.x, .clickY = line1Y},
+      {.caretIndex = 7u, .expectedX = alef1End.x, .clickY = line1Y},
+      {.caretIndex = 8u, .expectedX = bet1End.x, .clickY = line1Y},
+      {.caretIndex = 9u, .expectedX = space1End.x, .clickY = line1Y},
+      {.caretIndex = 10u, .expectedX = a1End.x, .clickY = line1Y},
+      {.caretIndex = 11u, .expectedX = b1End.x, .clickY = line1Y},
+  }};
+  for (const ExpectedCaretStop& stop : stops) {
+    ExpectCaretAndClickAtStop(app, tool, inputLabel, stop);
+  }
+
+  MoveCaretToIndex(app, tool, 0u);
+  const Vector2d trailingBet0(bet0End.x + (bet0Start.x - bet0End.x) * 0.25, line0Y);
+  tool.onMouseDown(app, trailingBet0, MouseModifiers{});
+  tool.onMouseUp(app, trailingBet0);
+  EXPECT_THAT(tool.caretIndex(), Eq(5u))
+      << "input=" << inputLabel << " clickAt=(" << trailingBet0.x << ", " << trailingBet0.y
+      << ") expectedCaretIndex=5 actualCaretIndex=" << tool.caretIndex();
+
+  ExpectSingleCharSelectionX(app, tool, inputLabel, 3u, alef0End.x, alef0Start.x);
+}
+
+TEST_F(TextToolTest, RtlPointTextCaretAndClickMatchCharacterEdgesAcrossTwoLines) {
+  doubleClickAt(Vector2d(100.0, 50.0));
+  InsertTextWithNewlines(app, tool, U"\u05D0\u05D1\n\u05D2\u05D3");
+  ASSERT_TRUE(tool.isEditing());
+  ASSERT_EQ(tspanCount(), 2);
+
+  svg::SVGTextElement element = text();
+  VerifyRtlTwoLineCaretSelectionAndClick(app, tool, element,
+                                         "point RTL (U+05D0 U+05D1 / U+05D2 U+05D3)",
+                                         /*originX=*/100.0);
+}
+
+TEST_F(TextToolTest, RtlBoxTextCaretSelectionAndClickMatchCharacterEdgesAcrossTwoLines) {
+  tool.onMouseDown(app, Vector2d(10.0, 20.0), MouseModifiers{});
+  tool.onMouseMove(app, Vector2d(310.0, 180.0), /*buttonHeld=*/true);
+  tool.onMouseUp(app, Vector2d(310.0, 180.0));
+  ASSERT_TRUE(tool.isEditing());
+  InsertTextWithNewlines(app, tool, U"\u05D0\u05D1\n\u05D2\u05D3");
+  ASSERT_EQ(tspanCount(), 2);
+
+  svg::SVGTextElement element = text();
+  VerifyRtlTwoLineCaretSelectionAndClick(app, tool, element,
+                                         "box RTL (U+05D0 U+05D1 / U+05D2 U+05D3)",
+                                         /*originX=*/10.0);
+}
+
+TEST_F(TextToolTest, MixedDirectionPointTextCaretAndClickMatchCharacterEdges) {
+  doubleClickAt(Vector2d(100.0, 50.0));
+  InsertTextWithNewlines(app, tool, U"ab \u05D0\u05D1\n\u05D0\u05D1 ab");
+  ASSERT_TRUE(tool.isEditing());
+  ASSERT_EQ(tspanCount(), 2);
+
+  svg::SVGTextElement element = text();
+  VerifyMixedDirectionCaretSelectionAndClick(app, tool, element,
+                                             "point mixed (ab U+05D0 U+05D1 / U+05D0 U+05D1 ab)");
+}
+
+TEST_F(TextToolTest, MixedDirectionBoxTextCaretAndClickMatchCharacterEdges) {
+  tool.onMouseDown(app, Vector2d(10.0, 20.0), MouseModifiers{});
+  tool.onMouseMove(app, Vector2d(310.0, 180.0), /*buttonHeld=*/true);
+  tool.onMouseUp(app, Vector2d(310.0, 180.0));
+  ASSERT_TRUE(tool.isEditing());
+  InsertTextWithNewlines(app, tool, U"ab \u05D0\u05D1\n\u05D0\u05D1 ab");
+  ASSERT_EQ(tspanCount(), 2);
+
+  svg::SVGTextElement element = text();
+  VerifyMixedDirectionCaretSelectionAndClick(app, tool, element,
+                                             "box mixed (ab U+05D0 U+05D1 / U+05D0 U+05D1 ab)");
+}
+
+TEST_F(TextToolExistingTextTest, ClickOnPerCharacterYTextPlacesCaretAtClickedCharacter) {
+  // The characters are below each other, so only the height of the click tells them apart.
+  constexpr std::string_view kStaggeredYSvg =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400">
+           <text id="t" x="20 20 20" y="40 80 120" font-size="20"
+                 font-family="sans-serif">ABC</text>
+         </svg>)";
+  ASSERT_TRUE(app.loadFromString(kStaggeredYSvg));
+
+  svg::SVGTextElement element = text();
+  ASSERT_THAT(element.getNumberOfChars(), Eq(3));
+  const Vector2d firstStart = CharStartPos(element, 0u);
+  const Vector2d secondStart = CharStartPos(element, 1u);
+  const Vector2d thirdStart = CharStartPos(element, 2u);
+  ASSERT_THAT(secondStart.y - firstStart.y, testing::Gt(30.0));
+  ASSERT_THAT(thirdStart.y - secondStart.y, testing::Gt(30.0));
+
+  clickAt(pointInChar(1u, /*rightHalf=*/false));
+  ASSERT_TRUE(tool.isEditing());
+  EXPECT_THAT(tool.sessionContent(), Eq(U"ABC"));
+  EXPECT_THAT(tool.caretIndex(), Eq(1u));
+
+  ASSERT_TRUE(tool.commit(app));
+
+  clickAt(pointInChar(2u, /*rightHalf=*/false));
+  ASSERT_TRUE(tool.isEditing());
+  EXPECT_THAT(tool.sessionContent(), Eq(U"ABC"));
+  EXPECT_THAT(tool.caretIndex(), Eq(2u));
+
+  clickAt(pointInChar(1u, /*rightHalf=*/false));
+  EXPECT_TRUE(tool.isEditing());
+  EXPECT_THAT(tool.caretIndex(), Eq(1u));
+}
+
 }  // namespace
 }  // namespace donner::editor
