@@ -3009,7 +3009,7 @@ ParseResult<LineHeight> ParseLineHeightComponent(const css::ComponentValue& comp
     }
     return ParseDiagnostic::Error("Negative line-height not allowed", component.sourceOffset());
   }
-  // Never allow bare user units in line-height: bare numbers are always multipliers above.
+  // INVARIANT: Bare user units are never allowed: a bare number is a multiplier, handled above.
   auto length = parser::ParseLengthPercentage(component, /*allowUserUnits=*/false,
                                               /*allowPercentage=*/true, /*minClamp=*/0.0);
   if (!length.hasError() &&
