@@ -168,6 +168,13 @@ struct GeodePathCacheComponent {
       GeodeGeometryCacheReservation reservation;
       /// Value of `tileUseClock` when this entry last served a draw; picks the entry to replace.
       std::uint64_t lastUse = 0;
+      /// Frame generation of the last draw this entry served, on the device `lastUseDeviceId`.
+      /// While a frame of that device at or before this generation is open, the entry is not
+      /// replaced, so drawing more than `kTileVariantCount` transforms in one frame does not
+      /// evict entries that frame already used.
+      std::uint64_t lastUseFrame = 0;
+      /// `GeodeDevice::deviceId()` of the device whose generation `lastUseFrame` is.
+      std::uint64_t lastUseDeviceId = 0;
 
       /// True when this entry holds the tiles a draw with the given parameters would build.
       bool matches(const Transform2d& drawDeviceFromOutline, const Vector2d& drawTargetSize,

@@ -10272,12 +10272,14 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   }
 
   /// Stores \p candidate in the stroke variant of \p cache that `strokeVariantToReplace` picks,
-  /// charging its bytes to the document budget in place of the variant it replaces.
+  /// releasing any cached outline tiles on the replaced variant before charging \p candidate's
+  /// bytes to the document budget in place of the variant it replaces.
   /// @param source Entity owning \p cache.
   /// @param cache Stroke cache of \p source.
   /// @param candidate Outline to store; moved from only when stored.
   /// @return Index of the stored variant, or nullopt when every variant may still be read by an
-  ///   open frame or the budget refused the outline. The cache is unchanged then.
+  ///   open frame or the budget refused the outline. The replaced variant's outline stays intact
+  ///   on refusal.
   std::optional<std::size_t> storeStrokeVariant(
       EntityHandle source, geode::GeodePathCacheComponent& cache,
       std::unique_ptr<geode::GeodePathCacheComponent::StrokeVariant>& candidate) {
@@ -10289,7 +10291,14 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     }
     std::unique_ptr<geode::GeodePathCacheComponent::StrokeVariant>& slot =
         cache.strokeVariants[*replaceable];
-    // A replaced variant hands its charge over, so the budget never holds both outlines.
+    if (slot) {
+      // INVARIANT: Release the replaced variant's cached tiles before asking the budget for the
+      // replacement outline, so their charge cannot refuse an exchange that frees bytes.
+      for (auto& tileEntry : slot->tileVariants) {
+        tileEntry.reset();
+      }
+    }
+    // INVARIANT: A replaced variant hands its charge over, so the budget never holds both outlines.
     geode::GeodeGeometryCacheReservation& reservation =
         slot ? slot->reservation : candidate->reservation;
     if (!reservation.replace(documentGeometryBudget(*source.registry()), *retainedBytes)) {
@@ -10944,30 +10953,39 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return {source, cache->strokeVariants[strokeDerived.variant].get()};
   }
 
-  /// Slot in \p variant's tile cache to fill: an empty slot first, else the least recently used.
-  static std::unique_ptr<geode::GeodePathCacheComponent::CachedOutlineTiles>& tileSlotToReplace(
-      geode::GeodePathCacheComponent::StrokeVariant& variant) {
-    std::size_t lru = 0;
+  /// Index of the tile slot in \p variant to fill: an empty slot first, otherwise the least
+  /// recently used slot that no open frame has already used (`cacheVariantInUse`). Nullopt when
+  /// every slot was already used by an open frame.
+  std::optional<std::size_t> tileSlotToReplace(
+      const geode::GeodePathCacheComponent::StrokeVariant& variant) const {
+    std::optional<std::size_t> index;
     for (std::size_t i = 0; i < variant.tileVariants.size(); ++i) {
-      if (!variant.tileVariants[i]) {
-        return variant.tileVariants[i];
+      const auto& entry = variant.tileVariants[i];
+      if (!entry) {
+        return i;
       }
-      if (variant.tileVariants[i]->lastUse < variant.tileVariants[lru]->lastUse) {
-        lru = i;
+      if (!cacheVariantInUse(entry->lastUseFrame, entry->lastUseDeviceId) &&
+          (!index || entry->lastUse < variant.tileVariants[*index]->lastUse)) {
+        index = i;
       }
     }
-    return variant.tileVariants[lru];
+    return index;
   }
 
-  /// Stores \p tiles in \p target's stroke variant when its retained bytes fit while leaving at
-  /// least half of both the document's cache limit and the document family's cache share free.
-  /// Returns the stored tiles, or null if refused without latching document cache rejection
+  /// Stores \p tiles in \p target's stroke variant when a replaceable slot exists and its retained
+  /// bytes fit while leaving at least half of both the document's cache limit and the document
+  /// family's cache share free. Returns the stored tiles, or null if every slot was already used
+  /// by an open frame or the budget refused them without latching document cache rejection
   /// (leaving \p tiles intact for transient drawing).
   const geode::OutlineTiles* storeOutlineTiles(const OutlineTileCacheTarget& target,
                                                const Transform2d& deviceFromOutline,
                                                const Vector2d& drawTargetSize,
                                                geode::OutlineTiles& tiles) {
     if (!target.source || target.variant == nullptr) {
+      return nullptr;
+    }
+    const std::optional<std::size_t> slotIndex = tileSlotToReplace(*target.variant);
+    if (!slotIndex.has_value()) {
       return nullptr;
     }
     auto candidate = std::make_unique<geode::GeodePathCacheComponent::CachedOutlineTiles>(
@@ -10979,7 +10997,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         });
     const std::optional<std::size_t> retainedBytes = candidate->retainedBytes();
     std::unique_ptr<geode::GeodePathCacheComponent::CachedOutlineTiles>& slot =
-        tileSlotToReplace(*target.variant);
+        target.variant->tileVariants[*slotIndex];
     // INVARIANT: A replaced tile entry hands its charge over so the budget never holds both sets.
     // INVARIANT: Check whether the tiles fit while keeping at least half of both the document's
     // cache limit and the document family's cache share free for outlines, and never latch
@@ -10996,6 +11014,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       candidate->reservation = std::move(slot->reservation);
     }
     candidate->lastUse = ++target.variant->tileUseClock;
+    candidate->lastUseFrame = currentFrameIndex;
+    candidate->lastUseDeviceId = device->deviceId();
     slot = std::move(candidate);
     return &slot->tiles;
   }
@@ -11012,6 +11032,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       if (auto* hit = cacheTarget.variant->tileVariantFor(deviceFromLocalTransform, drawTargetSize,
                                                           pathEncoderLimits)) {
         hit->lastUse = ++cacheTarget.variant->tileUseClock;
+        hit->lastUseFrame = currentFrameIndex;
+        hit->lastUseDeviceId = device->deviceId();
         return geometryBudget->reserve(0u, outline.points().size() + hit->tiles.rejectedPoints, 0u)
                    ? &hit->tiles
                    : nullptr;
