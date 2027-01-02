@@ -193,17 +193,15 @@ std::optional<RetainedUpdatePlan> PlanRetainedUpdate(Registry& registry) {
 
 void ApplyRetainedUpdate(Registry& registry, const RetainedUpdatePlan& plan,
                          ParseWarningSink& warningSink, StylePassScheduler scheduler) {
-  // With the render tree built and no whole-tree restyle requested, this is the selective pass:
-  // it restyles only the entities flagged Style.
+  // INVARIANT: The render tree is built and no restyle of the whole tree is requested, so this
+  // restyles only the entities flagged Style.
   if (plan.restyle) {
     StyleSystem().computeAllStyles(registry, warningSink,
                                    StyleSystem::FullRestyle::DiscardAndRecompute, scheduler);
   }
-  for (const Entity entity : plan.layoutEntities) {
-    LayoutSystem().recomputeInvalidatedLayout(EntityHandle(registry, entity), warningSink);
-  }
+  LayoutSystem().recomputeInvalidatedLayout(registry, plan.layoutEntities, warningSink);
   for (const Entity entity : plan.retargetedUses) {
-    // The previous instance's font dependencies no longer apply; drawing records the new ones.
+    // INVARIANT: Drop the font dependencies of the previous instance. Drawing records the new ones.
     registry.remove<FontPaintDependenciesComponent>(entity);
     AttachExternalUse(registry, entity,
                       registry.get<ShadowTreeComponent>(entity).mainHref().value(), warningSink);
@@ -268,17 +266,15 @@ bool RecomputeLiveStyles(Registry& registry, ParseWarningSink& warningSink,
   });
   const bool styleRefused = registry.ctx().get<StyleResourceBudget>().rejected();
   if (!stillLocal || styleRefused) {
-    // Warning-free light styles can feed the full render rebuild directly. If a style
-    // diagnostic or refusal occurred, recompute it in the normal full-pass order.
+    // INVARIANT: The full rebuild can use these styles only if they gave no warning and no refusal.
+    // Otherwise it computes them again in its own order.
     if (tentativeWarnings.warningAttempts() || styleRefused) {
       registry.ctx().get<RenderTreeState>().requestFullStyleRecompute();
     }
     return false;
   }
   const bool styleDiagnostics = tentativeWarnings.warningAttempts() != 0;
-  for (Entity entity : narrowed) {
-    LayoutSystem().recomputeInvalidatedLayout(EntityHandle(registry, entity), tentativeWarnings);
-  }
+  LayoutSystem().recomputeInvalidatedLayout(registry, narrowed, tentativeWarnings);
   if (!ShapeSystem().recomputeStyledPaths(registry, narrowed, tentativeWarnings)) {
     if (styleDiagnostics) {
       registry.ctx().get<RenderTreeState>().requestFullStyleRecompute();

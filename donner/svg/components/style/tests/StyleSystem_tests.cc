@@ -4080,6 +4080,16 @@ TEST_F(StyleSystemTest, OwnerRematchesOverlongAndUnaffordableTraces) {
     result.steps = logical.selectorTraversal().steps();
     result.rejected = logical.rejected();
     result.warnings = warnings.warnings();
+    if (!prepare && !overlong) {
+      // computeStylesFor() warns about the refusal. The caller of commit() has to do it itself.
+      EXPECT_THAT(result.warnings, testing::Contains(testing::Field(
+                                       &ParseDiagnostic::reason,
+                                       testing::Eq(RcString("CSS rules exceed the style work "
+                                                            "limit; some elements lack styles")))));
+      if (!result.warnings.empty()) {
+        result.warnings.pop_back();
+      }
+    }
     result.record = element.get<ComputedStyleComponent>().style;
     return result;
   };

@@ -57,7 +57,6 @@
 #include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/resources/RenderTargetComponent.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
-#include "donner/svg/components/resources/SubDocumentCache.h"
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowBranch.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
@@ -3707,11 +3706,14 @@ bool IsRefusedUseOrShape(Registry& registry, const components::RenderingInstance
          IsVisibleRefusedShape(registry, instance, style);
 }
 
-/// Whether \p paint comes from an ancestor, and its place depends on a box that lacks refused
-/// content.
-bool IsPaintPlacedByIncompleteBox(const components::ResolvedPaintServer& paint) {
+/// Whether the place of \p paint depends on a box that lacks refused content. That is the box of an
+/// ancestor if the paint comes from it, or else the own box of the element, which lacks content if
+/// \p ownBoxLacksContent.
+bool IsPaintPlacedByIncompleteBox(const components::ResolvedPaintServer& paint,
+                                  bool ownBoxLacksContent = false) {
   const auto* ref = std::get_if<components::PaintResolvedReference>(&paint);
-  if (ref == nullptr || !ref->contextRemap || !ref->contextRemap->lacksRefusedContent) {
+  if (ref == nullptr ||
+      !(ref->contextRemap ? ref->contextRemap->lacksRefusedContent : ownBoxLacksContent)) {
     return false;
   }
   const EntityHandle server = ref->reference.handle;
@@ -4135,9 +4137,9 @@ bool ReloadCachedStylesheetImports(Registry& registry,
   return importsReloaded;
 }
 
-RendererDriver::PendingExternalResources CollectReadyExternalBatch(
+components::ResourceManagerContext::PendingExternalFetches CollectReadyExternalBatch(
     Registry& registry, components::ResourceManagerContext& resourceManager,
-    ParseWarningSink* warningSink, ParseWarningSink* fontWarnings) {
+    ParseWarningSink* fontWarnings) {
   components::StyleSystem::synchronizeDocumentFontFaces(registry);
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   const bool fontsReady = resourceManager.loadResourcesForFontQuery(
@@ -4146,69 +4148,9 @@ RendererDriver::PendingExternalResources CollectReadyExternalBatch(
 
   const std::vector<std::string> useUrls = CollectPendingExternalUseUrls(registry);
   const std::vector<std::string_view> useUrlViews(useUrls.begin(), useUrls.end());
-  RendererDriver::PendingExternalResources pending;
-  pending.fetches = resourceManager.collectPendingExternalFetches(
+  return resourceManager.collectPendingExternalFetches(
       /*includeImages=*/true, /*includeStylesheetImports=*/false, /*includeFonts=*/!fontsReady,
       useUrlViews);
-  if (pending.fetches.urls.empty()) {
-    pending.svgFile = resourceManager.collectPendingSvgFile(
-        useUrlViews, warningSink != nullptr ? *warningSink : disabledSink);
-  }
-  return pending;
-}
-
-/// Collect the next resources of \p document alone, without the SVG files that it uses.
-RendererDriver::PendingExternalResources CollectOwnExternalResources(
-    const SVGDocumentHandle& document, ParseWarningSink* warningSink,
-    ParseWarningSink* fontWarnings) {
-  Registry& registry = document->registry();
-  auto* resourceManager = registry.ctx().find<components::ResourceManagerContext>();
-  if (resourceManager == nullptr) {
-    return {};
-  }
-
-  RendererDriver::PendingExternalResources pending;
-  do {
-    // INVARIANT: Install stylesheet imports before looking for font sources, or the `@font-face`
-    // rules inside imported sheets are missed.
-    pending.fetches = resourceManager->collectPendingExternalFetches(
-        /*includeImages=*/false, /*includeStylesheetImports=*/true, /*includeFonts=*/false);
-  } while (pending.fetches.urls.empty() &&
-           ReloadCachedStylesheetImports(registry, *resourceManager, warningSink));
-  if (pending.fetches.urls.empty()) {
-    pending = CollectReadyExternalBatch(registry, *resourceManager, warningSink, fontWarnings);
-  }
-  pending.document = document;
-  return pending;
-}
-
-/// The SVG files that \p document uses itself and whose resources the application can have to load.
-std::vector<SVGDocumentHandle> FilesParsedByApplication(const SVGDocumentHandle& document) {
-  const auto& context = document->registry().ctx();
-  const auto* resourceManager = context.find<components::ResourceManagerContext>();
-  const auto* cache = context.find<components::SubDocumentCache>();
-  if (resourceManager == nullptr || cache == nullptr ||
-      resourceManager->svgParseCallbackIsBuiltIn()) {
-    return {};
-  }
-  std::vector<SVGDocumentHandle> files = cache->documents();
-  std::erase_if(files, [](const SVGDocumentHandle& file) {
-    return file->threadingMode() != ThreadingMode::ConcurrentDom;
-  });
-  return files;
-}
-
-void ParseAndCommitSvgFile(const SVGDocumentHandle& document,
-                           components::ResourceManagerContext::PendingSvgFile file,
-                           ParseWarningSink* warningSink) {
-  components::ResourceManagerContext::parseSvgFile(file);
-  const DocumentWriteAccess access = document->write();
-  if (auto* resourceManager =
-          document->registry().ctx().find<components::ResourceManagerContext>()) {
-    ParseWarningSink disabledSink = ParseWarningSink::Disabled();
-    resourceManager->commitSvgFile(std::move(file),
-                                   warningSink != nullptr ? *warningSink : disabledSink);
-  }
 }
 
 bool FetchAndCommitExternalBatch(
@@ -4236,33 +4178,30 @@ bool FetchAndCommitExternalBatch(
 
 }  // namespace
 
-bool RendererDriver::loadPendingExternalResources(PendingExternalResources pending,
-                                                  const std::function<bool()>& shouldCancel,
-                                                  ParseWarningSink* warningSink) {
-  if (pending.svgFile) {
-    ParseAndCommitSvgFile(pending.document, std::move(*pending.svgFile), warningSink);
-    return true;
-  }
+bool RendererDriver::loadPendingExternalResources(const PendingExternalResources& pending,
+                                                  const std::function<bool()>& shouldCancel) {
   return FetchAndCommitExternalBatch(pending.document, pending.fetches, shouldCancel);
 }
 
 RendererDriver::PendingExternalResources RendererDriver::collectPendingExternalResources(
     SVGDocument& document, ParseWarningSink* warningSink, ParseWarningSink* fontWarnings) {
-  PendingExternalResources pending =
-      CollectOwnExternalResources(document.handle(), warningSink, fontWarnings);
-  std::vector<SVGDocumentHandle> files = FilesParsedByApplication(document.handle());
-  for (std::size_t i = 0; i < files.size() && pending.empty(); ++i) {
-    // INVARIANT: Hold the access of one file at a time. Another walk can enter the same files in
-    // the opposite order, and both would wait forever.
-    const SVGDocumentHandle file = files[i];
-    const DocumentWriteAccess access = file->write();
-    pending = CollectOwnExternalResources(file, warningSink, fontWarnings);
-    for (const SVGDocumentHandle& nested : FilesParsedByApplication(file)) {
-      if (nested != document.handle() &&
-          std::find(files.begin(), files.end(), nested) == files.end()) {
-        files.push_back(nested);
-      }
-    }
+  Registry& registry = document.registry();
+  auto* resourceManager = registry.ctx().find<components::ResourceManagerContext>();
+  if (resourceManager == nullptr) {
+    return {};
+  }
+
+  PendingExternalResources pending;
+  pending.document = document.handle();
+  do {
+    // INVARIANT: Install stylesheet imports before looking for font sources, or the `@font-face`
+    // rules inside imported sheets are missed.
+    pending.fetches = resourceManager->collectPendingExternalFetches(
+        /*includeImages=*/false, /*includeStylesheetImports=*/true, /*includeFonts=*/false);
+  } while (pending.fetches.urls.empty() &&
+           ReloadCachedStylesheetImports(registry, *resourceManager, warningSink));
+  if (pending.fetches.urls.empty()) {
+    pending.fetches = CollectReadyExternalBatch(registry, *resourceManager, fontWarnings);
   }
   return pending;
 }
@@ -4282,7 +4221,8 @@ std::optional<DocumentWriteAccess> RendererDriver::acquireWriteAccessWithPrefetc
       return std::nullopt;
     }
     std::optional<DocumentWriteAccess> access(document.writeAccess());
-    auto pending = collectPendingExternalResources(document, warningSink, &pendingFontWarnings);
+    const auto pending =
+        collectPendingExternalResources(document, warningSink, &pendingFontWarnings);
     if (pending.empty()) {
       if (warningSink != nullptr) {
         warningSink->merge(std::move(pendingFontWarnings));
@@ -4290,7 +4230,7 @@ std::optional<DocumentWriteAccess> RendererDriver::acquireWriteAccessWithPrefetc
       return access;
     }
     access.reset();
-    if (!loadPendingExternalResources(std::move(pending), shouldCancel, warningSink)) {
+    if (!loadPendingExternalResources(pending, shouldCancel)) {
       return std::nullopt;
     }
   }
@@ -8395,28 +8335,30 @@ bool SpanGlyphsCanLeaveMark(const PaintParams& paint, const components::Computed
          TextRunStrokeCanLeaveMark(paint, text, index);
 }
 
-/// Whether span \p index of \p text shows a paint that is placed by an incomplete box.
+/// Whether span \p index of \p text shows a paint that is placed by an incomplete box. The box of
+/// the text is incomplete if \p textLacksPath.
 bool SpanShowsPaintOfIncompleteBox(const PaintParams& paint,
-                                   const components::ComputedTextComponent& text,
-                                   std::size_t index) {
+                                   const components::ComputedTextComponent& text, std::size_t index,
+                                   bool textLacksPath) {
   bool result = false;
   ForEachPaintShownBySpan(paint, text, index,
                           [&](const components::ResolvedPaintServer& server, bool /*forStroke*/,
                               const std::optional<std::uint64_t>& /*slot*/) {
-                            result = result || IsPaintPlacedByIncompleteBox(server);
+                            result = result || IsPaintPlacedByIncompleteBox(server, textLacksPath);
                           });
   return result;
 }
 
 /// Whether a draw of \p text with \p params lacks something of its span \p index, or shows it in
-/// the wrong place, because of a limit.
+/// the wrong place, because of a limit. \p textLacksPath tells whether a span of the text lacks the
+/// path that it is on.
 bool LosesSpan(const PaintParams& paint, const components::ComputedTextComponent& text,
-               const TextParams& params, std::size_t index) {
+               const TextParams& params, std::size_t index, bool textLacksPath) {
   const components::ComputedTextComponent::TextSpan& span = text.spans[index];
   if (span.opacity <= 0.0 || !DrawsSpan(span, params)) {
     return false;
   }
-  return span.lostDecorations || SpanShowsPaintOfIncompleteBox(paint, text, index) ||
+  return span.lostDecorations || SpanShowsPaintOfIncompleteBox(paint, text, index, textLacksPath) ||
          (span.textPathRefused && SpanGlyphsCanLeaveMark(paint, text, index));
 }
 #endif
@@ -8484,9 +8426,11 @@ void RendererDriver::recordLostTextContent(const PaintParams& paint,
                                            const TextParams& params,
                                            const std::optional<ShownTextPatterns>& rendered) {
 #ifdef DONNER_TEXT_ENABLED
+  const bool textLacksPath = std::ranges::any_of(
+      text.spans, &components::ComputedTextComponent::TextSpan::textPathRefused);
   bool lost = false;
   for (std::size_t i = 0; i < text.spans.size(); ++i) {
-    lost = lost || LosesSpan(paint, text, params, i);
+    lost = lost || LosesSpan(paint, text, params, i, textLacksPath);
   }
   ForEachPatternShownByText(
       paint, text, params,
