@@ -255,6 +255,18 @@ INSTANTIATE_TEST_SUITE_P(
                                "for (const item of items) item.valueAsString = value;"}),
     [](const auto& info) { return std::string(info.param.name); });
 
+/// The values of a list take memory as soon as the script uses the list, also without an item. The
+/// limit has space for 64 values like those of \ref DomListMemoryTest, and the list has 70.
+TEST_F(DomBindingsTest, ListTakesTooMuchMemoryWithoutItems) {
+  ScriptOptions options = TestOptions();
+  options.limits.memoryBytes = 512 * 1024;
+  load(R"(<text id="text">A</text>)", std::move(options));
+  EXPECT_THAT(run("const text = document.getElementById('text');"
+                  "text.setAttribute('x', ('calc(1%' + '*2'.repeat(128) + ') ').repeat(70));"
+                  "text.x.baseVal.length;"),
+              IsError(ScriptErrorType::MemoryLimit));
+}
+
 class DomListFreedMemoryTest : public DomListMemoryTest {};
 
 TEST_P(DomListFreedMemoryTest, DoesNotCount) {
