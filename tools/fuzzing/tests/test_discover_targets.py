@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -13,6 +14,57 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from run_continuous_fuzz import discover_targets
+
+
+def _soak_rule_target(name: str, binary: str, corpus: str) -> dict:
+    return {
+        "type": "RULE",
+        "rule": {
+            "name": name,
+            "ruleClass": "_fuzzer_soak_test",
+            "attribute": [
+                {
+                    "name": "binary",
+                    "type": "LABEL",
+                    "stringValue": binary,
+                    "explicitlySpecified": True,
+                },
+                {
+                    "name": "corpus",
+                    "type": "LABEL",
+                    "stringValue": corpus,
+                    "explicitlySpecified": True,
+                },
+            ],
+        },
+    }
+
+
+def _filegroup_rule_target(name: str, srcs: list[str]) -> dict:
+    return {
+        "type": "RULE",
+        "rule": {
+            "name": name,
+            "ruleClass": "filegroup",
+            "attribute": [
+                {
+                    "name": "srcs",
+                    "type": "LABEL_LIST",
+                    "stringListValue": srcs,
+                    "explicitlySpecified": True,
+                },
+            ],
+        },
+    }
+
+
+def _source_file_target(name: str) -> dict:
+    return {
+        "type": "SOURCE_FILE",
+        "sourceFile": {
+            "name": name,
+        },
+    }
 
 
 class DiscoverTargetsTest(unittest.TestCase):
@@ -65,8 +117,8 @@ class DiscoverTargetsTest(unittest.TestCase):
             assert command[:2] == ["bazel", "query"]
             assert kwargs == {"cwd": self.repo_root, "capture_output": True, "text": True}
             query = command[2]
-            if "--output=xml" in command:
-                return subprocess.CompletedProcess(command, 0, stdout="<query version=\"2\"/>", stderr="")
+            if "--output=streamed_jsonproto" in command:
+                return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
             assert 'attr(tags, "fuzz_target", //...)' in query
             kind_match = re.search(r'kind\("([^"\n]+)", //\.\.\.\)', query)
             assert kind_match is not None
@@ -102,40 +154,49 @@ class DiscoverTargetsTest(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"seed")
 
-        soak_xml = """\
-<query version="2">
-  <rule class="_fuzzer_soak_test" name="//donner/svg/text:font_decoder_fuzzer_soak">
-    <label name="binary" value="//donner/svg/text:font_decoder_fuzzer_bin"/>
-    <label name="corpus" value="//donner/svg/text:font_decoder_fuzzer_corpus"/>
-  </rule>
-  <rule class="filegroup" name="//donner/svg/text:font_decoder_fuzzer_corpus">
-    <list name="srcs">
-      <label value="//donner/svg/text:tests/font_decoder_corpus/bitmap_emoji_subset.ttf"/>
-      <label value="//donner/base/fonts:testdata/valid-001.woff"/>
-      <label value="//donner/base/fonts:tests/sfnt_utils_corpus/cff-letter.otf"/>
-      <label value="//third_party/public-sans:PublicSans-Medium.otf"/>
-    </list>
-  </rule>
-  <rule class="_fuzzer_soak_test" name="//donner/svg/text:open_type_svg_glyph_fuzzer_soak">
-    <label name="binary" value="//donner/svg/text:open_type_svg_glyph_fuzzer_bin"/>
-    <label name="corpus" value="//donner/svg/text:open_type_svg_glyph_fuzzer_corpus"/>
-  </rule>
-  <rule class="filegroup" name="//donner/svg/text:open_type_svg_glyph_fuzzer_corpus">
-    <list name="srcs">
-      <label value="//donner/svg/text:tests/opentype_svg_glyph_corpus/svg-unmodified"/>
-    </list>
-  </rule>
-  <source-file name="//donner/svg/text:tests/font_decoder_corpus/bitmap_emoji_subset.ttf"/>
-  <source-file name="//donner/base/fonts:testdata/valid-001.woff"/>
-  <source-file name="//donner/base/fonts:tests/sfnt_utils_corpus/cff-letter.otf"/>
-  <source-file name="//third_party/public-sans:PublicSans-Medium.otf"/>
-  <source-file name="//donner/svg/text:tests/opentype_svg_glyph_corpus/svg-unmodified"/>
-</query>
-"""
+        soak_jsonproto = "\n".join(
+            json.dumps(entry)
+            for entry in [
+                _soak_rule_target(
+                    "//donner/svg/text:font_decoder_fuzzer_soak",
+                    binary="//donner/svg/text:font_decoder_fuzzer_bin",
+                    corpus="//donner/svg/text:font_decoder_fuzzer_corpus",
+                ),
+                _filegroup_rule_target(
+                    "//donner/svg/text:font_decoder_fuzzer_corpus",
+                    srcs=[
+                        "//donner/svg/text:tests/font_decoder_corpus/bitmap_emoji_subset.ttf",
+                        "//donner/base/fonts:testdata/valid-001.woff",
+                        "//donner/base/fonts:tests/sfnt_utils_corpus/cff-letter.otf",
+                        "//third_party/public-sans:PublicSans-Medium.otf",
+                    ],
+                ),
+                _soak_rule_target(
+                    "//donner/svg/text:open_type_svg_glyph_fuzzer_soak",
+                    binary="//donner/svg/text:open_type_svg_glyph_fuzzer_bin",
+                    corpus="//donner/svg/text:open_type_svg_glyph_fuzzer_corpus",
+                ),
+                _filegroup_rule_target(
+                    "//donner/svg/text:open_type_svg_glyph_fuzzer_corpus",
+                    srcs=[
+                        "//donner/svg/text:tests/opentype_svg_glyph_corpus/svg-unmodified",
+                    ],
+                ),
+                _source_file_target(
+                    "//donner/svg/text:tests/font_decoder_corpus/bitmap_emoji_subset.ttf",
+                ),
+                _source_file_target("//donner/base/fonts:testdata/valid-001.woff"),
+                _source_file_target("//donner/base/fonts:tests/sfnt_utils_corpus/cff-letter.otf"),
+                _source_file_target("//third_party/public-sans:PublicSans-Medium.otf"),
+                _source_file_target(
+                    "//donner/svg/text:tests/opentype_svg_glyph_corpus/svg-unmodified",
+                ),
+            ]
+        ) + "\n"
 
         def bazel_query(command, **kwargs):
-            if "--output=xml" in command:
-                return subprocess.CompletedProcess(command, 0, stdout=soak_xml, stderr="")
+            if "--output=streamed_jsonproto" in command:
+                return subprocess.CompletedProcess(command, 0, stdout=soak_jsonproto, stderr="")
             return subprocess.CompletedProcess(
                 command,
                 0,
@@ -166,7 +227,7 @@ class DiscoverTargetsTest(unittest.TestCase):
 
     def test_warns_when_the_query_for_the_declared_corpus_fails(self):
         def bazel_query(command, **kwargs):
-            if "--output=xml" in command:
+            if "--output=streamed_jsonproto" in command:
                 return subprocess.CompletedProcess(command, 7, stdout="", stderr="no such package")
             return subprocess.CompletedProcess(
                 command, 0, stdout="//donner/svg/text:font_decoder_fuzzer_bin\n", stderr="")
