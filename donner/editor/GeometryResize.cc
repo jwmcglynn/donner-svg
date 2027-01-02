@@ -40,15 +40,18 @@ bool NearlyEqual(double a, double b) {
   return std::abs(a - b) <= kRelativeTolerance * std::max({1.0, std::abs(a), std::abs(b)});
 }
 
-/// Whether \p transform only scales and moves, apart from rounding. A negative scale counts too.
-bool IsScaleAndTranslation(const Transform2d& transform) {
-  const double size = std::max(std::abs(transform.data[0]), std::abs(transform.data[3]));
-  return std::abs(transform.data[1]) <= kRelativeTolerance * size &&
-         std::abs(transform.data[2]) <= kRelativeTolerance * size;
+/// Whether \p newLocalFromOldLocal only scales and moves, apart from rounding. A negative scale
+/// counts too.
+bool IsScaleAndTranslation(const Transform2d& newLocalFromOldLocal) {
+  const auto& data = newLocalFromOldLocal.data;
+  const double size = std::max(std::abs(data[0]), std::abs(data[3]));
+  return std::abs(data[1]) <= kRelativeTolerance * size &&
+         std::abs(data[2]) <= kRelativeTolerance * size;
 }
 
-bool IsPositiveScaleAndTranslation(const Transform2d& transform) {
-  return IsScaleAndTranslation(transform) && transform.data[0] > 0.0 && transform.data[3] > 0.0;
+bool IsPositiveScaleAndTranslation(const Transform2d& newLocalFromOldLocal) {
+  return IsScaleAndTranslation(newLocalFromOldLocal) && newLocalFromOldLocal.data[0] > 0.0 &&
+         newLocalFromOldLocal.data[3] > 0.0;
 }
 
 /// Text of \p value without the last digits, which hold only rounding of the mapping.
@@ -148,6 +151,8 @@ bool HasPrimitiveRegion(const svg::SVGElement& primitive) {
                              [&](std::string_view name) { return primitive.hasAttribute(name); });
 }
 
+/// How a filter behaves. One with a template counts as staying behind, because the template can set
+/// its units and its primitives.
 Follows FollowsOf(const svg::SVGDocument& document, const svg::FilterEffect& effect) {
   const auto* reference = std::get_if<svg::FilterEffect::ElementReference>(&effect.value);
   if (reference == nullptr) {
@@ -155,6 +160,7 @@ Follows FollowsOf(const svg::SVGDocument& document, const svg::FilterEffect& eff
   }
   const std::optional<svg::SVGElement> element = ReferencedElement(document, reference->reference);
   if (!element.has_value() || !element->isa<svg::SVGFilterElement>() ||
+      HrefOf(*element).has_value() ||
       element->cast<svg::SVGFilterElement>().filterUnits() != svg::FilterUnits::ObjectBoundingBox) {
     return Follows::Never;
   }

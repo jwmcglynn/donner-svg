@@ -49,8 +49,8 @@ public:
    *   `transform`. That is the case for other kinds of elements, for a shape that is not drawn, and
    *   if something would not follow the new geometry: an animation of the geometry or of the
    *   transform, a reference to the shape, a pattern, a gradient, clip path, mask or filter in user
-   *   space, a transform origin in a box of the shape, a `calc()`, or a style rule with
-   *   `!important`.
+   *   space, a filter with a template, a transform origin in a box of the shape, a `calc()`, or a
+   *   style rule with `!important`.
    */
   [[nodiscard]] static std::optional<GeometryResize> Begin(const svg::SVGDocument& document,
                                                            const svg::SVGElement& element);

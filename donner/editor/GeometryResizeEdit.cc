@@ -18,8 +18,9 @@ bool SameTransform(const Transform2d& lhs, const Transform2d& rhs) {
   return std::ranges::equal(lhs.data, rhs.data);
 }
 
-bool IsFinite(const Transform2d& transform) {
-  return std::ranges::all_of(transform.data, [](double value) { return std::isfinite(value); });
+bool IsFinite(const Transform2d& newLocalFromOldLocal) {
+  return std::ranges::all_of(newLocalFromOldLocal.data,
+                             [](double value) { return std::isfinite(value); });
 }
 
 /// Whether a resize of \p element may write attributes in place of a transform.
