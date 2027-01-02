@@ -14,6 +14,7 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/encoding/Base64.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
+#include "donner/lottie/LottieLimits.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/animation/AnimationSystem.h"
@@ -408,7 +409,8 @@ TEST(LottieImageSvgTest, MaskWithAnAnimationInAFileWithARefusedManifestHidesItsE
                               shown, label, "application/zip+dotlottie");
   };
   expectMask("[]", /*shown=*/true, "lottie_mask_manifest");
-  expectMask(std::string(40, '[') + std::string(40, ']'), /*shown=*/false,
+  const std::size_t depth = lottie::LottieLimits().maxJsonDepth;
+  expectMask(std::string(depth, '[') + std::string(depth, ']'), /*shown=*/false,
              "lottie_mask_manifest_refused");
   expectMask("[", /*shown=*/true, "lottie_mask_manifest_broken");
 }

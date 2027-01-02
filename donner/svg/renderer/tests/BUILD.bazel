@@ -4210,6 +4210,7 @@ donner_cc_test(
         "//donner/base",
         "//donner/base/encoding:base64",
         "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/lottie:lottie_core",
         "//donner/svg",
         "//donner/svg/components",
         "//donner/svg/components:document_resource_family_budget",
