@@ -64,6 +64,69 @@ def find_latest_run() -> Optional[Path]:
     return None
 
 
+def _count_files(directory: Path) -> int:
+    """Count regular files directly inside directory, or 0 if it does not exist."""
+    if not directory.is_dir():
+        return 0
+    return sum(1 for f in directory.iterdir() if f.is_file())
+
+
+def _build_merge_command(
+    target: FuzzerTarget,
+    merge_output: Path,
+    run_corpus_dir: Path,
+    before_run: int,
+    persistent_target_dir: Path,
+    before_persistent: int,
+    tmp_dir: Path,
+) -> list[str]:
+    """Build the libFuzzer -merge=1 command line for a single target."""
+    cmd = [
+        str(target.binary_path),
+        "-merge=1",
+        str(merge_output),
+    ]
+
+    # Add run corpus as input
+    if run_corpus_dir.is_dir() and before_run > 0:
+        cmd.append(str(run_corpus_dir))
+
+    # Add existing persistent corpus as input
+    if persistent_target_dir.is_dir() and before_persistent > 0:
+        cmd.append(str(persistent_target_dir))
+
+    # Add declared target corpus (or in-tree corpus dir) as input to preserve seed coverage
+    if target.corpus_files:
+        declared_dir = tmp_dir / "declared_corpus"
+        declared_dir.mkdir()
+        _copy_seed_files(target.corpus_files, declared_dir)
+        cmd.append(str(declared_dir))
+    elif target.corpus_dir and target.corpus_dir.is_dir():
+        cmd.append(str(target.corpus_dir))
+
+    return cmd
+
+
+def _print_merge_error(stderr: str) -> None:
+    """Print the tail of merge stderr for debugging."""
+    if not stderr:
+        return
+    for line in stderr.strip().splitlines()[-5:]:
+        print(f"    {line}")
+
+
+def _replace_persistent_corpus(merge_output: Path, persistent_target_dir: Path) -> int:
+    """Replace persistent_target_dir with the merged corpus files and return the file count."""
+    if persistent_target_dir.exists():
+        shutil.rmtree(persistent_target_dir)
+    persistent_target_dir.mkdir(parents=True, exist_ok=True)
+
+    merged_files = [f for f in merge_output.iterdir() if f.is_file()]
+    for f in merged_files:
+        shutil.copy2(f, persistent_target_dir / f.name)
+    return len(merged_files)
+
+
 def minimize_target(
     target: FuzzerTarget,
     run_corpus_dir: Path,
@@ -87,14 +150,10 @@ def minimize_target(
         return result
 
     # Count inputs before
-    run_files = list(run_corpus_dir.iterdir()) if run_corpus_dir.is_dir() else []
-    result["before_run"] = len([f for f in run_files if f.is_file()])
+    result["before_run"] = _count_files(run_corpus_dir)
 
     persistent_target_dir = persistent_dir / target.name
-    if persistent_target_dir.is_dir():
-        result["before_persistent"] = len(
-            [f for f in persistent_target_dir.iterdir() if f.is_file()]
-        )
+    result["before_persistent"] = _count_files(persistent_target_dir)
 
     if result["before_run"] == 0 and result["before_persistent"] == 0:
         result["status"] = "empty"
@@ -105,29 +164,15 @@ def minimize_target(
         merge_output = Path(tmp) / "merged"
         merge_output.mkdir()
 
-        # Build the merge command: output_corpus input_corpus1 [input_corpus2 ...]
-        cmd = [
-            str(target.binary_path),
-            "-merge=1",
-            str(merge_output),
-        ]
-
-        # Add run corpus as input
-        if run_corpus_dir.is_dir() and result["before_run"] > 0:
-            cmd.append(str(run_corpus_dir))
-
-        # Add existing persistent corpus as input
-        if persistent_target_dir.is_dir() and result["before_persistent"] > 0:
-            cmd.append(str(persistent_target_dir))
-
-        # Add declared target corpus (or in-tree corpus dir) as input to preserve seed coverage
-        if target.corpus_files:
-            declared_dir = Path(tmp) / "declared_corpus"
-            declared_dir.mkdir()
-            _copy_seed_files(target.corpus_files, declared_dir)
-            cmd.append(str(declared_dir))
-        elif target.corpus_dir and target.corpus_dir.is_dir():
-            cmd.append(str(target.corpus_dir))
+        cmd = _build_merge_command(
+            target,
+            merge_output,
+            run_corpus_dir,
+            result["before_run"],
+            persistent_target_dir,
+            result["before_persistent"],
+            Path(tmp),
+        )
 
         proc = subprocess.run(
             cmd,
@@ -139,22 +184,11 @@ def minimize_target(
 
         if proc.returncode != 0:
             result["status"] = f"error (exit code {proc.returncode})"
-            # Print stderr for debugging
-            if proc.stderr:
-                for line in proc.stderr.strip().splitlines()[-5:]:
-                    print(f"    {line}")
+            _print_merge_error(proc.stderr)
             return result
 
         # Replace persistent corpus with merged result
-        if persistent_target_dir.exists():
-            shutil.rmtree(persistent_target_dir)
-        persistent_target_dir.mkdir(parents=True, exist_ok=True)
-
-        merged_files = [f for f in merge_output.iterdir() if f.is_file()]
-        for f in merged_files:
-            shutil.copy2(f, persistent_target_dir / f.name)
-
-        result["after"] = len(merged_files)
+        result["after"] = _replace_persistent_corpus(merge_output, persistent_target_dir)
 
     return result
 
