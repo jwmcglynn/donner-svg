@@ -1127,6 +1127,8 @@ donner_cc_library(
         ":editor_icons",
         ":editor_theme",
         ":embedded_svg_icon",
+        ":geometry_resize",
+        ":geometry_resize_edit",
         ":imgui_headers",
         ":inspector_numeric_input",
         ":lock_state",
@@ -1600,12 +1602,43 @@ donner_cc_library(
 )
 
 donner_cc_library(
+    name = "geometry_resize",
+    srcs = ["GeometryResize.cc"],
+    hdrs = ["GeometryResize.h"],
+    deps = [
+        ":element_dependents",
+        "//donner/base",
+        "//donner/base/parser",
+        "//donner/base/xml",
+        "//donner/css",
+        "//donner/svg",
+        "//donner/svg/internal:transient_transform",
+    ],
+)
+
+donner_cc_library(
+    name = "geometry_resize_edit",
+    srcs = ["GeometryResizeEdit.cc"],
+    hdrs = ["GeometryResizeEdit.h"],
+    deps = [
+        ":command_queue",
+        ":editor_app",
+        ":geometry_resize",
+        ":lock_state",
+        ":undo_step_recorder",
+        "//donner/base",
+        "//donner/svg",
+    ],
+)
+
+donner_cc_library(
     name = "select_tool",
     srcs = ["SelectTool.cc"],
     hdrs = ["SelectTool.h"],
     deps = [
         ":command_queue",
         ":editor_app",
+        ":geometry_resize_edit",
         ":imgui_headers",
         ":lock_state",
         ":presentation_pose",

@@ -56,6 +56,8 @@ struct MenuBarState {
   /// True when the document has at least one selectable element. Enables the canvas "Select All"
   /// when the source pane is not focused.
   bool hasSelectableElements = false;
+  /// Whether a resize scales strokes (drives the Edit-menu checkmark). Off by default.
+  bool scaleStrokes = false;
   /// Whether the bottom motion timeline panel can be toggled in the current workspace state.
   bool canToggleTimeline = false;
   /// Whether the bottom motion timeline panel is currently open.
@@ -134,6 +136,8 @@ struct MenuBarActions {
   bool deselectAll = false;
   /// Canvas Deselect-All - clears the canvas selection (fires when the source pane is not focused).
   bool deselectAllCanvas = false;
+  /// Set when the user toggles whether a resize scales strokes via the Edit menu.
+  bool toggleScaleStrokes = false;
   /// Request increasing the viewport zoom.
   bool zoomIn = false;
   /// Request decreasing the viewport zoom.
@@ -200,6 +204,7 @@ enum class MenuBarCommand {
   Ungroup,
   SelectAll,
   DeselectAll,
+  ToggleScaleStrokes,
   ZoomIn,
   ZoomOut,
   ZoomToFit,

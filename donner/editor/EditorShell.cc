@@ -1684,9 +1684,11 @@ void EditorShell::releaseReplaySelectionPointer(const EditorShellDocumentReplayI
     renderCoordinator_.compositedPresentation().beginSettling(previewBeforeRelease,
                                                               settleTargetVersion);
   }
-  if (!renderCoordinator_.renderWorker().isBusy()) {
+  if (!previewBeforeRelease.has_value() && app_.document().hasPendingMutations()) {
+    flushReleaseWithoutPreview();
+  } else if (!renderCoordinator_.renderWorker().isBusy()) {
     app_.flushFrame();
-  } else if (previewBeforeRelease.has_value() && previewHadVisualChange) {
+  } else if (previewHadVisualChange) {
     // INVARIANT: The idle-frame mutation sweep needs a wake when a busy worker defers release.
     window_.wakeEventLoop();
   }
@@ -2310,11 +2312,19 @@ void EditorShell::updateRenderPaneSelectionDrag(bool spaceHeld,
           // frame can present the released geometry without further input.
           window_.wakeEventLoop();
         }
-      } else if (!renderCoordinator_.renderWorker().isBusy()) {
-        renderCoordinator_.refreshSelectionBoundsCache(app_);
-        renderCoordinator_.requestSelectionGeometryRefresh();
+      } else {
+        flushReleaseWithoutPreview();
       }
     }
+  }
+}
+
+void EditorShell::flushReleaseWithoutPreview() {
+  if (app_.document().hasPendingMutations()) {
+    flushQueuedMutationAndRefreshOverlay();
+  } else if (!renderCoordinator_.renderWorker().isBusy()) {
+    renderCoordinator_.refreshSelectionBoundsCache(app_);
+    renderCoordinator_.requestSelectionGeometryRefresh();
   }
 }
 
@@ -2794,6 +2804,7 @@ void EditorShell::applyMenuActions(const MenuBarActions& menuActions) {
   if (menuActions.deselectAllCanvas) {
     app_.clearSelection();
   }
+  applyScaleStrokesAction(menuActions);
   applyZoomActions(menuActions);
   applyWorkspacePanelActions(menuActions);
   const bool showCompositorDebugPanelBeforeMenu = showCompositorDebugPanel_;
@@ -3874,6 +3885,7 @@ MenuBarState EditorShell::buildMenuBarState(bool compactUi) {
       .canGroup = rendererIdle && app_.groupSelectionAvailability().canApply,
       .canUngroup = rendererIdle && app_.ungroupSelectionAvailability().canApply,
       .hasSelectableElements = cachedCanvasHasSelectableElements_,
+      .scaleStrokes = app_.scaleStrokes(),
       .canToggleTimeline = canToggleMotionTimeline(),
       .timelineOpen = editingMotionTimeline(),
       .showCompositorDebugPanel = showCompositorDebugPanel_,
@@ -4378,6 +4390,13 @@ void EditorShell::openRequestedMotionTimeline() {
   if (options_.showTimeline && app_.hasDocument() && !showSamplePicker_) {
     openMotionTimeline();
     options_.showTimeline = false;
+  }
+}
+
+void EditorShell::applyScaleStrokesAction(const MenuBarActions& menuActions) {
+  if (menuActions.toggleScaleStrokes) {
+    app_.setScaleStrokes(!app_.scaleStrokes());
+    window_.wakeEventLoop();
   }
 }
 

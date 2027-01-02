@@ -298,10 +298,10 @@ Attached live-DOM writes enter through two explicit, guarded paths:
   coalesces on flush: `ReplaceDocument` is exclusive and drops earlier commands; repeated
   `SetTransform` on the same entity collapse to the latest (a 60 fps drag flushes as a single
   `setTransform`); repeated `SetAttribute` on the same element and attribute collapses to the
-  latest value until a `RemoveAttribute` of that attribute; structural `Insert`/`Delete` never
-  coalesce; commands are never reordered across entities. When a command is built,
-  `pendingStyleAttribute()` lets a new style edit start from the latest queued style for that
-  element, so consecutive edits compose.
+  latest value until a `RemoveAttribute` of that attribute, and does so as soon as it is pushed;
+  structural `Insert`/`Delete` never coalesce; commands are never reordered across entities. When
+  a command is built, `pendingStyleAttribute()` lets a new style edit start from the latest queued
+  style for that element, so consecutive edits compose.
 - **An edit never replaces the document.** `AsyncSVGDocument::setDocument` installs a new document
   when a file is opened or reverted to its saved state, and only then `documentGeneration` changes
   and the compositor starts without cached layers.
@@ -414,11 +414,13 @@ describes the editor's consumption of it.
   document-space coordinates). They submit attached-document changes through
   `EditorApp::applyMutation`; a tool may configure a detached element before placing it in an
   `InsertElement` command, but never mutates an attached live element directly. `SelectTool`
-  handles select / marquee / move / resize / rotate (emitting `SetTransform` commands); `PenTool`
-  draws and directly edits paths (Bezier anchors, corner and smooth points, handle editing, and
-  continuing or closing a path); `TextTool` places and edits text; the eyedropper samples
-  document pixels. Input is dispatched inside the render pane, mapping ImGui mouse state through
-  `ViewportState::screenToDocument` to the active tool.
+  handles select / marquee / move / resize / rotate. It emits `SetTransform` commands, except that
+  a resize of one basic shape writes the shape's geometry attributes, so the stroke keeps its width.
+  The "Scale strokes" setting turns that off. `PenTool` draws and directly edits paths (Bezier
+  anchors, corner and smooth points, handle editing, and continuing or closing a path); `TextTool`
+  places and edits text; the eyedropper samples document pixels. Input is dispatched inside the
+  render pane, mapping ImGui mouse state through `ViewportState::screenToDocument` to the active
+  tool.
 - **Source-to-canvas and canvas-to-source sync** is handled by `DocumentSyncController` and documented in
   \ref StructuredSourceEditing.
 - **Source style annotations** are computed from an immutable source copy on a

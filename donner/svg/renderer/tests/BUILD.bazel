@@ -3491,7 +3491,6 @@ donner_cc_test(
     ],
 )
 
-# The library has its own Bazel workspace, so //... does not contain its tests.
 [
     donner_cc_test(
         name = "tiny_skia_painter_%s_tests" % mode,
@@ -3501,6 +3500,91 @@ donner_cc_test(
             "@tiny-skia-cpp//src:tiny_skia_lib_%s" % mode,
         ],
     )
+    for mode in ["native", "scalar"]
+]
+
+# The unit tests of tiny-skia-cpp, by part of the library. The library has its own Bazel workspace,
+# so //... does not contain its tests. Its own test targets need googletest under a name that Donner
+# does not have. `PainterTest.cpp` and `ConvolveMatrixTest.cpp` have targets of their own.
+_TINY_SKIA_UNIT_TESTS = {
+    "core": [
+        "tests:AlphaRunsTest.cpp",
+        "tests:BlendModeTest.cpp",
+        "tests:BlitterTest.cpp",
+        "tests:ColorTest.cpp",
+        "tests:EdgeBuilderTest.cpp",
+        "tests:EdgeClipperTest.cpp",
+        "tests:EdgeCubicTest.cpp",
+        "tests:EdgeLineTest.cpp",
+        "tests:EdgeQuadraticTest.cpp",
+        "tests:FixedPointTest.cpp",
+        "tests:FloatingPointTest.cpp",
+        "tests:GeomTest.cpp",
+        "tests:LineClipperTest.cpp",
+        "tests:MaskTest.cpp",
+        "tests:MathTest.cpp",
+        "tests:PaintTest.cpp",
+        "tests:PathGeometryTest.cpp",
+        "tests:PathTest.cpp",
+        "tests:PathVecTest.cpp",
+        "tests:PipelineStagesTest.cpp",
+        "tests:PixmapTest.cpp",
+        "tests:SpanCaptureTest.cpp",
+    ],
+    "filter": [
+        "filter/tests:ColorSpaceTest.cpp",
+        "filter/tests:FilterGraphColorSpaceTest.cpp",
+        "filter/tests:FilterSimdParityTest.cpp",
+        "filter/tests:LightingTest.cpp",
+        "filter/tests:MorphologyTest.cpp",
+        "filter/tests:SimdVecTest.cpp",
+    ],
+    "path64": [
+        "path64/tests:Cubic64Test.cpp",
+        "path64/tests:LineCubicIntersectionsTest.cpp",
+        "path64/tests:ModTest.cpp",
+        "path64/tests:Point64Test.cpp",
+        "path64/tests:Quad64Test.cpp",
+    ],
+    "pipeline": [
+        "pipeline/tests:BlitterTest.cpp",
+    ],
+    "scan": [
+        "scan/tests:ScanPathTest.cpp",
+    ],
+    "shaders": [
+        "shaders/tests:ModTest.cpp",
+    ],
+    "wide": [
+        "wide/tests:F32x4TTest.cpp",
+        "wide/tests:F32x8TTest.cpp",
+        "wide/tests:I32x4TTest.cpp",
+        "wide/tests:I32x8TTest.cpp",
+        "wide/tests:ModTest.cpp",
+        "wide/tests:SimdModeTest.cpp",
+        "wide/tests:U16x16TTest.cpp",
+        "wide/tests:U32x4TTest.cpp",
+        "wide/tests:U32x8TTest.cpp",
+    ],
+}
+
+[
+    donner_cc_test(
+        name = "tiny_skia_%s_%s_tests" % (part, mode),
+        srcs = ["@tiny-skia-cpp//src/tiny_skia/%s" % test for test in tests],
+        # As in the library, so that expected values are computed without fused multiply-adds.
+        copts = ["-ffp-contract=off"],
+        deps = [
+            "@com_google_gtest//:gtest_main",
+            "@tiny-skia-cpp//src/tiny_skia/tests/test_utils:matchers",
+            # INVARIANT: Each test links one of these, because both contain the core library.
+            "@tiny-skia-cpp//src:tiny_skia_%s_%s" % (
+                "filter" if part == "filter" else "lib",
+                mode,
+            ),
+        ],
+    )
+    for part, tests in _TINY_SKIA_UNIT_TESTS.items()
     for mode in ["native", "scalar"]
 ]
 

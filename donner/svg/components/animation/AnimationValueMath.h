@@ -58,6 +58,9 @@ struct AnimationValueContext {
   /// properties whose parsers reject nonzero unitless lengths (such as `mask-size` and
   /// `mask-position`).
   bool emitPxForMixedLengths = false;
+  /// Treat unitless `<number>` operands as incompatible with `<length>`/`<percentage>` operands so
+  /// properties like `line-height` step discretely instead of treating numbers as pixels.
+  bool distinguishUnitlessNumberAndLength = false;
   /// Preserve top-level comma layer separators and require matching per-layer structure for CSS
   /// comma-separated layer lists (such as `mask-size` and `mask-position`).
   bool preserveCommaLayers = false;
@@ -74,7 +77,9 @@ struct AnimationValueContext {
   bool keepFontUnits = false;
   /// Set when a font-metric unit is resolved while `FontMetricsProvider` is absent.
   bool* usedFallbackFontMetrics = nullptr;
-  Lengthd::Extent extent = Lengthd::Extent::Mixed;   ///< Percentage reference axis.
+  Lengthd::Extent extent = Lengthd::Extent::Mixed;  ///< Percentage reference axis.
+  /// Length of 100% in user units, if percentages do not refer to the viewport.
+  std::optional<double> percentageBasis;
   css::RGBA currentColor = css::RGBA::RGB(0, 0, 0);  ///< Resolved currentColor.
   /// Used color scheme of the target, which selects the values of system colors.
   css::ColorScheme colorScheme = css::ColorScheme::Light;

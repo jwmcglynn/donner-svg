@@ -296,6 +296,9 @@ bool ReproRecorder::flush() {
   if (ok) {
     std::fprintf(stderr, "[repro] wrote %zu frames to %s\n", file_.frames.size(),
                  options_.outputPath.string().c_str());
+    if (const std::optional<std::string> problem = DescribeReplayLengthProblem(file_)) {
+      std::fprintf(stderr, "[repro] warning: the recording is too long: %s\n", problem->c_str());
+    }
   }
   return ok;
 }
