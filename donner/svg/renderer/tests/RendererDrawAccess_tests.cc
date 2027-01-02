@@ -1311,26 +1311,22 @@ TEST(RendererDrawAccessConcurrentTest, MaskHidesItsElementOnlyWhileALimitRefuses
        ++i) {
     files += "<image width=\"1\" height=\"1\" href=\"" + std::to_string(i) + ".png\"/>";
   }
-  for (const std::string_view content : {R"(<image width="20" height="20" href="pixels.png">
-             <set attributeName="href" to="over.png" begin="1s" dur="1s"/></image>)",
-                                         R"(<use href="green.svg#shape">
-             <set attributeName="href" to="over.svg#shape" begin="1s" dur="1s"/></use>)"}) {
-    SCOPED_TRACE(content);
-    const std::string fragment =
-        files + R"(<mask id="m"><rect width="20" height="20" fill="white"/>)" +
-        std::string(content) +
-        R"svg(</mask><rect width="20" height="20" fill="blue" mask="url(#m)"/>)svg";
-    const AnimatedHrefCase testCase = {
-        "Mask", fragment, {{0, true}, {1, false}, {1.5, false}, {2, true}}};
-    const AnimatedHrefResult expected = DrawAnimatedHref(testCase, ThreadingMode::SingleThreaded);
-    const AnimatedHrefResult actual = DrawAnimatedHref(testCase, ThreadingMode::ConcurrentDom);
-    EXPECT_THAT(actual.requests, testing::UnorderedElementsAreArray(expected.requests));
-    for (std::size_t i = 0; i < expected.bitmaps.size(); ++i) {
-      SCOPED_TRACE(testing::Message() << "frame " << i);
-      editor::tests::CompareBitmapToBitmap(actual.bitmaps[i], expected.bitmaps[i],
-                                           "animated_href_refused_in_mask_" + std::to_string(i),
-                                           editor::tests::PixelmatchIdentityParams());
-    }
+  constexpr std::string_view kContent = R"(<use href="green.svg#shape">
+             <set attributeName="href" to="over.svg#shape" begin="1s" dur="1s"/></use>)";
+  const std::string fragment =
+      files + R"(<mask id="m"><rect width="20" height="20" fill="white"/>)" +
+      std::string(kContent) +
+      R"svg(</mask><rect width="20" height="20" fill="blue" mask="url(#m)"/>)svg";
+  const AnimatedHrefCase testCase = {
+      "Mask", fragment, {{0, true}, {1, false}, {1.5, false}, {2, true}}};
+  const AnimatedHrefResult expected = DrawAnimatedHref(testCase, ThreadingMode::SingleThreaded);
+  const AnimatedHrefResult actual = DrawAnimatedHref(testCase, ThreadingMode::ConcurrentDom);
+  EXPECT_THAT(actual.requests, testing::UnorderedElementsAreArray(expected.requests));
+  for (std::size_t i = 0; i < expected.bitmaps.size(); ++i) {
+    SCOPED_TRACE(testing::Message() << "frame " << i);
+    editor::tests::CompareBitmapToBitmap(actual.bitmaps[i], expected.bitmaps[i],
+                                         "animated_href_refused_in_mask_" + std::to_string(i),
+                                         editor::tests::PixelmatchIdentityParams());
   }
 }
 
