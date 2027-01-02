@@ -1142,16 +1142,14 @@ private:
       return false;
     }
     constexpr std::size_t kMax = std::numeric_limits<std::size_t>::max();
-    const std::size_t nextDescendantVisits =
-        measured->visits > kMax - descendantBoxVisits_ ? kMax
-                                                       : descendantBoxVisits_ + measured->visits;
-    const std::size_t nextDescendantOwn =
-        measured->ownVisits > kMax - descendantOwnVisits_
-            ? kMax
-            : descendantOwnVisits_ + measured->ownVisits;
+    const std::size_t nextDescendantVisits = measured->visits > kMax - descendantBoxVisits_
+                                                 ? kMax
+                                                 : descendantBoxVisits_ + measured->visits;
+    const std::size_t nextDescendantOwn = measured->ownVisits > kMax - descendantOwnVisits_
+                                              ? kMax
+                                              : descendantOwnVisits_ + measured->ownVisits;
     const std::size_t knownOwn =
-        nextDescendantOwn > kMax - ownOutsideVisits_ ? kMax
-                                                     : ownOutsideVisits_ + nextDescendantOwn;
+        nextDescendantOwn > kMax - ownOutsideVisits_ ? kMax : ownOutsideVisits_ + nextDescendantOwn;
     const std::size_t limit = ScaledVisitLimit(referenceBoxPass_.boxes().maximumVisits, knownOwn);
     if (nextDescendantVisits > limit) {
       limitExceeded_ = true;

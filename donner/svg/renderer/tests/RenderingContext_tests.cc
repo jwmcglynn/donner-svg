@@ -5542,9 +5542,8 @@ TEST_F(RenderingContextTest, NestedGroupsStillStopAtLoweredTransformReferenceBox
   EXPECT_THAT(DrawnTransformBoxX(document, "#g1"), testing::DoubleEq(0.0));
   EXPECT_THAT(DrawnTransformBoxX(document, "#g4"), testing::DoubleEq(0.0));
   EXPECT_THAT(DrawnTransformBoxX(document, "#g10"), testing::Ge(10.0));
-  EXPECT_THAT(
-      CountBoundsVisits(document, [&] { (void)GraphicsElement(document, "#g1").getCTM(); }),
-      testing::AllOf(Gt(0u), testing::Le(kMaxVisitsPerPass)));
+  EXPECT_THAT(CountBoundsVisits(document, [&] { (void)GraphicsElement(document, "#g1").getCTM(); }),
+              testing::AllOf(Gt(0u), testing::Le(kMaxVisitsPerPass)));
   EXPECT_THAT(GraphicsElement(document, "#g1").getCTM(), Optional(TransformIs(1, 0, 0, 1, 0, 0)));
 }
 
