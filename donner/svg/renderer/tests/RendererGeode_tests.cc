@@ -9716,11 +9716,29 @@ TEST_F(RendererGeodeTest, StrokeWithoutARepresentableOutlineIsSkippedAlone) {
   }
 }
 
+/// A renderer without a lowered test cap starts with the default 16 Mi-point frame stroke limit,
+/// and the test hook lowers it without raising it.
+TEST_F(RendererGeodeTest, DefaultFrameStrokeOutputPointLimit) {
+  constexpr std::size_t kExpectedLimit = 16u * 1024u * 1024u;
+  EXPECT_THAT(RendererDrawBudget::kMaximumStrokeOutputPoints, testing::Eq(kExpectedLimit));
+  RendererGeode renderer = createRenderer();
+  EXPECT_THAT(renderer.remainingStrokeOutputPointsForTesting(), testing::Eq(kExpectedLimit));
+  beginFrame(renderer);
+  EXPECT_THAT(renderer.remainingStrokeOutputPointsForTesting(), testing::Eq(kExpectedLimit));
+  renderer.endFrame();
+
+  constexpr std::size_t kLoweredLimit = kExpectedLimit / 40;
+  renderer.setFrameStrokeOutputPointLimitForTesting(kLoweredLimit);
+  EXPECT_THAT(renderer.remainingStrokeOutputPointsForTesting(), testing::Eq(kLoweredLimit));
+  renderer.setFrameStrokeOutputPointLimitForTesting(kExpectedLimit);
+  EXPECT_THAT(renderer.remainingStrokeOutputPointsForTesting(), testing::Eq(kLoweredLimit));
+}
+
 /// Outlines that are built and then discarded because they cannot be represented take their points
 /// from the frame, so many of them end it too. Here all segments are outlined before the cap
 /// overflows.
 TEST_F(RendererGeodeTest, DiscardedStrokeOutlinesShareThePointsOfTheFrame) {
-  constexpr int kSegments = 40000;
+  constexpr int kSegments = 1000;
   constexpr std::uint64_t kStrokes = 100;
   PathBuilder builder;
   builder.moveTo({0, 24});
@@ -9729,6 +9747,8 @@ TEST_F(RendererGeodeTest, DiscardedStrokeOutlinesShareThePointsOfTheFrame) {
   }
   const Path path = builder.build();
   RendererGeode renderer = createRenderer();
+  renderer.setFrameStrokeOutputPointLimitForTesting(RendererDrawBudget::kMaximumStrokeOutputPoints /
+                                                    40);
   beginFrame(renderer);
   renderer.setPaint(solidStroke(css::RGBA(255, 0, 0, 255)));
   for (std::uint64_t i = 0; i < kStrokes; ++i) {
@@ -9744,7 +9764,7 @@ TEST_F(RendererGeodeTest, DiscardedStrokeOutlinesShareThePointsOfTheFrame) {
 /// A stroke that is all in one dash gap has an empty outline, which is not cached. Its path is
 /// still flattened and measured for each draw, so those points are taken from the frame too.
 TEST_F(RendererGeodeTest, EmptyStrokeOutlinesShareThePointsOfTheFrame) {
-  constexpr int kSegments = 100000;
+  constexpr int kSegments = 2500;
   constexpr std::uint64_t kStrokes = 200;
   PathBuilder builder;
   builder.moveTo({0, 24});
@@ -9754,6 +9774,8 @@ TEST_F(RendererGeodeTest, EmptyStrokeOutlinesShareThePointsOfTheFrame) {
   const Path path = builder.build();
   const StrokeParams inOneGap{.strokeWidth = 8.0, .dashArray = {1.0, 1e9}, .dashOffset = 2.0};
   RendererGeode renderer = createRenderer();
+  renderer.setFrameStrokeOutputPointLimitForTesting(RendererDrawBudget::kMaximumStrokeOutputPoints /
+                                                    40);
   beginFrame(renderer);
   renderer.setPaint(solidStroke(css::RGBA(255, 0, 0, 255)));
   renderer.drawPath(PathShape{.path = &path}, inOneGap);
