@@ -4,6 +4,7 @@ import fcntl
 import functools
 import json
 import os
+import re
 import threading
 import time
 import urllib.request
@@ -180,6 +181,13 @@ class TestRenderCoverageTrends(ToolTestCase):
 
     def test_empty(self):
         self.assertEqual(render_coverage_trends([]), "")
+
+    def test_columns_have_the_time_and_configuration_of_their_run(self):
+        """Newest first, named as the trigger names them, and one as the runner does."""
+        names = ["20260407-013513-geode", "20260407-011502-default", "20260406-203045"]
+        html = render_coverage_trends([{**SAMPLE_REPORTS[0], "_name": name} for name in names])
+        self.assertEqual(re.findall("<th>(.*?)</th>", html),
+                         ["Fuzzer", "203045", "011502", "013513 geode"])
 
 
 class TestRenderCorpusHistory(ToolTestCase):

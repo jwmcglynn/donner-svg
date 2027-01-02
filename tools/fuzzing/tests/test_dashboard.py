@@ -181,10 +181,25 @@ class TestDisplayFunctions(ToolTestCase):
         self.assertIn("20260407-013513", out)
         self.assertIn("20260406-203045", out)
 
+    def test_run_names_keep_the_columns_in_line(self):
+        captured = self.capture_output()
+        print_run_summary([{**self.SAMPLE_REPORTS[0], "_name": name}
+                           for name in ("20260407-013513-default", "20260406-203045")])
+        table = [line for line in captured.out.splitlines() if line.startswith(("Run ", "2026"))]
+        self.assertEqual([len(line) for line in table], [len(table[0])] * 3, captured.out)
+
     def test_print_run_summary_empty(self):
         captured = self.capture_output()
         print_run_summary([])
         self.assertIn("No fuzzing runs", captured.out)
+
+    def test_coverage_columns_have_the_time_of_their_run(self):
+        """Newest first, named as the trigger names them, and one as the runner does."""
+        names = ["20260407-013513-geode", "20260407-011502-default", "20260406-203045"]
+        captured = self.capture_output()
+        print_coverage_trends([{**self.SAMPLE_REPORTS[0], "_name": name} for name in names])
+        header = next(line for line in captured.out.splitlines() if line.startswith("Fuzzer"))
+        self.assertEqual(header.split(), ["Fuzzer", "203045", "011502", "013513"])
 
     def test_print_coverage_trends(self):
         captured = self.capture_output()
