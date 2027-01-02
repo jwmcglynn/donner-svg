@@ -67,6 +67,7 @@ Animation::ParseResult Animation::FromDotLottie(std::span<const std::uint8_t> by
     if (error->code == DotLottieError::Code::ArchiveTooLarge ||
         error->code == DotLottieError::Code::TooManyEntries ||
         error->code == DotLottieError::Code::EntryTooLarge ||
+        error->code == DotLottieError::Code::ManifestTooComplex ||
         error->code == DotLottieError::Code::CompressionRatioExceeded ||
         error->code == DotLottieError::Code::TotalSizeExceeded) {
       code = LottieError::Code::LimitExceeded;

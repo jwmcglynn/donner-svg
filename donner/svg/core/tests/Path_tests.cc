@@ -4,6 +4,9 @@
 #include <gtest/gtest-death-test.h>
 #include <gtest/gtest.h>
 
+#include <cmath>
+#include <limits>
+
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/svg/core/tests/PathTestUtils.h"
 
@@ -659,15 +662,22 @@ TEST(Path, StrokeMiterBounds) {
   ASSERT_THAT(spline.commands(), SizeIs(3));
 
   const Box2d kBoundsWithoutMiter = Box2d(kBottomLeft, Vector2d(kXHalfExtent, 100.0));
-  const double kExpectedCutoff = 10.0;
+  // The 60 degree corner has a miter twice as long as the stroke is wide. Half of it is outside.
+  const double kExpectedCutoff = 2.0;
+  const auto matchWithMiterTipAt = [&](double tipY) {
+    return BoxEq(kBottomLeft, Vector2Eq(kXHalfExtent, DoubleNear(tipY, 0.01)));
+  };
 
   EXPECT_EQ(spline.bounds(), kBoundsWithoutMiter);
   EXPECT_THAT(spline.strokeMiterBounds(5.0, 0.0), kBoundsWithoutMiter);
-  EXPECT_THAT(spline.strokeMiterBounds(5.0, 100.0),
-              BoxEq(kBottomLeft, Vector2Eq(kXHalfExtent, DoubleNear(110.0, 0.01))));
-  EXPECT_THAT(spline.strokeMiterBounds(5.0, kExpectedCutoff + 0.1),
-              BoxEq(kBottomLeft, Vector2Eq(kXHalfExtent, DoubleNear(110.0, 0.01))));
+  EXPECT_THAT(spline.strokeMiterBounds(5.0, 4.0), matchWithMiterTipAt(105.0));
+  EXPECT_THAT(spline.strokeMiterBounds(5.0, 100.0), matchWithMiterTipAt(105.0));
+  EXPECT_THAT(spline.strokeMiterBounds(5.0, kExpectedCutoff + 0.1), matchWithMiterTipAt(105.0));
   EXPECT_THAT(spline.strokeMiterBounds(5.0, kExpectedCutoff - 0.1), kBoundsWithoutMiter);
+
+  // The limit is a ratio, so the width of the stroke does not change which corners get a tip.
+  EXPECT_THAT(spline.strokeMiterBounds(50.0, kExpectedCutoff + 0.1), matchWithMiterTipAt(150.0));
+  EXPECT_THAT(spline.strokeMiterBounds(0.5, kExpectedCutoff - 0.1), kBoundsWithoutMiter);
 }
 
 TEST(Path, StrokeMiterBoundsClosePath) {
@@ -685,18 +695,85 @@ TEST(Path, StrokeMiterBoundsClosePath) {
   ASSERT_THAT(spline.commands(), SizeIs(4));
 
   const Box2d kBoundsWithoutMiter = Box2d(kBottomLeft, Vector2d(kXHalfExtent, 100.0));
-  const double kExpectedCutoff = 10.0;
+  const double kExpectedCutoff = 2.0;
 
   EXPECT_EQ(spline.bounds(), kBoundsWithoutMiter);
   EXPECT_THAT(spline.strokeMiterBounds(5.0, 0.0), kBoundsWithoutMiter);
 
-  const double kBottomMiterX = 8.66027;
-  auto matchSizeWithMiter = BoxEq(Vector2Near(-kXHalfExtent - kBottomMiterX, -5.0),
-                                  Vector2Near(kXHalfExtent + kBottomMiterX, 110.0));
+  const double kBottomMiterX = 4.33013;
+  auto matchSizeWithMiter = BoxEq(Vector2Near(-kXHalfExtent - kBottomMiterX, -2.5),
+                                  Vector2Near(kXHalfExtent + kBottomMiterX, 105.0));
 
+  EXPECT_THAT(spline.strokeMiterBounds(5.0, 4.0), matchSizeWithMiter);
   EXPECT_THAT(spline.strokeMiterBounds(5.0, 100.0), matchSizeWithMiter);
   EXPECT_THAT(spline.strokeMiterBounds(5.0, kExpectedCutoff + 0.1), matchSizeWithMiter);
   EXPECT_THAT(spline.strokeMiterBounds(5.0, kExpectedCutoff - 0.1), kBoundsWithoutMiter);
+}
+
+TEST(Path, StrokeMiterBoundsSegmentsOfDifferentLength) {
+  const Path path = PathBuilder()
+                        .moveTo(Vector2d::Zero())
+                        .lineTo(Vector2d(100.0, 0.0))
+                        .lineTo(Vector2d(100.0, 10.0))
+                        .build();
+
+  // A right angle has its tip half the stroke width outside of both edges, however long they are.
+  EXPECT_THAT(path.strokeMiterBounds(2.0, 4.0),
+              BoxEq(Vector2Near(0.0, -1.0), Vector2Near(101.0, 10.0)));
+}
+
+TEST(Path, StrokeMiterBoundsIncludesTheTipAtTheLimit) {
+  const Path path = PathBuilder()
+                        .moveTo(Vector2d::Zero())
+                        .lineTo(Vector2d(10.0, 0.0))
+                        .lineTo(Vector2d(10.0, 10.0))
+                        .build();
+
+  EXPECT_THAT(path.strokeMiterBounds(2.0, std::sqrt(2.0)),
+              BoxEq(Vector2Near(0.0, -1.0), Vector2Near(11.0, 10.0)));
+}
+
+TEST(Path, StrokeMiterBoundsIgnoresSegmentsWithoutLength) {
+  const double kXHalfExtent = 100.0 / std::sqrt(3.0);
+  const Vector2d kTop(0.0, 100.0);
+  const Vector2d kBottomLeft(-kXHalfExtent, 0.0);
+  const Vector2d kBottomRight(kXHalfExtent, 0.0);
+
+  {
+    SCOPED_TRACE("The last line returns to the start, so closing the path adds no length");
+    const Path path = PathBuilder()
+                          .moveTo(kTop)
+                          .lineTo(kBottomRight)
+                          .lineTo(kBottomLeft)
+                          .lineTo(kTop)
+                          .closePath()
+                          .build();
+    EXPECT_THAT(path.strokeMiterBounds(5.0, 100.0),
+                BoxEq(Vector2Near(-kXHalfExtent - 4.33013, -2.5),
+                      Vector2Near(kXHalfExtent + 4.33013, 105.0)));
+  }
+
+  {
+    SCOPED_TRACE("The corner is in the path twice");
+    const Path path =
+        PathBuilder().moveTo(kBottomLeft).lineTo(kTop).lineTo(kTop).lineTo(kBottomRight).build();
+    EXPECT_THAT(path.strokeMiterBounds(5.0, 100.0),
+                BoxEq(Vector2Near(-kXHalfExtent, 0.0), Vector2Near(kXHalfExtent, 105.0)));
+  }
+
+  {
+    SCOPED_TRACE("The start is in the path twice");
+    const Path path = PathBuilder()
+                          .moveTo(kTop)
+                          .lineTo(kTop)
+                          .lineTo(kBottomRight)
+                          .lineTo(kBottomLeft)
+                          .closePath()
+                          .build();
+    EXPECT_THAT(path.strokeMiterBounds(5.0, 100.0),
+                BoxEq(Vector2Near(-kXHalfExtent - 4.33013, -2.5),
+                      Vector2Near(kXHalfExtent + 4.33013, 105.0)));
+  }
 }
 
 TEST(Path, StrokeMiterBoundsColinear) {
@@ -731,6 +808,8 @@ TEST(Path, StrokeMiterBoundsInfinite) {
   EXPECT_THAT(spline.strokeMiterBounds(5.0, 0.0), kBoundsWithoutMiter);
   EXPECT_THAT(spline.strokeMiterBounds(5.0, 4.0), kBoundsWithoutMiter);
   EXPECT_THAT(spline.strokeMiterBounds(5.0, 100.0), kBoundsWithoutMiter);
+  EXPECT_THAT(spline.strokeMiterBounds(5.0, std::numeric_limits<double>::infinity()),
+              kBoundsWithoutMiter);
 }
 
 TEST(Path, PointAtTriangle) {

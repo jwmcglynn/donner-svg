@@ -84,6 +84,16 @@ donner_cc_test(
     ],
 )
 
+# The message of a failed command buffer, without a device, so it runs on every lane.
+donner_cc_test(
+    name = "command_buffer_failure_tests",
+    srcs = ["CommandBufferFailure_tests.cc"],
+    deps = [
+        "//donner/gpu/metal:command_buffer_failure",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
 # The GPU-family to texture-limit mapping, checked for every family without needing a device of
 # each one.
 donner_cc_test(

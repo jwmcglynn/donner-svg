@@ -255,6 +255,63 @@ TEST_F(RenderingContextTest, TextDocumentReportsMissingFallbackFontOnce) {
       "no @font-face, provider or system font is not rendered;$");
 }
 
+/// Each use of a pattern, mask or marker gets styled copies of its content after the style passes.
+TEST_F(RenderingContextTest, StyleLimitReachedByCopiesOfPaintContentWarnsOnce) {
+  const std::pair<std::string_view, std::string_view> kSources[] = {
+      {"pattern", R"svg(<pattern id="p" width="1" height="1"><rect/><rect/><rect/></pattern>
+         <circle r="1" fill="url(#p)"/><circle r="2" fill="url(#p)"/>)svg"},
+      {"mask", R"svg(<mask id="m"><rect/><rect/><rect/></mask>
+         <circle r="1" mask="url(#m)"/><circle r="2" mask="url(#m)"/>)svg"},
+      {"marker in a mask", R"svg(<marker id="k"><rect/><rect/><rect/></marker>
+         <mask id="m"><path d="M0 0H1" marker-start="url(#k)" marker-end="url(#k)"/></mask>
+         <circle r="1" mask="url(#m)"/>)svg"},
+  };
+  for (const auto& [name, source] : kSources) {
+    SCOPED_TRACE(name);
+    const std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
+        <style>rect { width: 1px; height: 1px }</style>)svg" +
+                            std::string(source) + "</svg>";
+    auto unlimited = ParseSVG(svg);
+    ParseWarningSink noWarnings;
+    RenderingContext(unlimited.registry()).instantiateRenderTree(false, noWarnings);
+    EXPECT_THAT(noWarnings.warnings(), testing::IsEmpty());
+
+    // One declaration less than the last style pass and the copies after it need together.
+    StyleResourceBudget::Limits limits;
+    limits.declarationApplications =
+        unlimited.registry().ctx().get<StyleResourceBudget>().declarationApplications() - 1;
+
+    auto passOnly = ParseSVG(svg);
+    passOnly.registry().ctx().emplace<StyleResourceBudget>(limits);
+    StyleSystem().computeAllStyles(passOnly.registry(), noWarnings);
+    EXPECT_THAT(passOnly.registry().ctx().get<StyleResourceBudget>().rejected(), testing::IsFalse())
+        << "The style pass alone stays within the limit";
+
+    for (const bool isPassRefused : {false, true}) {
+      SCOPED_TRACE(isPassRefused ? "pass and copies refused" : "only copies refused");
+      if (isPassRefused) {
+        limits.declarationApplications = 1;
+      }
+      auto document = ParseSVG(svg);
+      Registry& registry = document.registry();
+      registry.ctx().emplace<StyleResourceBudget>(limits);
+      RenderingContext ctx(registry);
+      ParseWarningSink first;
+      ctx.instantiateRenderTree(false, first);
+      ASSERT_THAT(registry.ctx().get<StyleResourceBudget>().rejected(), testing::IsTrue());
+      EXPECT_THAT(
+          first.warnings(),
+          ElementsAre(testing::Field(
+              &ParseDiagnostic::reason,
+              Eq(RcString("CSS rules exceed the style work limit; some elements lack styles")))));
+
+      ParseWarningSink second;
+      ctx.instantiateRenderTree(false, second);
+      EXPECT_THAT(second.warnings(), testing::IsEmpty());
+    }
+  }
+}
+
 TEST_F(RenderingContextTest, InstantiateRenderTreeVerbose) {
   auto document = ParseSVG(R"(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
@@ -1966,7 +2023,7 @@ TEST_F(RenderingContextTest, StrokeHitAgreesWithTinyRectangleQuery) {
     RenderingContext ctx(document.registry());
     const Entity path = document.querySelector("path")->unsafeEntityHandle().entity();
     const auto rectangleHits = [&](const Vector2d& point) {
-      StrokeHitBudget budget = StrokeHitBudget::ForRectQuery();
+      RectQueryBudget budget;
       return ctx.matchesRect(path, Box2d(point, point + Vector2d(1e-3, 1e-3)), Transform2d(),
                              RectMatch::Intersects, budget);
     };
@@ -1995,7 +2052,7 @@ TEST_F(RenderingContextTest, StrokeHitIgnoresDashes) {
     const Vector2d outside = isShortLine ? Vector2d(15, 65) : Vector2d(39, 50);
     EXPECT_THAT(ctx.findIntersecting(inside), Eq(path));
     EXPECT_THAT(ctx.findIntersecting(outside), Eq(Entity(entt::null)));
-    StrokeHitBudget budget = StrokeHitBudget::ForRectQuery();
+    RectQueryBudget budget;
     EXPECT_THAT(ctx.matchesRect(path, Box2d(inside, inside + Vector2d(1e-3, 1e-3)), Transform2d(),
                                 RectMatch::Intersects, budget),
                 testing::IsTrue());
@@ -2016,11 +2073,11 @@ TEST_F(RenderingContextTest, ValidEmptyStrokeOutlineDoesNotFallbackOrSpendMaxBud
   const Entity degenerate = document.querySelector("#degenerate")->unsafeEntityHandle().entity();
   const Entity diagonal = document.querySelector("#diagonal")->unsafeEntityHandle().entity();
 
-  StrokeHitBudget budget = StrokeHitBudget::ForRectQuery();
+  RectQueryBudget budget;
   EXPECT_THAT(ctx.matchesRect(degenerate, Box2d({9, 49}, {11, 51}), Transform2d(),
                               RectMatch::Intersects, budget),
               testing::IsFalse());
-  EXPECT_THAT(budget.spent(), testing::IsFalse());
+  EXPECT_THAT(budget.strokes.spent(), testing::IsFalse());
   // Corner (30, 70) lies inside the diagonal's segment bbox, but outside its exact stroke outline.
   EXPECT_THAT(ctx.matchesRect(diagonal, Box2d({29, 69}, {31, 71}), Transform2d(),
                               RectMatch::Intersects, budget),
@@ -2383,7 +2440,7 @@ TEST_F(RenderingContextTest, RectangleQueryUsesSegmentBoundsOnceItsBudgetIsSpent
   RenderingContext ctx(document.registry());
   const Entity path = document.querySelector("path")->unsafeEntityHandle().entity();
   ctx.findIntersecting(Vector2d(0, 0));  // Prepares the render tree.
-  const auto matches = [&](const Box2d& rect, RectMatch match, StrokeHitBudget& budget) {
+  const auto matches = [&](const Box2d& rect, RectMatch match, RectQueryBudget& budget) {
     return ctx.matchesRect(path, rect, Transform2d(), match, budget);
   };
   const Box2d onTheStroke({70, 75.5}, {71, 76});
@@ -2392,18 +2449,18 @@ TEST_F(RenderingContextTest, RectangleQueryUsesSegmentBoundsOnceItsBudgetIsSpent
   const Box2d around({10, 10}, {96, 90});
   const Box2d tight({15.2, 17}, {91, 86});  // Encloses the stroke, but not the widened bounds.
 
-  StrokeHitBudget full = StrokeHitBudget::ForRectQuery();
+  RectQueryBudget full;
   EXPECT_THAT(matches(onTheStroke, RectMatch::Intersects, full), testing::IsTrue());
   EXPECT_THAT(matches(besideTheDiagonal, RectMatch::Intersects, full), testing::IsFalse());
   EXPECT_THAT(matches(outsideBothSegments, RectMatch::Intersects, full), testing::IsFalse());
   EXPECT_THAT(matches(around, RectMatch::Encloses, full), testing::IsTrue());
   EXPECT_THAT(matches(tight, RectMatch::Encloses, full), testing::IsTrue());
-  EXPECT_THAT(full.spent(), testing::IsFalse());
+  EXPECT_THAT(full.strokes.spent(), testing::IsFalse());
 
   // The path has three commands, and its outline spends the rest.
-  StrokeHitBudget small(4);
+  RectQueryBudget small{.strokes = StrokeHitBudget(4)};
   EXPECT_THAT(matches(besideTheDiagonal, RectMatch::Intersects, small), testing::IsFalse());
-  EXPECT_THAT(small.spent(), testing::IsTrue());
+  EXPECT_THAT(small.strokes.spent(), testing::IsTrue());
   EXPECT_THAT(matches(besideTheDiagonal, RectMatch::Intersects, small), testing::IsTrue());
   EXPECT_THAT(matches(onTheStroke, RectMatch::Intersects, small), testing::IsTrue());
   EXPECT_THAT(matches(outsideBothSegments, RectMatch::Intersects, small), testing::IsFalse());
@@ -2411,9 +2468,78 @@ TEST_F(RenderingContextTest, RectangleQueryUsesSegmentBoundsOnceItsBudgetIsSpent
   EXPECT_THAT(matches(tight, RectMatch::Encloses, small), testing::IsFalse());
 
   // A path that is too long for the budget gets no outline at all, and is not charged.
-  StrokeHitBudget tooSmall(2);
+  RectQueryBudget tooSmall{.strokes = StrokeHitBudget(2)};
   EXPECT_THAT(matches(besideTheDiagonal, RectMatch::Intersects, tooSmall), testing::IsTrue());
-  EXPECT_THAT(tooSmall.spent(), testing::IsFalse());
+  EXPECT_THAT(tooSmall.strokes.spent(), testing::IsFalse());
+}
+
+/// @test Once the work for comparing paths is used up, a rectangle query looks at the segments of a
+/// fill. It never misses a shape, and never claims an enclosure that is not one.
+TEST_F(RenderingContextTest, RectangleQueryLooksAtSegmentsOnceItsPathWorkIsSpent) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 500">
+      <path id="curve" d="M0 0 C0 60 40 100 100 100Z"/>
+      <rect id="square" x="200" width="100" height="100"/>
+      <path id="corner" d="M0 200 H100 V210 H10 V300 H0Z"/>
+      <path id="with-line" d="M200 200 H250 V250 H200Z M300 200 H350"/>
+    </svg>
+  )svg");
+  RenderingContext ctx(document.registry());
+  ctx.findIntersecting(Vector2d(0, 0));  // Prepares the render tree.
+  struct Case {
+    std::string_view element;
+    Box2d rect;
+    RectMatch match;
+    bool expected;
+    bool expectedWithoutWork;
+  };
+  const Case kCases[] = {
+      {"#curve", Box2d::FromXYWH(80, 10, 10, 10), RectMatch::Intersects, false, true},
+      {"#curve", Box2d::FromXYWH(80, 10, 10, 10), RectMatch::Marquee, false, true},
+      {"#curve", Box2d::FromXYWH(40, 40, 20, 20), RectMatch::Intersects, true, true},
+      {"#square", Box2d::FromXYWH(240, 40, 10, 10), RectMatch::Intersects, true, true},
+      {"#square", Box2d::FromXYWH(240, 40, 10, 10), RectMatch::Marquee, false, false},
+      {"#corner", Box2d::FromXYWH(50, 250, 10, 10), RectMatch::Intersects, false, false},
+      {"#corner", Box2d::FromXYWH(50, 250, 10, 10), RectMatch::Marquee, false, false},
+      {"#curve", Box2d::FromXYWH(-1, -1, 102, 102), RectMatch::Encloses, true, true},
+      {"#curve", Box2d::FromXYWH(-1, -1, 50, 50), RectMatch::Encloses, false, false},
+      {"#with-line", Box2d::FromXYWH(199, 199, 52, 52), RectMatch::Encloses, true, false},
+  };
+  for (const Case& c : kCases) {
+    SCOPED_TRACE(testing::Message()
+                 << c.element << " " << c.rect << " " << static_cast<int>(c.match));
+    const Entity element = document.querySelector(c.element)->unsafeEntityHandle().entity();
+    RectQueryBudget full;
+    EXPECT_THAT(ctx.matchesRect(element, c.rect, Transform2d(), c.match, full), Eq(c.expected));
+    RectQueryBudget spent{.paths = PathWorkBudget(0)};
+    EXPECT_THAT(ctx.matchesRect(element, c.rect, Transform2d(), c.match, spent),
+                Eq(c.expectedWithoutWork));
+  }
+}
+
+/// @test All elements of one rectangle query share the work for comparing paths, fills and strokes.
+TEST_F(RenderingContextTest, ElementsOfARectangleQueryShareThePathWork) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <path id="fill" d="M0 0 C0 60 40 100 100 100Z"/>
+      <path id="stroke" d="M0 0 L100 100" fill="none" stroke="black"/>
+    </svg>
+  )svg");
+  RenderingContext ctx(document.registry());
+  ctx.findIntersecting(Vector2d(0, 0));  // Prepares the render tree.
+  const auto workOf = [&](std::string_view id, const Box2d& rect, RectQueryBudget& budget) {
+    const std::size_t before = budget.paths.remaining();
+    ctx.matchesRect(document.querySelector(id)->unsafeEntityHandle().entity(), rect, Transform2d(),
+                    RectMatch::Intersects, budget);
+    return before - budget.paths.remaining();
+  };
+  RectQueryBudget budget;
+  const Box2d besideTheCurve = Box2d::FromXYWH(80, 10, 10, 10);
+  const std::size_t workOfFill = workOf("#fill", besideTheCurve, budget);
+  EXPECT_THAT(workOfFill, Gt(0u));
+  EXPECT_THAT(workOf("#fill", besideTheCurve, budget), Eq(workOfFill));
+  // Only a rectangle that an edge of the outline can cross needs the comparison of paths.
+  EXPECT_THAT(workOf("#stroke", Box2d::FromXYWH(40, 40, 10, 10), budget), Gt(0u));
 }
 
 /// A path that turns at every one of its \p segments lines, between y = 100 and y = 200.
@@ -3385,7 +3511,7 @@ TEST_F(RenderingContextTest, RectQueriesInUseVisitNestedGroupsTwiceAtMost) {
   EXPECT_THAT(visits - before, testing::AllOf(Gt(0u), testing::Le(2u * (kLevels + 1))));
 
   before = visits;
-  StrokeHitBudget budget;
+  RectQueryBudget budget;
   EXPECT_THAT(ctx.matchesRect(use, missedRect, Transform2d(), RectMatch::Intersects, budget),
               testing::IsFalse());
   EXPECT_THAT(visits - before, testing::AllOf(Gt(0u), testing::Le(2u * (kLevels + 1))));

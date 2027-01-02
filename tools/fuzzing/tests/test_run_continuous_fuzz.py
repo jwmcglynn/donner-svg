@@ -377,6 +377,29 @@ class TestSeedCorpus:
         assert (work_dir / "from_intree").exists()
         assert (work_dir / "from_persistent").exists()
 
+    def test_seeds_declared_corpus_files_with_basename_collisions(self, tmp_path):
+        dir_a = tmp_path / "pkg_a"
+        dir_b = tmp_path / "pkg_b"
+        dir_a.mkdir()
+        dir_b.mkdir()
+        file_a = dir_a / "seed.otf"
+        file_b = dir_b / "seed.otf"
+        file_a.write_bytes(b"font_a")
+        file_b.write_bytes(b"font_b")
+
+        work_dir = tmp_path / "work"
+        work_dir.mkdir()
+
+        target = FuzzerTarget(
+            label="//donner/svg/text:font_decoder_fuzzer_bin",
+            name="font_decoder_fuzzer",
+            corpus_files=[file_a, file_b],
+        )
+        _seed_corpus(target, work_dir, None)
+
+        seeded_contents = sorted(f.read_bytes() for f in work_dir.iterdir() if f.is_file())
+        assert seeded_contents == [b"font_a", b"font_b"]
+
 
 # ============================================================================
 # run_fuzzer
@@ -567,6 +590,39 @@ class TestRunFuzzerIntegration:
         work_corpus = output_dir / "seed_fuzzer" / "corpus"
         assert (work_corpus / "seed_input").exists()
 
+    def test_sets_runfiles_dir_when_runfiles_exist(self, tmp_path):
+        """Font fuzzers read runfiles via RUNFILES_DIR; run_fuzzer must set it."""
+        fuzzer = tmp_path / "font_decoder_fuzzer_bin"
+        runfiles_dir = tmp_path / "font_decoder_fuzzer_bin.runfiles"
+        font_file = runfiles_dir / "donner" / "font.ttf"
+        font_file.parent.mkdir(parents=True)
+        font_file.write_bytes(b"OTTO")
+
+        fuzzer.write_text(textwrap.dedent("""\
+            #!/bin/bash
+            if [ -z "${RUNFILES_DIR:-}" ] || [ ! -f "${RUNFILES_DIR}/donner/font.ttf" ]; then
+                echo "missing runfiles" >&2
+                exit 1
+            fi
+            echo "#1\tINITED cov: 10 ft: 20 corp: 1/4b exec/s: 100 rss: 10Mb" >&2
+            echo "stat::number_of_executed_units: 1" >&2
+        """))
+        fuzzer.chmod(0o755)
+
+        output_dir = tmp_path / "output"
+        target = FuzzerTarget(
+            label="//donner/svg/text:font_decoder_fuzzer_bin",
+            name="font_decoder_fuzzer",
+            binary_path=fuzzer,
+        )
+        stats = run_fuzzer(
+            target, output_dir, fuzzer_time=10, input_timeout=2,
+            rss_limit_mb=512, persistent_corpus_dir=None,
+            plateau_timeout=0,
+        )
+        assert stats.exit_reason == "completed"
+        assert stats.total_execs == 1
+
 
 # ============================================================================
 # write_run_report
@@ -676,6 +732,9 @@ class TestBuildTargets:
 
         assert result is True
         assert target.binary_path == bin_dir / "color_parser_fuzzer_bin"
+        cmd = mock_run.call_args[0][0]
+        assert "--config=asan-fuzzer" in cmd
+        assert "--config=text-full" in cmd
 
     def test_build_failure(self, tmp_path):
         target = FuzzerTarget(label="//test:fuzzer_bin", name="fuzzer")

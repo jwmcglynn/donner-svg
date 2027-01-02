@@ -8,12 +8,13 @@ import subprocess
 import sys
 from urllib.parse import quote
 
+from build_defs.check_fixed_waits import is_checked as fixed_wait_path
 from build_defs.check_gpu_routing import checked_path as gpu_routing_path
 from build_defs.check_text_tier_defines import is_governed as text_tier_governed
 from tools.rust_boundary.rust_scopes import is_build_graph_path, is_rust_source_path
 
 CPP = (".cc", ".h", ".cpp", ".hpp", ".mm")
-NON_CPP_BANNED = (".bzl", ".css", ".html", ".js", ".py", ".sh", ".ts", ".tsx")
+NON_CPP_BANNED = (".bzl", ".cjs", ".css", ".html", ".js", ".mjs", ".py", ".sh", ".ts", ".tsx")
 BANNED_ROOTS = ("donner/", "examples/", "tools/", "benchmarks/", "build_defs/")
 BANNED_EXCLUDED_PATHS = ("examples/render_test.cc", "examples/wasm_reproducer.cc")
 JS = (".js", ".jsx", ".es6", ".mjs")
@@ -145,7 +146,19 @@ def commands(paths, base):
                              [p for p in existing if p.endswith(".py") and Path(p).is_file() and not Path(p).is_symlink()])
     if set(paths) - set(existing) or "build_defs/check_banned_patterns.py" in paths:
         yield "Check retained source exemptions", [py, "build_defs/check_banned_patterns.py", "--allowlist-only"]
+    yield from fixed_wait_commands(paths, base)
     yield from relationship_commands(paths)
+
+
+def fixed_wait_commands(paths, base):
+    # The check compares whole files with its tables, also for a deleted file, and takes about 2 s.
+    if "build_defs/check_fixed_waits.py" not in paths and not any(fixed_wait_path(p) for p in paths):
+        return
+    # A number in the tables can be wrong because of two pull requests, each right by itself. Nobody
+    # can fix that before main has both, so it must not turn main red.
+    on_main = ["--mismatch-is-note"] if os.environ.get("GITHUB_REF") == "refs/heads/main" else []
+    yield "Check fixed waits in tests", [sys.executable, "build_defs/check_fixed_waits.py", "--base-ref", base,
+                                         *on_main]
 
 
 def tracked_sources(suffixes):

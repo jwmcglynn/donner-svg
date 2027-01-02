@@ -489,9 +489,9 @@ bool IsMatchingManifestId(const JsonValue& item, std::string_view requestedId,
   return true;
 }
 
-std::optional<std::string> ExtractInitialAnimationId(const JsonValue* root,
+std::optional<std::string> ExtractInitialAnimationId(const JsonValue& manifest,
                                                      std::size_t maxPathBytes) {
-  const JsonValue* initial = root != nullptr ? root->find("initial") : nullptr;
+  const JsonValue* initial = manifest.find("initial");
   const JsonValue* anim = initial != nullptr ? initial->find("animation") : nullptr;
   const std::string* idStr = anim != nullptr ? anim->asString() : nullptr;
   if (idStr == nullptr || !IsSafeEntryPath(*idStr, maxPathBytes) ||
@@ -512,9 +512,15 @@ std::optional<std::string> FindMatchingId(const JsonValue::Array& list,
   return std::nullopt;
 }
 
-std::optional<std::string> SelectAnimationIdFromManifest(
-    std::span<const std::uint8_t> manifestBytes, std::string_view requestedId,
-    const DotLottieLimits& limits) {
+/// Extract the \p entry `manifest.json` and parse it. The result is null if it is not valid JSON.
+std::variant<JsonValue, DotLottieError> ReadManifest(std::span<const std::uint8_t> archive,
+                                                     const ZipEntry& entry,
+                                                     const DotLottieLimits& limits,
+                                                     std::size_t& totalExtractedBytes) {
+  auto extracted = ExtractEntry(archive, entry, limits, kMaxManifestBytes, totalExtractedBytes);
+  if (DotLottieError* error = std::get_if<DotLottieError>(&extracted)) {
+    return std::move(*error);
+  }
   JsonLimits jsonLimits;
   jsonLimits.maxBytes = std::min(limits.maxEntryUncompressedBytes, kMaxManifestBytes);
   jsonLimits.maxDepth = limits.maxJsonDepth;
@@ -522,9 +528,22 @@ std::optional<std::string> SelectAnimationIdFromManifest(
   jsonLimits.maxStringBytes = 1024u;
   jsonLimits.maxTotalStringBytes = 256u * 1024u;
 
-  const JsonResult parsed = ParseJson(BytesToStringView(manifestBytes), jsonLimits);
-  const JsonValue* root = std::get_if<JsonValue>(&parsed);
-  const JsonValue* animations = root != nullptr ? root->find("animations") : nullptr;
+  JsonResult parsed =
+      ParseJson(BytesToStringView(std::get<std::vector<std::uint8_t>>(extracted)), jsonLimits);
+  if (const JsonError* error = std::get_if<JsonError>(&parsed)) {
+    if (IsLimit(error->code)) {
+      return DotLottieError{DotLottieError::Code::ManifestTooComplex,
+                            "manifest.json exceeds a limit: " + error->message};
+    }
+    return JsonValue();
+  }
+  return std::get<JsonValue>(std::move(parsed));
+}
+
+std::optional<std::string> SelectAnimationIdFromManifest(const JsonValue& manifest,
+                                                         std::string_view requestedId,
+                                                         const DotLottieLimits& limits) {
+  const JsonValue* animations = manifest.find("animations");
   const JsonValue::Array* list = animations != nullptr ? animations->asArray() : nullptr;
   if (list == nullptr) {
     return std::nullopt;
@@ -534,7 +553,7 @@ std::optional<std::string> SelectAnimationIdFromManifest(
   }
   // SPEC: dotLottie v2 manifest `initial.animation` selects the default animation when present.
   if (const std::optional<std::string> initialId =
-          ExtractInitialAnimationId(root, limits.maxPathBytes)) {
+          ExtractInitialAnimationId(manifest, limits.maxPathBytes)) {
     if (auto matched = FindMatchingId(*list, *initialId, limits.maxPathBytes)) {
       return matched;
     }
@@ -574,13 +593,12 @@ std::variant<DotLottieContent, DotLottieError> ExtractDotLottieAnimation(
                           ".lottie archive is missing manifest.json"};
   }
   std::size_t totalExtractedBytes = 0;
-  auto manifestResult =
-      ExtractEntry(archive, *manifestEntry, limits, kMaxManifestBytes, totalExtractedBytes);
+  const auto manifestResult = ReadManifest(archive, *manifestEntry, limits, totalExtractedBytes);
   if (const DotLottieError* error = std::get_if<DotLottieError>(&manifestResult)) {
     return *error;
   }
-  const std::optional<std::string> selectedId = SelectAnimationIdFromManifest(
-      std::get<std::vector<std::uint8_t>>(manifestResult), animationId, limits);
+  const std::optional<std::string> selectedId =
+      SelectAnimationIdFromManifest(std::get<JsonValue>(manifestResult), animationId, limits);
   if (!selectedId.has_value()) {
     return DotLottieError{DotLottieError::Code::AnimationNotFound,
                           "Requested animation id was not found in manifest.json"};

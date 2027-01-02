@@ -214,11 +214,11 @@ auto subResult = SubParser::Parse(substring, subSink);
 parentSink.mergeFromSubparser(std::move(subSink), parentOffset);
 ```
 
-### Render-time warnings
+### Render-time warnings {#ParserDiagnosticsRenderTime}
 
 Some problems surface only when a document is prepared for rendering: an `href` that resolves to
-nothing, or the parse warnings of an SVG document loaded for `<use href="other.svg#id">`. Pass a
-sink to `draw` to receive them:
+nothing, the parse warnings of an SVG document loaded for `<use href="other.svg#id">`, or a limit on
+style or animation work. Pass a sink to `draw` to receive them:
 
 ```cpp
 Renderer renderer;
@@ -231,8 +231,11 @@ for (const ParseDiagnostic& warning : renderWarnings.warnings()) {
 
 The one-argument `draw(document)` discards these warnings, or prints them to stderr when the
 renderer was created with `verbose = true`. A draw that reuses cached preparation does not report
-the same warnings again, so an unchanged document usually reports nothing on later frames. The
-source ranges of a referenced document's warnings point into that document's source, not the
+the same warnings again, so an unchanged document usually reports nothing on later frames. Queries
+such as `getComputedStyle()` give no warnings. If one of them reached a limit on style or animation
+work, the next draw reports that limit.
+
+The source ranges of a referenced document's warnings point into that document's source, not the
 host's, so format them with `operator<<` rather than with `DiagnosticRenderer` over the host source.
 
 A custom `RendererInterface` implementation must implement both `draw` overloads. One that renders

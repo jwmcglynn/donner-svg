@@ -1188,6 +1188,8 @@ struct StylesheetParseState {
   bool importsAllowed = true;
   bool namespacesAllowed = true;
   bool sawImport = false;
+  /// Whether a limit dropped a layer or namespace rule, which does not end the parse.
+  bool droppedRule = false;
 };
 
 #if defined(DONNER_APPLE_LAYER_PARSER_MINSIZE)
@@ -1258,7 +1260,9 @@ void UndoNewLayers(StylesheetParseState& state, std::size_t checkpoint) {
   }
 }
 
-void WarnLayerLimit(const AtRule& atRule, ParseWarningSink& warningSink) {
+void DropRuleOverLayerLimit(const AtRule& atRule, StylesheetParseState& state,
+                            ParseWarningSink& warningSink) {
+  state.droppedRule = true;
   WarnAt(atRule, warningSink, "CSS cascade layer limit exceeded; this rule is ignored");
 }
 
@@ -1307,7 +1311,7 @@ void HandleImportRule(const AtRule& atRule, StylesheetParseState& state,
       layer = *id;
     } else {
       UndoNewLayers(state, checkpoint);
-      WarnLayerLimit(atRule, warningSink);
+      DropRuleOverLayerLimit(atRule, state, warningSink);
       return;
     }
   }
@@ -1442,7 +1446,7 @@ void HandleLayerRule(std::string_view source, AtRule& rule, StylesheetParseState
   }
   const auto ids = AddLayerDeclaration(state, context.layer, *names);
   if (!ids) {
-    WarnLayerLimit(rule, warningSink);
+    DropRuleOverLayerLimit(rule, state, warningSink);
     return;
   }
   const auto kind = rule.block ? LayerEvent::Kind::Block : LayerEvent::Kind::Statement;
@@ -1577,6 +1581,7 @@ void StoreNamespaceDeclaration(const AtRule& atRule, ParsedNamespacePrelude prel
   }
   if (state.namespacePrefixes.size() >= kMaximumNamespaceDeclarations &&
       state.namespacePrefixes.find(*prelude.prefix) == state.namespacePrefixes.end()) {
+    state.droppedRule = true;
     WarnAt(atRule, warningSink, "CSS @namespace declaration limit exceeded");
     return;
   }
@@ -1809,7 +1814,7 @@ void HandleNestedStyleLayerRule(std::string_view source, const Selector& parentS
   }
   const auto ids = AddLayerDeclaration(state, context.layer, *names);
   if (!ids) {
-    WarnLayerLimit(rule, warningSink);
+    DropRuleOverLayerLimit(rule, state, warningSink);
     return;
   }
   const auto kind = rule.block ? LayerEvent::Kind::Block : LayerEvent::Kind::Statement;
@@ -2040,6 +2045,7 @@ Stylesheet ParseStylesheetRules(std::string_view str, std::span<Rule> rules,
     }
   }
   state.securityStats.rejected |= ruleStats.rejected;
+  state.securityStats.rejected |= state.droppedRule;
   if (firstDropped) {
     warningSink.add([&] {
       return ParseDiagnostic::Warning(

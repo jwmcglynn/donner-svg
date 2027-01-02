@@ -872,7 +872,7 @@ TEST(GeodeNativeVulkanRoot, ASecondDeviceSurvivesItsSelectingContextsDestruction
   EXPECT_THAT(second.nativeContextForTest().device, Eq(nativeDevice));
   const uint64_t serial = SubmitEmptyCommandBuffer(second);
   ASSERT_THAT(serial, testing::Gt(0u));
-  EXPECT_TRUE(second.waitForSerial(serial, 5.0))
+  EXPECT_TRUE(second.waitForSerial(serial, gpu::kHangGuardSeconds))
       << "the surviving device's own fence must still complete after root selection is gone";
 }
 
@@ -914,7 +914,7 @@ TEST(GeodeNativeVulkanRoot, ConcurrentRuntimeDevicesSubmitThroughTheSharedQueue)
     }
     results[index].submitted = submitted;
     if (submitted) {
-      results[index].completed = device->waitForSerial(kSubmissions, 5.0);
+      results[index].completed = device->waitForSerial(kSubmissions, gpu::kHangGuardSeconds);
     }
   };
   std::thread first(run, 0);
