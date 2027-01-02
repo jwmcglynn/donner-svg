@@ -3,10 +3,15 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <functional>
 #include <limits>
+#include <optional>
+#include <queue>
 #include <set>
+#include <span>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include "donner/base/MathUtils.h"
 #include "donner/base/StringUtils.h"
@@ -129,6 +134,8 @@ struct TimelineNode {
   std::vector<AnimationTimeSpecifier> endSpecs;
   InstanceTimes begins;
   InstanceTimes ends;
+  /// The times in \ref begins that depend on no other animation, in order.
+  std::vector<double> independentBegins;
   /// The intervals in order, after \ref skipped ones that end before the document begins.
   std::vector<AnimationInterval> intervals;
   /// Planned end of each interval before any restart truncation, parallel to \ref intervals.
@@ -267,6 +274,7 @@ bool ConnectNodes(Registry& registry, const NodeIndices& indices, std::vector<Ti
       }
       donner::CompactSort(instances.times.begin(), instances.times.end());
     }
+    node.independentBegins = node.begins.times;
   }
   return true;
 }
@@ -720,6 +728,162 @@ private:
   std::size_t totalIntervals_ = 0;
 };
 
+/// The interval of \p node that begins at \p time, if only another animation makes it begin then.
+/// @return Its index among the intervals that are not skipped.
+std::optional<std::size_t> DependentInterval(const TimelineNode& node, double time) {
+  const std::span intervals = std::span(node.intervals).subspan(node.skipped);
+  const auto it = std::ranges::lower_bound(intervals, time, {}, &AnimationInterval::begin);
+  if (it == intervals.end() || it->begin != time ||
+      std::ranges::binary_search(node.independentBegins, time)) {
+    return std::nullopt;
+  }
+  return static_cast<std::size_t>(it - intervals.begin());
+}
+
+/// For each interval of \p nodes, those of other nodes that begin at the same time because of it.
+/// The intervals have consecutive numbers, in the order of the nodes and without skipped ones.
+/// @return \c std::nullopt if the intervals exceed a limit.
+std::optional<std::vector<std::vector<std::size_t>>> SimultaneousDependents(
+    std::span<const TimelineNode> nodes) {
+  std::vector<std::size_t> firstIntervals;
+  std::size_t count = 0;
+  for (const TimelineNode& node : nodes) {
+    firstIntervals.push_back(count);
+    count += node.intervals.size() - node.skipped;
+  }
+
+  std::vector<std::vector<std::size_t>> result(count);
+  std::size_t steps = 0;
+  for (std::size_t i = 0; i < nodes.size(); ++i) {
+    const TimelineNode& node = nodes[i];
+    for (std::size_t k = node.skipped; k < node.intervals.size(); ++k) {
+      // INVARIANT: Limit the steps here too. TimelineResolver counted the same ones, except for the
+      // last intervals of a node that notifies its dependents no longer.
+      steps += node.dependents.size();
+      if (steps > kMaximumDependencySteps) {
+        return std::nullopt;
+      }
+      const AnimationInterval& interval = node.intervals[k];
+      for (const TimeDependency& dependency : node.dependents) {
+        if (!dependency.begin || dependency.node == i ||
+            DependentTime(dependency, node.simpleDuration, interval, node.plannedEnds[k]) !=
+                interval.begin) {
+          continue;
+        }
+        if (const auto dependent = DependentInterval(nodes[dependency.node], interval.begin)) {
+          result[firstIntervals[i] + k - node.skipped].push_back(firstIntervals[dependency.node] +
+                                                                 *dependent);
+        }
+      }
+    }
+  }
+  return result;
+}
+
+/// A node on the current path of \ref RemoveCycles.
+struct CycleSearchStep {
+  std::size_t node = 0;  //!< Index of the node.
+  std::size_t next = 0;  //!< Index of the edge to look at.
+  std::size_t kept = 0;  //!< Number of edges before \ref next that stay.
+};
+
+/// Removes each edge of \p dependents that closes a cycle. A cycle that is reached from a node
+/// without a source keeps the order in which its nodes start each other. In any other cycle, the
+/// first node in the document counts as the start.
+void RemoveCycles(std::vector<std::vector<std::size_t>>& dependents) {
+  enum class Visit { New, Open, Done };
+  std::vector<Visit> visits(dependents.size(), Visit::New);
+  std::vector<CycleSearchStep> path;
+  const auto open = [&](std::size_t node) {
+    if (visits[node] == Visit::New) {
+      visits[node] = Visit::Open;
+      path.push_back({.node = node});
+    }
+  };
+  const auto visitFrom = [&](std::size_t start) {
+    open(start);
+    while (!path.empty()) {
+      CycleSearchStep& step = path.back();
+      std::vector<std::size_t>& edges = dependents[step.node];
+      if (step.next == edges.size()) {
+        edges.resize(step.kept);
+        visits[step.node] = Visit::Done;
+        path.pop_back();
+        continue;
+      }
+      const std::size_t dependent = edges[step.next++];
+      if (visits[dependent] != Visit::Open) {
+        edges[step.kept++] = dependent;
+        open(dependent);
+      }
+    }
+  };
+
+  std::vector<bool> hasSource(dependents.size());
+  for (const auto& nodes : dependents) {
+    for (const std::size_t node : nodes) {
+      hasSource[node] = true;
+    }
+  }
+  // INVARIANT: Visit the nodes without a source first. They start the cycles that they lead to.
+  for (const bool visitWithSource : {false, true}) {
+    for (std::size_t node = 0; node < dependents.size(); ++node) {
+      if (hasSource[node] == visitWithSource) {
+        visitFrom(node);
+      }
+    }
+  }
+}
+
+/// Orders the nodes of \p dependents, so that each one comes after those that it depends on, and in
+/// document order otherwise. For cycles, see \ref RemoveCycles.
+/// @return The position of each node in that order.
+std::vector<std::size_t> ActivationRanks(std::vector<std::vector<std::size_t>> dependents) {
+  RemoveCycles(dependents);
+  std::vector<std::size_t> sourceCount(dependents.size());
+  for (const auto& nodes : dependents) {
+    for (const std::size_t node : nodes) {
+      ++sourceCount[node];
+    }
+  }
+  std::priority_queue<std::size_t, std::vector<std::size_t>, std::greater<>> ready;
+  for (std::size_t i = 0; i < sourceCount.size(); ++i) {
+    if (sourceCount[i] == 0) {
+      ready.push(i);
+    }
+  }
+  std::vector<std::size_t> ranks(dependents.size());
+  for (std::size_t rank = 0; !ready.empty(); ++rank) {
+    const std::size_t node = ready.top();
+    ready.pop();
+    ranks[node] = rank;
+    for (const std::size_t dependent : dependents[node]) {
+      if (--sourceCount[dependent] == 0) {
+        ready.push(dependent);
+      }
+    }
+  }
+  return ranks;
+}
+
+/// Sets the rank of each interval of \p nodes. Intervals with different begin times never depend on
+/// each other here, so the other begin times do not influence the order at one of them.
+/// @return False if the intervals exceed a limit.
+bool AssignActivationRanks(std::span<TimelineNode> nodes) {
+  auto dependents = SimultaneousDependents(nodes);
+  if (!dependents) {
+    return false;
+  }
+  const std::vector<std::size_t> ranks = ActivationRanks(std::move(*dependents));
+  auto rank = ranks.begin();
+  for (TimelineNode& node : nodes) {
+    for (AnimationInterval& interval : std::span(node.intervals).subspan(node.skipped)) {
+      interval.activationRank = *rank++;
+    }
+  }
+  return true;
+}
+
 void SelectInterval(AnimationStateComponent& state, TimelineNode& node, double time) {
   state.phase = AnimationPhase::Before;
   state.simpleDuration = node.simpleDuration;
@@ -730,6 +894,7 @@ void SelectInterval(AnimationStateComponent& state, TimelineNode& node, double t
       break;
     }
     state.beginTime = interval.begin;
+    state.activationRank = interval.activationRank;
     state.activeDuration = interval.end - interval.begin;
     state.repeatDuration = interval.repeatDuration;
     state.phase = time < interval.end ? AnimationPhase::Active : AnimationPhase::After;
@@ -814,10 +979,11 @@ bool ResolveAnimationTimeline(Registry& registry, std::span<const Entity> animat
   if (!InitializeNodes(registry, animations, nodes, indices, budget)) {
     return false;
   }
-  if (!TimelineResolver(registry, nodes, std::max(time, until.value_or(time))).resolve()) {
+  if (!TimelineResolver(registry, nodes, std::max(time, until.value_or(time))).resolve() ||
+      !AssignActivationRanks(nodes)) {
     return false;
   }
-  for (auto& node : nodes) {
+  for (TimelineNode& node : nodes) {
     auto& state = registry.get<AnimationStateComponent>(node.entity);
     const auto restart = registry.get<AnimationTimingComponent>(node.entity).restart;
     state.beginWithoutEnd = TimelineResolver::beginWithoutEnd(node, restart, time);
