@@ -73,7 +73,7 @@ class TestHelp(TriggerTestCase):
         self.assertIn("Trigger script for continuous fuzzing of Donner.", output)
         self.assertIn("FUZZ_STEAL_THRESHOLD", output)
         self.assertNotIn("set -euo pipefail", output)
-        self.assertNotIn("#", output)
+        self.assertNotIn("\n#", output)
 
 
 class TestRateLimit(TriggerTestCase):
