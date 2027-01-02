@@ -119,12 +119,13 @@ def _find_calls(node, names):
 
 
 def _wait_limit_lines(node):
+    """Returns the lines with the label itself. Text that only mentions it, such as a docstring, does
+    not add the limit."""
     return [
         child.lineno
         for child in ast.walk(node)
         if isinstance(child, ast.Constant)
-        and isinstance(child.value, str)
-        and WAIT_LIMIT_LABEL in child.value
+        and child.value == WAIT_LIMIT_LABEL
     ]
 
 
@@ -349,6 +350,11 @@ def _owner_label_for_stmt(path, stmt):
 
 def _manual_limit_problems(path, tree):
     exempt = _exempt_limit_definition_ids(path, tree)
+    exempt.update(
+        id(_keyword(node, "product_gpu_wait_limits"))
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+    )
     problems = []
     for stmt in tree.body:
         owner = _owner_label_for_stmt(path, stmt)
