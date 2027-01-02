@@ -7170,12 +7170,15 @@ public:
       }
     }
     while (!pending_.empty()) {
-      const Content content = pending_.back();
+      Content content = pending_.back();
       pending_.pop_back();
-      // INVARIANT: Visit each element once. Elements can be used many times, and in a circle. One
-      // that is not drawn in its own place can still be drawn through a reference.
-      if (!visited_.contains(content.entity) && isDrawn(content)) {
-        visited_.insert(content.entity);
+      content.canBeShown = content.canBeShown && isHiddenByItsPlace(content.entity);
+      // INVARIANT: Visit each element at most twice. Elements can be used many times, and in a
+      // circle. One that is not drawn in its own place can still be drawn through a reference, and
+      // one that was hidden before can be visible in a `<use>` or a pattern.
+      const auto known = visited_.find(content.entity);
+      if ((known == visited_.end() || (content.canBeShown && !known->second)) && isDrawn(content)) {
+        visited_.insert_or_assign(content.entity, content.canBeShown);
         visit(content);
       }
     }
@@ -7188,7 +7191,8 @@ private:
   struct Content {
     Entity entity;
     Origin origin;
-    bool inText = false;  //!< Whether it is in a `<text>`.
+    bool inText = false;      //!< Whether it is in a `<text>`.
+    bool canBeShown = false;  //!< Whether its instance can inherit a `visibility` from elsewhere.
   };
 
   ElementType typeOf(Entity entity) const {
@@ -7216,6 +7220,26 @@ private:
     }
     return ignoresDisplay(type, content.origin) ||
            style->properties()->display.get() != Display::None;
+  }
+
+  /// Whether \p entity is hidden in its own place.
+  bool isHidden(Entity entity) const {
+    const auto* style = registry_.try_get<ComputedStyleComponent>(entity);
+    return style == nullptr || style->properties()->visibility.get().value() != Visibility::Visible;
+  }
+
+  /// Whether \p entity can be hidden only because its parent is. An instance has another parent.
+  bool isHiddenByItsPlace(Entity entity) const {
+    return isHidden(entity) &&
+           isHidden(registry_.get<donner::components::TreeComponent>(entity).parent());
+  }
+
+  /// Whether an instance of \p content can need the paint of the element. A hidden shape does not
+  /// paint, but its filter can use the paint. Any other element can pass it on to visible content.
+  bool needsPaint(const Content& content, const PropertyRegistry& properties) const {
+    return content.canBeShown || properties.filter.getStoredValue() != nullptr ||
+           !registry_.any_of<ComputedPathComponent, RefusedComputedPathComponent>(content.entity) ||
+           !isHidden(content.entity);
   }
 
   /// Whether the content of \p entity is drawn only where another element refers to it.
@@ -7263,7 +7287,10 @@ private:
     const Entity entity = content.entity;
     const PropertyRegistry& properties =
         *registry_.get<ComputedStyleComponent>(entity).properties();
-    AcquireImportedPaint(registry_, properties, warningSink_);
+    const bool usesPaint = needsPaint(content, properties);
+    if (usesPaint) {
+      AcquireImportedPaint(registry_, properties, warningSink_);
+    }
     // INVARIANT: The filter of a `<mask>` is never drawn, see `resolveElementFilter`.
     if (const std::vector<FilterEffect>* effects = properties.filter.getStoredValue();
         effects != nullptr && typeOf(entity) != ElementType::Mask) {
@@ -7276,17 +7303,19 @@ private:
         }
       }
     }
-    addResources(entity);
+    addResources(entity, usesPaint);
 
     // INVARIANT: A `<use>`, or a pattern without content, shows its target and not its children.
     if (const auto* tree = registry_.try_get<ShadowTreeComponent>(entity)) {
       if (const auto target = tree->mainTargetEntity(registry_)) {
-        pending_.push_back({target->handle.entity(),
-                            typeOf(entity) == ElementType::Use ? Origin::Use : Origin::Resource});
+        pending_.push_back(
+            {.entity = target->handle.entity(),
+             .origin = typeOf(entity) == ElementType::Use ? Origin::Use : Origin::Resource,
+             .canBeShown = true});
       }
       return;
     }
-    addChildren(entity, content.inText || typeOf(entity) == ElementType::Text);
+    addChildren(content);
   }
 
   void addTarget(const Reference& reference, Origin origin) {
@@ -7295,14 +7324,17 @@ private:
     }
   }
 
-  /// Add the patterns, masks and markers of \p entity.
-  void addResources(Entity entity) {
+  /// Add the masks and markers of \p entity, and with \p usesPaint its patterns.
+  void addResources(Entity entity, bool usesPaint) {
     const auto* offscreen = registry_.try_get<OffscreenShadowTreeComponent>(entity);
     if (offscreen == nullptr) {
       return;
     }
     for (const auto& [type, reference] : offscreen->branches()) {
-      addTarget(reference, Origin::Resource);
+      if (usesPaint ||
+          (type != ShadowBranchType::OffscreenFill && type != ShadowBranchType::OffscreenStroke)) {
+        addTarget(reference, Origin::Resource);
+      }
     }
     // INVARIANT: Read each list once. Many elements can share a long list of masks.
     const std::span<const Reference> masks = offscreen->extraMaskBranches();
@@ -7313,14 +7345,16 @@ private:
     }
   }
 
-  /// Add the children of \p entity that can be drawn.
-  void addChildren(Entity entity, bool inText) {
+  /// Add the children of \p content that can be drawn.
+  void addChildren(const Content& content) {
+    const Entity entity = content.entity;
+    const bool inText = content.inText || typeOf(entity) == ElementType::Text;
     // INVARIANT: Select the child of a `<switch>` once, and not again for each child. The selection
     // looks at all of them.
     if (!inText && typeOf(entity) == ElementType::Switch) {
       if (const Entity child = SelectSwitchChild(registry_, entity, conditions_);
           child != entt::null) {
-        pending_.push_back({child, Origin::Parent});
+        pending_.push_back({child, Origin::Parent, false, content.canBeShown});
       }
       return;
     }
@@ -7328,7 +7362,7 @@ private:
          child != entt::null;
          child = registry_.get<donner::components::TreeComponent>(child).previousSibling()) {
       if (RendersChild(registry_, entity, inText, child, conditions_)) {
-        pending_.push_back({child, Origin::Parent, inText});
+        pending_.push_back({child, Origin::Parent, inText, content.canBeShown});
       }
     }
   }
@@ -7337,7 +7371,8 @@ private:
   ParseWarningSink& warningSink_;
   ConditionalProcessingContext conditions_;
   std::vector<Content> pending_;
-  std::unordered_set<Entity> visited_;
+  /// The elements that were visited, and whether their instances could be shown, see `Content`.
+  std::unordered_map<Entity, bool> visited_;
   std::unordered_set<Entity> visitedFilters_;
   std::unordered_set<const Reference*> visitedMaskLists_;
 };
