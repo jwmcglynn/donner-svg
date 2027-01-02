@@ -5256,9 +5256,9 @@ TEST_F(RenderingContextTest, BuildingInstancesReusesComputedPathsForTransformBox
     RenderingContext context(document.registry());
     const auto prepare = [&] { context.instantiateRenderTree(false, warningSink_); };
 
-    ASSERT_THAT(CountPathComputations(
-                    document, [&] { context.ensureComputedComponents(warningSink_); }),
-                Gt(0u));
+    ASSERT_THAT(
+        CountPathComputations(document, [&] { context.ensureComputedComponents(warningSink_); }),
+        Gt(0u));
 
     const RenderTreeState& state = document.registry().ctx().get<RenderTreeState>();
     const std::uint64_t instancesBeforeFirst = state.counters.instanceRebuilds;
@@ -5297,9 +5297,9 @@ TEST_F(RenderingContextTest, BuildingInstancesReusesComputedPathsForTransformBox
     RenderingContext context(document.registry());
     const auto prepare = [&] { context.instantiateRenderTree(false, warningSink_); };
 
-    ASSERT_THAT(CountPathComputations(
-                    document, [&] { context.ensureComputedComponents(warningSink_); }),
-                Gt(0u));
+    ASSERT_THAT(
+        CountPathComputations(document, [&] { context.ensureComputedComponents(warningSink_); }),
+        Gt(0u));
 
     const RenderTreeState& state = document.registry().ctx().get<RenderTreeState>();
     const std::uint64_t instancesBeforeFirst = state.counters.instanceRebuilds;
@@ -5332,9 +5332,9 @@ TEST_F(RenderingContextTest, BuildingInstancesDoesNotChargeAnimatedLengthBudgetA
   document.setTime(1.0);
   RenderingContext context(document.registry());
   const auto prepare = [&] { context.instantiateRenderTree(false, warningSink_); };
-  ASSERT_THAT(CountPathComputations(
-                  document, [&] { context.ensureComputedComponents(warningSink_); }),
-              Gt(0u));
+  ASSERT_THAT(
+      CountPathComputations(document, [&] { context.ensureComputedComponents(warningSink_); }),
+      Gt(0u));
 
   const auto& budget = document.registry().ctx().get<AnimationResourceBudget>();
   const std::size_t remainingBefore = budget.remainingContextualWork();
