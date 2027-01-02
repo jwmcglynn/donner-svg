@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <ostream>
 #include <set>
 #include <string>
 #include <string_view>
@@ -218,6 +219,8 @@ struct PaintUse {
   std::string_view label;
   std::function<std::string(std::string_view paint)> content;
   bool drawsText = false;
+
+  friend std::ostream& operator<<(std::ostream& os, const PaintUse& use) { return os << use.label; }
 };
 
 std::vector<PaintUse> PaintUses() {
@@ -1003,32 +1006,35 @@ const std::string kFileRect = "<rect width=\"32\" height=\"32\" fill=\"url(paint
 const std::string kLocalRect = "<rect width=\"32\" height=\"32\" fill=\"url(#g) lime\"/>";
 const std::string kFallbackRect = "<rect width=\"32\" height=\"32\" fill=\"lime\"/>";
 
-TEST(ExternalPaintServerFileTests, PaintsLikeAGradientInTheDocument) {
+class ExternalPaintServerFileUseTests : public testing::TestWithParam<PaintUse> {};
+
+INSTANTIATE_TEST_SUITE_P(Uses, ExternalPaintServerFileUseTests, testing::ValuesIn(PaintUses()),
+                         [](const auto& info) { return std::string(info.param.label); });
+
+TEST_P(ExternalPaintServerFileUseTests, PaintsLikeAGradientInTheDocument) {
+  const PaintUse& use = GetParam();
   const std::string gradient = Linear("red", "blue", "gradientTransform=\"rotate(30)\"");
+  const std::string expected = gradient + use.content("url(#g)");
+  ExpectDifferentDrawing(expected, use.content("lime"), "file_" + std::string(use.label));
   for (const ThreadingMode mode : {ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom}) {
     if (!kThreadingEnabled && mode == ThreadingMode::ConcurrentDom) {
       continue;
     }
-    for (const PaintUse& use : PaintUses()) {
-      const std::string label =
-          std::string(use.label) + (mode == ThreadingMode::ConcurrentDom ? "_concurrent" : "");
-      SCOPED_TRACE(label);
-      const std::string expected = gradient + use.content("url(#g)");
-      ExpectDifferentDrawing(expected, use.content("lime"), "file_" + label);
+    const std::string label =
+        std::string(use.label) + (mode == ThreadingMode::ConcurrentDom ? "_concurrent" : "");
+    SCOPED_TRACE(label);
 
-      const auto server = ServerWith({{"lib/paint.svg", Svg("", gradient)}});
-      SVGDocument document =
-          ParseWithFiles(Host(use.content("url('lib/paint.svg#g') lime")), server);
-      document.setThreadingMode(mode);
-      server->onRequest = [&document] {
-        EXPECT_FALSE(document.handle()->currentThreadHasWriteAccess());
-      };
-      for (int frame = 0; frame < 3; ++frame) {
-        ExpectDraws(document, expected, "file_" + label);
-        EXPECT_EQ(LinearGradientCount(document), 1u);
-      }
-      EXPECT_THAT(server->requests, ElementsAre("lib/paint.svg"));
+    const auto server = ServerWith({{"lib/paint.svg", Svg("", gradient)}});
+    SVGDocument document = ParseWithFiles(Host(use.content("url('lib/paint.svg#g') lime")), server);
+    document.setThreadingMode(mode);
+    server->onRequest = [&document] {
+      EXPECT_FALSE(document.handle()->currentThreadHasWriteAccess());
+    };
+    for (int frame = 0; frame < 3; ++frame) {
+      ExpectDraws(document, expected, "file_" + label);
+      EXPECT_EQ(LinearGradientCount(document), 1u);
     }
+    EXPECT_THAT(server->requests, ElementsAre("lib/paint.svg"));
   }
 }
 
@@ -1084,32 +1090,35 @@ TEST(ExternalPaintServerFileTests, ReachesAnElementThatOnlyFeImageDraws) {
 }
 
 /// What such an element refers to is found only during the drawing. The file is there before.
-TEST(ExternalPaintServerFileTests, ReachesAUseThatOnlyFeImageDraws) {
+/// The parameter is a position in \ref FeImageUses.
+class ExternalPaintServerFeImageUseTests : public testing::TestWithParam<std::size_t> {};
+
+INSTANTIATE_TEST_SUITE_P(Uses, ExternalPaintServerFeImageUseTests,
+                         testing::Range<std::size_t>(0, FeImageUses("none").size()),
+                         [](const auto& info) { return FeImageUses("none")[info.param].first; });
+
+TEST_P(ExternalPaintServerFeImageUseTests, ReachesAUseThatOnlyFeImageDraws) {
   if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
     GTEST_SKIP() << "Filter effects are not available";
   }
+  const auto [name, content] = FeImageUses("url(paint.svg#g) lime")[GetParam()];
+  const std::string label = "file_fe_image_" + name;
   const std::string gradient = Linear("red", "blue");
-  const auto uses = FeImageUses("url(paint.svg#g) lime");
-  const auto expected = FeImageUses("url(#g)");
-  const auto fallback = FeImageUses("lime");
+  const std::string expected = gradient + FeImageUses("url(#g)")[GetParam()].second;
+  ExpectDifferentDrawing(expected, FeImageUses("lime")[GetParam()].second, label);
   for (const ThreadingMode mode : {ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom}) {
     if (!kThreadingEnabled && mode == ThreadingMode::ConcurrentDom) {
       continue;
     }
-    for (std::size_t i = 0; i < uses.size(); ++i) {
-      SCOPED_TRACE(testing::Message()
-                   << uses[i].first << ", concurrent " << (mode == ThreadingMode::ConcurrentDom));
-      ExpectDifferentDrawing(gradient + expected[i].second, fallback[i].second,
-                             "file_fe_image_" + uses[i].first);
-      const auto server = ServerWith({{"paint.svg", Svg("", gradient)}});
-      SVGDocument document = ParseWithFiles(Host(uses[i].second), server);
-      document.setThreadingMode(mode);
-      for (int frame = 0; frame < 3; ++frame) {
-        ExpectDraws(document, gradient + expected[i].second, "file_fe_image_" + uses[i].first);
-        EXPECT_EQ(LinearGradientCount(document), 1u);
-      }
-      EXPECT_THAT(server->requests, ElementsAre("paint.svg"));
+    SCOPED_TRACE(testing::Message() << "concurrent " << (mode == ThreadingMode::ConcurrentDom));
+    const auto server = ServerWith({{"paint.svg", Svg("", gradient)}});
+    SVGDocument document = ParseWithFiles(Host(content), server);
+    document.setThreadingMode(mode);
+    for (int frame = 0; frame < 3; ++frame) {
+      ExpectDraws(document, expected, label);
+      EXPECT_EQ(LinearGradientCount(document), 1u);
     }
+    EXPECT_THAT(server->requests, ElementsAre("paint.svg"));
   }
 }
 
@@ -1513,34 +1522,45 @@ TEST(ExternalPaintServerFileTests, AFileLoadsNoOtherFile) {
   }
 }
 
-TEST(ExternalPaintServerFileTests, UnusableFilesGiveTheFallback) {
-  const struct {
-    std::string_view label;
-    std::optional<std::string> file;
-  } cases[] = {
-      {"missing_file", std::nullopt},
-      {"missing_id", Svg("", "<linearGradient id=\"other\"/>")},
-      {"other_element", Svg("", "<rect id=\"g\" width=\"9\" height=\"9\"/>")},
-      {"pattern", Svg("",
-                      "<pattern id=\"g\" width=\"1\" height=\"1\"><rect width=\"9\" height=\"9\"/>"
-                      "</pattern>")},
-      {"broken_xml", "<svg xmlns=\"http://www.w3.org/2000/svg\"><linearGradient"},
-      {"empty", ""},
-  };
-  for (const auto& test : cases) {
-    for (const PaintUse& use : PaintUses()) {
-      const std::string label = std::string(test.label) + "_" + std::string(use.label);
-      SCOPED_TRACE(label);
-      for (const std::string_view fallback : {"lime", "none"}) {
-        const auto server = std::make_shared<FileServer>();
-        if (test.file) {
-          server->files["paint.svg"] = *test.file;
-        }
-        SVGDocument document =
-            ParseWithFiles(Host(use.content("url(paint.svg#g) " + std::string(fallback))), server);
-        ExpectDraws(document, use.content(fallback), "file_fallback_" + label);
-        EXPECT_THAT(server->requests, ElementsAre("paint.svg"));
+struct UnusableFile {
+  std::string_view label;
+  std::optional<std::string> file;
+
+  friend std::ostream& operator<<(std::ostream& os, const UnusableFile& value) {
+    return os << value.label;
+  }
+};
+
+class ExternalPaintServerUnusableFileTests : public testing::TestWithParam<UnusableFile> {};
+
+INSTANTIATE_TEST_SUITE_P(
+    Files, ExternalPaintServerUnusableFileTests,
+    testing::Values(
+        UnusableFile{"missing_file", std::nullopt},
+        UnusableFile{"missing_id", Svg("", "<linearGradient id=\"other\"/>")},
+        UnusableFile{"other_element", Svg("", "<rect id=\"g\" width=\"9\" height=\"9\"/>")},
+        UnusableFile{
+            "pattern",
+            Svg("",
+                "<pattern id=\"g\" width=\"1\" height=\"1\"><rect width=\"9\" height=\"9\"/>"
+                "</pattern>")},
+        UnusableFile{"broken_xml", "<svg xmlns=\"http://www.w3.org/2000/svg\"><linearGradient"},
+        UnusableFile{"empty", ""}),
+    [](const auto& info) { return std::string(info.param.label); });
+
+TEST_P(ExternalPaintServerUnusableFileTests, GivesTheFallback) {
+  for (const PaintUse& use : PaintUses()) {
+    const std::string label = std::string(GetParam().label) + "_" + std::string(use.label);
+    SCOPED_TRACE(label);
+    for (const std::string_view fallback : {"lime", "none"}) {
+      const auto server = std::make_shared<FileServer>();
+      if (GetParam().file) {
+        server->files["paint.svg"] = *GetParam().file;
       }
+      SVGDocument document =
+          ParseWithFiles(Host(use.content("url(paint.svg#g) " + std::string(fallback))), server);
+      ExpectDraws(document, use.content(fallback), "file_fallback_" + label);
+      EXPECT_THAT(server->requests, ElementsAre("paint.svg"));
     }
   }
 }
