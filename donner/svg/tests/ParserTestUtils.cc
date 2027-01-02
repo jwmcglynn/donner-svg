@@ -3,6 +3,7 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/svg/FilterElements.h"
 #include "donner/svg/SVGSVGElement.h"
+#include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/parser/SVGParser.h"
 
 namespace donner::svg {
@@ -38,6 +39,18 @@ SVGDocument instantiateSubtree(std::string_view str, const parser::SVGParser::Op
   document.setCanvasSize(size.x, size.y);
 
   return std::move(maybeResult.result());
+}
+
+ParseResult<SVGDocument> ParseSvgWithFileParser(std::string_view source, ParseWarningSink& warnings,
+                                                SVGDocument::Settings settings,
+                                                SvgFileParser parseFile) {
+  auto result = parser::SVGParser::ParseSVG(source, warnings, parser::SVGParser::Options(),
+                                            std::move(settings));
+  if (result.hasResult()) {
+    result.result().registry().ctx().get<components::ResourceManagerContext>().setSvgParseCallback(
+        std::move(parseFile));
+  }
+  return result;
 }
 
 ElementType TypeInThisBuild(ElementType type) {

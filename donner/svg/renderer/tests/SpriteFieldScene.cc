@@ -112,26 +112,8 @@ std::optional<SpriteFieldScene> MakeSpriteFieldScene(const SpriteFieldOptions& o
     sheets.emplace(SheetUrl(sheet), MakeSheetSource(sheet, options.spritesPerSheet));
   }
 
-  auto family = std::make_shared<components::DocumentResourceFamilyBudget>();
   SVGDocument::Settings settings;
-  settings.resourceFamilyBudget = family;
   settings.resourceLoader = std::make_unique<MapResourceLoader>(std::move(sheets));
-  // Mirrors the parser's default external-document settings.
-  settings.svgParseCallback = [family](
-                                  const std::vector<uint8_t>& bytes,
-                                  ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
-    SVGDocument::Settings resourceSettings;
-    resourceSettings.processingMode = ProcessingMode::SecureStatic;
-    resourceSettings.resourceFamilyBudget = family;
-    auto parsed = parser::SVGParser::ParseSVG(
-        std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()), warnings,
-        parser::SVGParser::Options(), std::move(resourceSettings));
-    if (parsed.hasError()) {
-      return std::nullopt;
-    }
-    return parsed.result().handle();
-  };
-
   ParseWarningSink warnings = ParseWarningSink::Disabled();
   auto parsed = parser::SVGParser::ParseSVG(MakeHostSource(options), warnings,
                                             parser::SVGParser::Options(), std::move(settings));
