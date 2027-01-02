@@ -380,7 +380,10 @@ test("failure-only browser readback installs with no seeded request", () => {
   assert.match(workerBridgeSource, /readbackParams\.has\('wgpuReadbackOnFailure'\)/);
   assert.match(workerBridgeSource, /initialReadbackRequest = seededReadback \? 1 : 0/);
   assert.match(workerBridgeSource, /__donnerWgpuReadbackRequested'\] = initialReadbackRequest/);
-  assert.match(workerBridgeSource, /HEAP32\[i32 \+ 9\] = initialReadbackRequest/);
+  assert.match(
+    workerBridgeSource,
+    /Atomics\.store\(HEAP32, i32 \+ 9, initialReadbackRequest\)/,
+  );
   assert.match(presentationRegressionSource, /wgpuReadbackOnFailure/);
   assert.match(presentationRegressionSource, /requested: 0,[\s\S]*starts: 0/);
 });
@@ -2145,70 +2148,75 @@ test("browser GPU bridge entry points reject calls from TaskScheduler workers in
 test(
   "main-thread mirror writes use Atomics.store and publish viewport size before frameRequested",
   () => {
-  const installMatch = workerBridgeSource.match(/void Install\(\) \{([\s\S]*?)\n\}/);
-  assert.ok(installMatch, "expected WholeAppWorkerBridge::Install");
-  const installBody = installMatch[1];
+    const installMatch = workerBridgeSource.match(/void Install\(\) \{([\s\S]*?)\n\}/);
+    assert.ok(installMatch, "expected WholeAppWorkerBridge::Install");
+    const installBody = installMatch[1];
 
-  assert.doesNotMatch(
-    installBody,
-    /HEAP32\[i32\s*\+\s*\d+\]\s*=/,
-    "every main-thread int32 mirror write must use Atomics.store",
-  );
+    assert.doesNotMatch(
+      installBody,
+      /HEAP32\[i32\s*\+\s*\d+\]\s*=/,
+      "every main-thread int32 mirror write must use Atomics.store",
+    );
 
-  const publishViewport = installBody.match(
-    /const publishViewport = function\(\) \{([\s\S]*?)\n\s*\};/,
-  );
-  assert.ok(publishViewport, "expected publishViewport");
-  const viewportBody = publishViewport[1];
-  const widthIndex = viewportBody.search(/Atomics\.store\(HEAP32,\s*i32 \+ 0,/);
-  const heightIndex = viewportBody.search(/Atomics\.store\(HEAP32,\s*i32 \+ 1,/);
-  const dprIndex = viewportBody.search(/HEAPF64\[f64 \+ 2\]\s*=/);
-  const frameIndex = viewportBody.search(/Atomics\.store\(HEAP32,\s*i32 \+ 2,\s*1\)/);
-  assert.ok(
-    widthIndex >= 0 && heightIndex >= 0 && dprIndex >= 0 && frameIndex >= 0,
-    "publishViewport must write width, height, devicePixelRatio and frameRequested",
-  );
-  assert.ok(
-    widthIndex < frameIndex && heightIndex < frameIndex && dprIndex < frameIndex,
-    "publishViewport must publish cssWidth, cssHeight and devicePixelRatio before frameRequested",
-  );
+    const publishViewport = installBody.match(
+      /const publishViewport = function\(\) \{([\s\S]*?)\n\s*\};/,
+    );
+    assert.ok(publishViewport, "expected publishViewport");
+    const viewportBody = publishViewport[1];
+    const widthIndex = viewportBody.search(/Atomics\.store\(HEAP32,\s*i32 \+ 0,/);
+    const heightIndex = viewportBody.search(/Atomics\.store\(HEAP32,\s*i32 \+ 1,/);
+    const dprIndex = viewportBody.search(/HEAPF64\[f64 \+ 2\]\s*=/);
+    const frameIndex = viewportBody.search(/Atomics\.store\(HEAP32,\s*i32 \+ 2,\s*1\)/);
+    assert.ok(
+      widthIndex >= 0 && heightIndex >= 0 && dprIndex >= 0 && frameIndex >= 0,
+      "publishViewport must write width, height, devicePixelRatio and frameRequested",
+    );
+    assert.ok(
+      widthIndex < frameIndex && heightIndex < frameIndex && dprIndex < frameIndex,
+      "publishViewport must publish cssWidth, cssHeight and devicePixelRatio before frameRequested",
+    );
 
-  const requestFrame = installBody.match(/const requestFrame = function\(\) \{([\s\S]*?)\n\s*\};/);
-  assert.ok(requestFrame, "expected requestFrame");
-  assert.match(requestFrame[1], /Atomics\.store\(HEAP32,\s*i32 \+ 2,\s*1\)/);
+    const requestFrame = installBody.match(
+      /const requestFrame = function\(\) \{([\s\S]*?)\n\s*\};/,
+    );
+    assert.ok(requestFrame, "expected requestFrame");
+    assert.match(requestFrame[1], /Atomics\.store\(HEAP32,\s*i32 \+ 2,\s*1\)/);
 
-  const pump = installBody.match(/const pump = function\(\) \{([\s\S]*?)\n\s*\};/);
-  assert.ok(pump, "expected pump");
-  assert.match(pump[1], /Atomics\.store\(HEAP32,\s*i32 \+ 2,\s*1\)/);
+    const pump = installBody.match(/const pump = function\(\) \{([\s\S]*?)\n\s*\};/);
+    assert.ok(pump, "expected pump");
+    assert.match(pump[1], /Atomics\.store\(HEAP32,\s*i32 \+ 2,\s*1\)/);
 
-  const setModifier = installBody.match(
-    /const setModifier = function\(event\) \{([\s\S]*?)\n\s*\};/,
-  );
-  assert.ok(setModifier, "expected setModifier");
-  assert.match(setModifier[1], /Atomics\.store\(HEAP32,\s*i32 \+ 3,/);
+    const setModifier = installBody.match(
+      /const setModifier = function\(event\) \{([\s\S]*?)\n\s*\};/,
+    );
+    assert.ok(setModifier, "expected setModifier");
+    assert.match(setModifier[1], /Atomics\.store\(HEAP32,\s*i32 \+ 3,/);
 
-  const clearModifier = installBody.match(
-    /const clearModifier = function\(\) \{([\s\S]*?)\n\s*\};/,
-  );
-  assert.ok(clearModifier, "expected clearModifier");
-  assert.match(clearModifier[1], /Atomics\.store\(HEAP32,\s*i32 \+ 3,\s*0\)/);
+    const clearModifier = installBody.match(
+      /const clearModifier = function\(\) \{([\s\S]*?)\n\s*\};/,
+    );
+    assert.ok(clearModifier, "expected clearModifier");
+    assert.match(clearModifier[1], /Atomics\.store\(HEAP32,\s*i32 \+ 3,\s*0\)/);
 
-  assert.match(
-    installBody,
-    /HEAPF64\[f64 \+ 3\]\s*=[\s\S]*?Atomics\.store\(HEAP32,\s*i32 \+ 8,/,
-    "mousedown probe must write mouseDownEpochMs before publishing mouseDownSeq",
-  );
-  assert.match(installBody, /Atomics\.store\(HEAP32,\s*i32 \+ 11,/);
-  assert.match(installBody, /Atomics\.store\(HEAP32,\s*i32 \+ 9,\s*initialReadbackRequest\)/);
+    assert.match(
+      installBody,
+      /HEAPF64\[f64 \+ 3\]\s*=[\s\S]*?Atomics\.store\(HEAP32,\s*i32 \+ 8,/,
+      "mousedown probe must write mouseDownEpochMs before publishing mouseDownSeq",
+    );
+    assert.match(installBody, /Atomics\.store\(HEAP32,\s*i32 \+ 11,/);
+    assert.match(installBody, /Atomics\.store\(HEAP32,\s*i32 \+ 9,\s*initialReadbackRequest\)/);
 
-  const requestHook = installBody.match(
-    /window\['__donnerRequestWgpuReadback'\]\s*=\s*function\(\)\s*\{([\s\S]*?)\n\s*\};/,
-  );
-  assert.ok(requestHook, "expected __donnerRequestWgpuReadback");
-  const readbackReqIndex = requestHook[1].search(/Atomics\.store\(HEAP32,\s*i32 \+ 9,\s*request\)/);
-  const readbackFrameIndex = requestHook[1].search(/Atomics\.store\(HEAP32,\s*i32 \+ 2,\s*1\)/);
-  assert.ok(
-    readbackReqIndex >= 0 && readbackFrameIndex > readbackReqIndex,
-    "readbackRequestId must be published with Atomics.store before frameRequested",
-  );
-});
+    const requestHook = installBody.match(
+      /window\['__donnerRequestWgpuReadback'\]\s*=\s*function\(\)\s*\{([\s\S]*?)\n\s*\};/,
+    );
+    assert.ok(requestHook, "expected __donnerRequestWgpuReadback");
+    const readbackReqIndex = requestHook[1].search(
+      /Atomics\.store\(HEAP32,\s*i32 \+ 9,\s*request\)/,
+    );
+    const readbackFrameIndex = requestHook[1].search(/Atomics\.store\(HEAP32,\s*i32 \+ 2,\s*1\)/);
+    assert.ok(
+      readbackReqIndex >= 0 && readbackFrameIndex > readbackReqIndex,
+      "readbackRequestId must be published with Atomics.store before frameRequested",
+    );
+  },
+);

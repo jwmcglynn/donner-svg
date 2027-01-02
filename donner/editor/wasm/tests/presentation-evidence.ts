@@ -435,6 +435,7 @@ export interface DragProgress {
   oldestSerial: number | null;
   submittedSerial: number | null;
   deviceCompletedSerial: number | null;
+  lastPresentationTimelineAtMs: number | null;
   lastNonReadyTimelineAdmission: TimelineDeferralEntry | null;
   frameAdmission: DragFrameAdmissionStats | null;
 }
@@ -506,6 +507,11 @@ export function readDragProgress(page: Pick<Page, "evaluate">): Promise<DragProg
       const value = source[key];
       return typeof value === "number" ? value : null;
     };
+    const findLastTimelineAtMs = (entries: unknown): number | null => {
+      if (!Array.isArray(entries) || entries.length === 0) return null;
+      const last = entries[entries.length - 1];
+      return Array.isArray(last) && typeof last[0] === "number" ? last[0] : null;
+    };
     const findLastNonReady = (entries: unknown): TimelineDeferralEntry | null => {
       if (!Array.isArray(entries)) return null;
       for (let index = entries.length - 1; index >= 0; --index) {
@@ -544,6 +550,7 @@ export function readDragProgress(page: Pick<Page, "evaluate">): Promise<DragProg
       oldestSerial: num(queue, "oldestSerial"),
       submittedSerial: num(queue, "submittedSerial"),
       deviceCompletedSerial: num(queue, "deviceCompletedSerial"),
+      lastPresentationTimelineAtMs: findLastTimelineAtMs(w.__donnerPresentationTimeline),
       lastNonReadyTimelineAdmission: findLastNonReady(w.__donnerPresentationTimeline),
       frameAdmission: admissionStats ?? null,
     };
@@ -697,13 +704,15 @@ function classifyGpuOrLoopState(
 ): string {
   if (afterFailure.deviceLost === true) return "gpu-device-lost";
   if (gpu.stalled === true || afterFailure.admission === 2) return "gpu-completion-stalled";
-  const deferredByGpu = (gpu.pendingSubmissions ?? 0) > 0
+  const pendingSubmissions = gpu.pendingSubmissions ?? afterFailure.framesInFlight ?? 0;
+  const deferredByGpu = pendingSubmissions > 0
     && (afterFailure.admission === 1
       || counterGrew(before.coalescedFrames, afterFailure.coalescedFrames));
   if (deferredByGpu) return "gpu-submission-deferred";
   if (
-    before.callbacks !== null && afterFailure.callbacks !== null
-    && afterFailure.callbacks <= before.callbacks
+    before.lastPresentationTimelineAtMs !== null
+    && afterFailure.lastPresentationTimelineAtMs !== null
+    && afterFailure.lastPresentationTimelineAtMs <= before.lastPresentationTimelineAtMs
   ) {
     return "frame-loop-not-ticking";
   }
