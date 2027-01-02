@@ -41,10 +41,11 @@ double linearToSrgbExact(double l) {
 }
 
 /// Builds the dense sweep used by the float-path bound tests: uniform samples
-/// plus the transfer-function breakpoints, the 8-bit grid, and the LUT grid.
+/// (64 for each entry of the lookup tables) plus the transfer-function breakpoints, the 8-bit grid,
+/// and the LUT grid.
 std::vector<float> buildDenseSweep() {
   std::vector<float> values;
-  constexpr int kUniformSteps = 1 << 20;
+  constexpr int kUniformSteps = 1 << 18;
   values.reserve(kUniformSteps + 1 + 256 + 4096 + 8);
   for (int i = 0; i <= kUniformSteps; ++i) {
     values.push_back(static_cast<float>(static_cast<double>(i) / kUniformSteps));
