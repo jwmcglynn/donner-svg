@@ -199,6 +199,9 @@ public:
     /// Maximum curve references permitted in any single horizontal or vertical band. Bounds
     /// per-pixel shader traversal on dense paths (such as ultra-fine dash strokes).
     std::size_t maximumCurvesPerBand = 32768u;
+
+    /// Equality operator.
+    bool operator==(const Limits&) const = default;
   };
 
   /**

@@ -896,6 +896,16 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      # DiagnosticReports belongs to the whole host, so only ephemeral hosted macOS jobs
+      # collect WebKit crash reports on failure.
+      - name: Upload WebKit crash reports
+        if: ${{ !cancelled() && (steps.test.outcome == 'failure' || steps.browser_test.outcome == 'failure') }}
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: ./.github/actions/upload-webkit-crash-reports
+        with:
+          name: webkit-crash-reports-${{ github.job }}
+
       - name: Detect browser GPU acquisition failure
         id: browser_gpu_failure
         if: ${{ !cancelled() && (steps.test.outcome == 'failure' || steps.browser_test.outcome == 'failure' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:browser-gpu-diagnostics'))) }}

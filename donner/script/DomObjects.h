@@ -15,6 +15,7 @@
 #include "donner/script/QuickJsSymbols.h"
 #include "donner/script/ScriptEngine.h"
 #include "donner/script/ScriptEvents.h"
+#include "donner/script/ScriptLists.h"
 #include "donner/script/ScriptStyleSheets.h"
 #include "donner/script/ScriptTimers.h"
 #include "donner/script/ScriptUrls.h"
@@ -34,6 +35,12 @@ enum class ElementView : std::uint8_t {
   AnimatedString,  ///< For example `element.className`.
   AnimatedLength,  ///< For example `rect.width`.
   Length,          ///< For example `rect.width.baseVal`.
+
+  AnimatedLengthList,  ///< For example `text.x`.
+  LengthList,          ///< For example `text.x.baseVal`.
+  AnimatedNumberList,  ///< `text.rotate`.
+  NumberList,          ///< `text.rotate.baseVal`.
+
   AnimatedNumber,  ///< `path.pathLength`.
   AnimatedRect,    ///< `svg.viewBox`.
   Rect,            ///< `svg.viewBox.baseVal`.
@@ -41,7 +48,7 @@ enum class ElementView : std::uint8_t {
 };
 
 /// Number of values of \ref ElementView.
-inline constexpr std::size_t kElementViewCount = 9;
+inline constexpr std::size_t kElementViewCount = 13;
 
 /// Intrinsic geometry interface prototypes retained independently of `globalThis`.
 enum class GeometryInterface : std::uint8_t {
@@ -205,6 +212,16 @@ public:
   /// Get the attribute that a view shows. \p value must be a view of this kind.
   std::size_t viewAttribute(JSValueConst value, ElementView view) const;
 
+  /// Get the state of a list. \p value must be a view of this kind, which has to be `LengthList` or
+  /// `NumberList`.
+  ScriptList& list(JSValueConst value, ElementView view) const;
+
+  /// Update the lists of an element after a script changed one of its attributes.
+  void synchronizeLists(JSContext* context, const svg::SVGElement& element) const;
+
+  /// Objects of the items of lists.
+  ScriptListItems& listItems() { return listItems_; }
+
   /// Objects of the events.
   ScriptEvents& events() { return events_; }
 
@@ -341,6 +358,8 @@ private:
     ElementView kind;
     std::size_t attribute;          ///< See \ref view.
     JSValue object = JS_UNDEFINED;  ///< Owned.
+
+    std::unique_ptr<ScriptList> list = nullptr;  ///< See \ref DomObjects::list.
   };
 
   /// The object of one element. JavaScript objects point to it.
@@ -419,6 +438,7 @@ private:
   JSValue iteratorSymbol_ = JS_UNDEFINED;
   std::unordered_map<Entity, std::unique_ptr<Node>> nodes_;
   ScriptEvents events_;
+  ScriptListItems listItems_;
   ScriptStyleSheets styleSheets_;
   ScriptTimers timers_;
   ScriptUrls urls_;

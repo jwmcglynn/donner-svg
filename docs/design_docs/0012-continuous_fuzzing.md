@@ -5,7 +5,7 @@
 **Created:** 2026-04-06
 
 All milestones in both phases landed: `tools/fuzzing/` has the runner, corpus
-manager, crash reporter, dashboard, systemd units, and Dockerfile described
+manager, crash reporter, trigger, dashboard, and Dockerfile described
 below; corpus-management workflow is documented in
 [`docs/fuzzing.md`](../fuzzing.md).
 
@@ -13,7 +13,7 @@ below; corpus-management workflow is documented in
 
 A continuous fuzzing harness for Donner's libFuzzer targets that runs fuzzers for extended
 periods on a dedicated VM, stops when coverage plateaus, manages corpus growth over time, and
-reports crashes via GitHub Issues. Runs are triggered on a schedule that ensures at most one run
+reports crashes via GitHub Issues when it runs in a sandbox. Runs are triggered on a schedule that ensures at most one run
 every 2 hours but doesn't miss pushes to main for long. Fuzzer targets are auto-discovered via
 Bazel query so new fuzzers are picked up automatically — no manifest to maintain.
 
@@ -76,11 +76,10 @@ The plan is split into two phases: a **local-first scaffold** you can run immedi
   - [x] Optionally send notifications (email, Slack webhook, or similar)
 - [x] Milestone 5: Trigger mechanism
   - [x] Create `tools/fuzzing/trigger_fuzz.sh` with rate-limiting and commit-tracking logic
-  - [x] Create systemd timer + service unit (fires every 30 min, enforces 2-hour minimum
-        interval)
+  - [x] Call the trigger from a loop (every 30 min, with a 2-hour minimum interval)
   - [x] Implement "catch-up" logic: if main has new commits since last run and > 2 hours have
         passed, trigger immediately
-  - [x] Add git fetch/polling to detect new pushes to main
+  - [x] Fetch main in the loop, so that the trigger sees new pushes
 - [x] Milestone 6: Observability, docs, and containerization
   - [x] Write run summaries to a log directory with per-fuzzer stats (coverage, corpus size,
         executions/sec, crashes found)
@@ -114,6 +113,13 @@ This means adding a new fuzzer only requires defining it with `donner_cc_fuzzer(
 configuration changes needed. The corpus directory for each target is derived from the Bazel
 `data` attribute (the `_corpus` filegroup) so that mapping is also automatic.
 
+Some fuzzers need another build configuration, full text or Geode. `--configuration` selects it, and
+the fuzzers with its tag (`fuzz_text_full`, `fuzz_geode`). Each configuration has its own corpus,
+because a merge drops inputs that only add coverage in another one. The run names the others,
+records them as `skipped` in its report, and fuzzes the others. A fuzzer with a build error does not
+stop the others either, but the run then fails. What was built is read from Bazel's build events,
+because `bazel-bin` can still hold the binary of an earlier commit.
+
 As of 2026-04-06, there are 16 targets across base, CSS, SVG, and resource modules, but this
 number is expected to grow as new parsers and code paths are added.
 
@@ -128,13 +134,13 @@ number is expected to grow as new parsers and code paths are added.
 ┌──────────────────────────────────────────────────────────┐
 │                    Trigger Layer                          │
 │                                                          │
-│  systemd timer (every 30min)                             │
+│  entrypoint.sh (every 30min): update the checkout        │
 │       │                                                  │
 │       ▼                                                  │
 │  trigger_fuzz.sh                                         │
-│    - git fetch origin main                               │
+│    - refuse a checkout with local changes                │
 │    - check last_run_timestamp vs 2hr rate limit          │
-│    - check if new commits since last run                 │
+│    - check if the commit differs from the last run       │
 │    - if eligible: invoke run_continuous_fuzz.py           │
 │                                                          │
 └──────────────────┬───────────────────────────────────────┘
@@ -143,7 +149,7 @@ number is expected to grow as new parsers and code paths are added.
 ┌──────────────────────────────────────────────────────────┐
 │              Runner (run_continuous_fuzz.py)              │
 │                                                          │
-│  1. git pull origin main                                 │
+│  1. Discover the fuzzers                                 │
 │  2. bazel build --config=asan-fuzzer <all fuzzer _bin>   │
 │  3. For each fuzzer (parallel, up to N workers):         │
 │     a. Create working corpus dir (merge in-tree + saved) │
@@ -161,12 +167,12 @@ number is expected to grow as new parsers and code paths are added.
 ┌─────────────────┐  ┌────────────────────────────────────┐
 │ Corpus Manager  │  │       Crash Reporter               │
 │                 │  │                                     │
-│ - Merge new     │  │ - Parse crash files + stack trace   │
+│ - Merge new     │  │ - Replay each crash twice, sandboxed│
 │   inputs into   │  │ - Compute stack signature           │
 │   persistent    │  │ - Deduplicate against known crashes │
 │   corpus dir    │  │ - File GitHub Issue via `gh`        │
-│ - Minimize      │  │ - Attach repro input                │
-│   (libFuzzer    │  │ - Label: "fuzzing", "crash"         │
+│ - Minimize      │  │ - Input as base64 in the issue      │
+│   (libFuzzer    │  │ - Label: "crash", type: Bug         │
 │   -merge=1)     │  │ - Optional: webhook notification    │
 │ - Update        │  │                                     │
 │   in-tree       │  └────────────────────────────────────┘
@@ -179,48 +185,22 @@ number is expected to grow as new parsers and code paths are added.
 
 #### 1. Trigger Layer (`tools/fuzzing/trigger_fuzz.sh`)
 
-A lightweight shell script invoked by a systemd timer every 30 minutes. It implements the
-rate-limiting and freshness logic. Run this example from a Donner checkout;
-`FUZZ_REPO_DIR` defaults to that repository root:
+A shell script that `entrypoint.sh`, or another scheduler, calls every 30 minutes. It decides if a
+run is due, runs the fuzzers, and processes their crashes.
 
-```
-FUZZ_REPO_DIR="${FUZZ_REPO_DIR:-$(git rev-parse --show-toplevel)}"
-LAST_RUN_FILE=~/.donner-fuzz/last_run_timestamp
-MIN_INTERVAL=7200  # 2 hours in seconds
+- **It fuzzes the commit that is checked out and never changes the checkout.** The caller updates
+  the checkout. A checkout with local changes is refused, because its commit would not name what was
+  fuzzed.
+- **Freshness:** no run if the commit is the one of the last successful run.
+- **Rate limit:** at least `FUZZ_MIN_INTERVAL` seconds (default: 2 hours) between the starts of two
+  runs, also after a failed run.
+- **One run at a time:** the kernel holds the lock (`flock`) and releases it when the script ends,
+  however it ends.
+- **Crashes are processed after a failed run too.** A failed run is not recorded as done for its
+  commit, so a later call tries again.
 
-now=$(date +%s)
-last_run=$(cat "$LAST_RUN_FILE" 2>/dev/null || echo 0)
-elapsed=$((now - last_run))
-
-# Fetch latest main
-git -C "$FUZZ_REPO_DIR" fetch origin main
-
-# Check if new commits exist since last run
-LAST_RUN_COMMIT=$(cat ~/.donner-fuzz/last_run_commit 2>/dev/null || echo "")
-CURRENT_HEAD=$(git -C "$FUZZ_REPO_DIR" rev-parse origin/main)
-
-if [ "$CURRENT_HEAD" = "$LAST_RUN_COMMIT" ]; then
-    exit 0  # No new commits, nothing to do
-fi
-
-if [ "$elapsed" -lt "$MIN_INTERVAL" ]; then
-    exit 0  # Rate limited, will catch it on next timer tick
-fi
-
-# Eligible — run fuzzing
-echo "$now" > "$LAST_RUN_FILE"
-echo "$CURRENT_HEAD" > ~/.donner-fuzz/last_run_commit
-exec python3 tools/fuzzing/run_continuous_fuzz.py --commit="$CURRENT_HEAD"
-```
-
-The 30-minute timer tick combined with the 2-hour minimum interval means: after a push to main,
-fuzzing starts within 30 minutes (on the next tick) but won't re-trigger for another 2 hours.
-This satisfies "immediately if one hasn't happened in a while" without hammering the machine.
-
-**systemd units:**
-
-- `donner-fuzz.timer` — `OnCalendar=*:00/30` (every 30 minutes)
-- `donner-fuzz.service` — runs `trigger_fuzz.sh`, `Type=oneshot`
+With a call every 30 minutes, fuzzing starts within 30 minutes of a push to main, but at most every
+2 hours.
 
 #### 2. Runner (`tools/fuzzing/run_continuous_fuzz.py`)
 
@@ -269,7 +249,8 @@ for line in fuzzer_stderr:
 ```
 
 **Resource safeguards:**
-- `--max-total-time=14400` (4 hours) hard cap on entire run
+- `--max-total-time=14400` (4 hours) hard cap on entire run. The fuzzers that waited longest go first
+  in the next run.
 - `--max-fuzzer-time=3600` (1 hour) per fuzzer hard cap (overridden by plateau detection)
 - RSS limit via libFuzzer's `-rss_limit_mb`
 
@@ -322,49 +303,33 @@ gh pr create --title "fuzzing: corpus update" --body "Automated corpus update fr
 `crash-<sha1>`, `timeout-<sha1>`, or `oom-<sha1>` in the working directory. The runner collects
 these after each fuzzer completes.
 
-**Stack signature:** Run the fuzzer binary on the crash input to reproduce and capture the stack
-trace. Compute a signature from the top 5 unique frames (excluding common frames like
-`LLVMFuzzerTestOneInput`, `__asan_*`, `libc`). This signature is used for deduplication.
+**Confirmation:** A crash counts when its input stops the same binary, built from the same commit as
+in the run, twice with the same fault and the same functions. The run report holds the commit and the
+SHA-256 of each binary. Timeouts and out-of-memory reports depend on the machine and are only
+listed.
 
-**Deduplication:** Maintain a ledger at `~/.donner-fuzz/known_crashes.json` mapping stack
-signatures to GitHub Issue numbers. Skip filing if the signature is already known.
+**Stack signature:** A hash of the fault and the top 5 function names of the first stack, without
+arguments. Frames of the sanitizers, libFuzzer and the C and C++ runtime do not count. A crash
+outside of Donner's own namespace also carries the fuzzer's label. If the fuzzer's own check fails,
+`LLVMFuzzerTestOneInput` is the only frame.
 
-**GitHub Issue filing:**
-```sh
-gh issue create \
-  --title "Fuzzing crash: ${FUZZER_NAME} — ${CRASH_TYPE} in ${TOP_FRAME}" \
-  --label "fuzzing,crash,automated" \
-  --body "$(cat <<EOF
-## Fuzzing Crash Report
+**Deduplication:** The issue body holds the signature in a comment. Before filing, the reporter lists
+all issues with the label `crash`, open and closed, and compares. It lists them instead of searching,
+because GitHub's search index lags behind. If the list cannot be read, nothing is filed. A crash
+whose issue is closed is named in the log and not filed again.
 
-**Fuzzer:** \`${FUZZER_TARGET}\`
-**Crash type:** ${CRASH_TYPE} (${SIGNAL})
-**Commit:** ${COMMIT_SHA}
-**Date:** $(date -u +%Y-%m-%dT%H:%M:%SZ)
+**GitHub Issue filing:** One request to the REST API creates the issue with its label (`crash`) and
+its type (Bug). The body holds the fault, the function names, the commit, the fuzzer's label, and
+commands that reproduce the crash, with the input as base64. It holds no path, address or raw log.
 
-### Stack Trace
-\`\`\`
-${STACK_TRACE}
-\`\`\`
+- The ledger `~/.donner-fuzz/known_crashes.json` is written before the request. If the answer does not
+  arrive, the crash is not filed again at once: a later run first looks for the issue in the list.
+- A run files at most 5 issues. A trigger that fuzzes several configurations files at most 5 for all
+  of them together.
+- Inputs over 24 KB, and inputs that look like they hold a credential or a local path, are not
+  published.
 
-### Reproduction
-\`\`\`sh
-bazel build --config=asan-fuzzer ${BAZEL_TARGET}
-${BINARY_PATH} crash_input_file
-\`\`\`
-
-The crash input file is attached below.
-
-### Fuzzer Stats
-- Executions: ${TOTAL_EXECS}
-- Coverage at crash: ${COV} edges
-- Corpus size: ${CORPUS_SIZE} inputs
-EOF
-)"
-```
-
-Crash input files are attached to the issue or stored in a known location referenced by the
-issue.
+`bazel test //tools/fuzzing:test_reporting_safety` checks these rules.
 
 **Notifications:** Beyond GitHub Issues, support an optional webhook URL (configured in
 `~/.donner-fuzz/config.json`) for Slack/email/etc. notifications. The webhook receives a JSON
@@ -378,7 +343,8 @@ All persistent state lives under `~/.donner-fuzz/`:
 ~/.donner-fuzz/
   config.json              # Configuration (webhook URL, parallelism, timeouts)
   last_run_timestamp       # Unix timestamp of last run start
-  last_run_commit          # Git SHA of last fuzzing run
+  last_run_commit          # Git SHA of the last successful fuzzing run
+  last_turns/              # One empty file per fuzzer; its time says when the fuzzer ran last
   corpus/                  # Persistent merged corpus (per-target subdirs)
   known_crashes.json       # Stack signature → Issue number mapping
   stats/
@@ -396,18 +362,21 @@ All persistent state lives under `~/.donner-fuzz/`:
 
 - Fuzz inputs are untrusted by definition — the entire point is to feed hostile data to parsers.
   The ASAN + UBSAN instrumentation (`--config=asan-fuzzer`) catches memory safety issues.
-- Crash inputs may contain arbitrary binary data. They're stored locally and attached to
-  GitHub Issues in a private or public repo (depending on repo visibility). No sensitive data
-  is involved since inputs are randomly generated.
-- The runner executes fuzzer binaries as the local user. Resource limits (RSS, timeout) prevent
-  runaway processes.
-- The `gh` CLI uses the locally configured GitHub auth token. No additional credentials are
-  stored by this system.
+- Crash inputs may contain arbitrary binary data. They are stored locally and published in GitHub
+  issues, within the limits under "Crash Reporter" above.
+- Fuzzers run with a small, fixed environment, so that they see no credentials. With
+  `FUZZ_SANDBOX=1` they also run under bubblewrap, without network, home directory or other
+  processes, and with read-only access to the checkout and the build output. Without bubblewrap the
+  run then fails instead of going on unprotected. Issues are only filed with the sandbox, because a
+  fuzzer could otherwise read the credential from the home directory.
+- Resource limits (RSS, timeout) prevent runaway processes.
+- The `gh` CLI uses its configured login, `GH_TOKEN` or `GITHUB_TOKEN`. The builds do not get these
+  variables. The container has no `gh` and no credential.
 
 ## Testing and Validation
 
 - **Unit tests for Python scripts:** Test coverage plateau detection, stats parsing, crash
-  deduplication, and corpus merge logic. Use pytest.
+  deduplication, and corpus merge logic. `bazel test //tools/fuzzing:all` runs them.
 - **Integration test:** A small end-to-end test that builds one fuzzer, runs for 10 seconds,
   verifies corpus output and stats logging. Can run in CI.
 - **Manual validation:** Run the full harness on the VM and verify:

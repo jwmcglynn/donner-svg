@@ -4246,6 +4246,52 @@ std::optional<DocumentWriteAccess> RendererDriver::acquireWriteAccessWithPrefetc
   }
 }
 
+struct RendererDriver::PreparedDocument {
+  std::optional<DocumentWriteAccess> access;
+  // INVARIANT: This member must be destroyed first, because its destructor writes to the document.
+  std::optional<components::StyleResourceBudget::ActiveRegistryScope> activeRegistry;
+};
+
+void RendererDriver::prepareDocumentAgain(SVGDocument& document,
+                                          std::vector<ParseDiagnostic>& reported) {
+  if (warningSink_ == nullptr) {
+    prepareDocument(document);
+    return;
+  }
+  ParseWarningSink warnings = warningSink_->remainingAllowance(reported);
+  ParseWarningSink* const destination = std::exchange(warningSink_, &warnings);
+  prepareDocument(document);
+  warningSink_ = destination;
+  components::MergeNewWarnings(warnings, reported, *destination);
+}
+
+bool RendererDriver::prepareWithPrefetchedResources(SVGDocument& document,
+                                                    PreparedDocument& prepared) {
+  const bool callerHasAccess = document.handle()->currentThreadHasAccess();
+  const components::StyleResourceBudget::FrameUsage styleWork = externalUseStyleWork_->frameUsage();
+  std::vector<ParseDiagnostic> reported;
+  for (bool isFirst = true;; isFirst = false) {
+    auto acquired = acquireWriteAccessWithPrefetchedResources(document, {}, warningSink_);
+    if (!acquired) {
+      return false;
+    }
+    prepared.access.emplace(std::move(*acquired));
+    prepared.activeRegistry.emplace(*externalUseStyleWork_, document.registry());
+    prepareDocumentAgain(document, reported);
+
+    // INVARIANT: Only the preparation finds the files that paint uses. If some are missing, release
+    // the document, because the resource loader is client code, and prepare it again with them.
+    const auto* resources = document.registry().ctx().find<components::ResourceManagerContext>();
+    if (!isFirst || callerHasAccess || resources == nullptr ||
+        !resources->hasMissedPaintServers()) {
+      return true;
+    }
+    prepared.activeRegistry.reset();
+    prepared.access.reset();
+    externalUseStyleWork_->restoreFrameUsage(styleWork);
+  }
+}
+
 void RendererDriver::draw(SVGDocument& document, const RenderViewport& viewport,
                           const Transform2d& surfaceFromCanvas) {
   const DeferredWarnings deferredWarnings(*this);
@@ -4256,15 +4302,10 @@ void RendererDriver::draw(SVGDocument& document, const RenderViewport& viewport,
     RenderSnapshot snapshot;
     {
       const ScopedCaptureSurfaces captureSurfaces(renderer_);
-      std::optional<DocumentWriteAccess> access =
-          acquireWriteAccessWithPrefetchedResources(document, {}, warningSink_);
-      if (!access) {
+      PreparedDocument prepared;
+      if (!prepareWithPrefetchedResources(document, prepared)) {
         return;
       }
-      const components::StyleResourceBudget::ActiveRegistryScope activeRegistry(
-          *externalUseStyleWork_, document.registry());
-
-      prepareDocument(document);
 
       snapshot.setSourceRevision(document.handle()->revision());
       RenderSnapshotRecorder recorder(snapshot, renderer_,
@@ -4363,15 +4404,10 @@ RenderSnapshot RendererDriver::captureRenderSnapshot(SVGDocument& document) {
   const ScopedFrameResourceScope resourceScope(renderer_);
   const ScopedCaptureSurfaces captureSurfaces(renderer_);
   RenderSnapshot snapshot;
-  std::optional<DocumentWriteAccess> access =
-      acquireWriteAccessWithPrefetchedResources(document, {}, warningSink_);
-  if (!access) {
+  PreparedDocument prepared;
+  if (!prepareWithPrefetchedResources(document, prepared)) {
     return snapshot;
   }
-  const components::StyleResourceBudget::ActiveRegistryScope activeRegistry(*externalUseStyleWork_,
-                                                                            document.registry());
-
-  prepareDocument(document);
 
   snapshot.setSourceRevision(document.handle()->revision());
 
@@ -8524,29 +8560,22 @@ void RendererDriver::drawPathWithFineDashes(RenderingInstanceView& view, Registr
                                             const PaintParams& paint) {
   const Transform2d deviceFromLocal =
       instance.worldFromEntityTransform * surfaceFromCanvasTransform_;
-  const bool inHostSpace = UseHostSpaceStroke(instance, style, paint);
-  const Transform2d surfaceFromStroke = inHostSpace ? surfaceFromCanvasTransform_ : deviceFromLocal;
+  const Transform2d surfaceFromStroke =
+      UseHostSpaceStroke(instance, style, paint) ? surfaceFromCanvasTransform_ : deviceFromLocal;
   const StrokeParams& stroke = paint.strokeParams;
-  const DrawnDashes dashes = ReplaceFineDashes(
-      stroke.dashArray, stroke.strokeWidth, stroke.lineCap, {stroke.lineJoin, stroke.miterLimit},
-      surfaceFromStroke * Transform2d::Scale(rasterFromSurfaceScale_));
-  // INVARIANT: The path is measured in the space of the dashes, which already contain the author
-  // path length.
-  const auto isShorterThanPattern = [&] {
-    const double length = inHostSpace
-                              ? path.hostSpaceSpline(instance.worldFromEntityTransform).pathLength()
-                              : path.localPathLength();
-    return length < DashPatternLength(stroke.dashArray);
-  };
-  // SPEC: SVG 2 section 13.5.7 (Computing the shape of an element's stroke): only dashes have caps,
-  // so a path that lies in a gap is not drawn. A solid stroke always has caps, so a path that is
-  // shorter than one pattern, or has no length, keeps its dashes.
-  if (dashes.lengths.size() == stroke.dashArray.size() || isShorterThanPattern()) {
+  const DrawnDashes dashes =
+      ReplaceFineDashes(stroke.dashArray, stroke.dashOffset, stroke.strokeWidth, stroke.lineCap,
+                        {stroke.lineJoin, stroke.miterLimit},
+                        surfaceFromStroke * Transform2d::Scale(rasterFromSurfaceScale_));
+  if (dashes.lengths.size() == stroke.dashArray.size()) {
     drawPathWithPaintOrder(view, registry, instance, path, style, paint, deviceFromLocal);
     return;
   }
   PaintParams solidPaint = paint;
   solidPaint.strokeParams.dashArray.clear();
+  // SPEC: SVG 2 section 13.5.7 (Computing the shape of an element's stroke): only dashes have caps,
+  // so a subpath that lies in a gap is not drawn.
+  solidPaint.strokeParams.gapAtStart = dashes.gapAtStart;
   solidPaint.strokeParams.lineJoin = dashes.corners.join;
   solidPaint.strokeParams.miterLimit = dashes.corners.miterLimit;
   solidPaint.strokeOpacity *= dashes.coverage;

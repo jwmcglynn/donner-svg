@@ -12,6 +12,7 @@ Usage:
 
 import argparse
 import json
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,6 +29,16 @@ KNOWN_CRASHES_FILE = STATE_DIR / "known_crashes.json"
 # ---------------------------------------------------------------------------
 # Data loading
 # ---------------------------------------------------------------------------
+
+def split_run_name(name: str) -> tuple[str, str]:
+    """The time (HHMMSS) and the configuration of a run from the name of its directory.
+
+    The trigger names it "20260407-013513-geode", and the runner alone "20260407-013513".
+    Another name is given back whole, as a run of the default configuration.
+    """
+    match = re.fullmatch(r"\d{8}-(\d{6})(?:-(.+))?", name)
+    return (match[1], match[2] or "default") if match else (name, "default")
+
 
 def load_run_reports(max_runs: int = 5) -> list[dict]:
     """Load run reports, most recent first."""
@@ -92,14 +103,14 @@ def print_run_summary(reports: list[dict]) -> None:
         print("No fuzzing runs found.")
         return
 
-    print("=" * 90)
+    print("=" * 100)
     print("RECENT FUZZING RUNS")
-    print("=" * 90)
+    print("=" * 100)
     print(
-        f"{'Run':<18} {'Duration':>9} {'Fuzzers':>8} {'Execs':>12} "
+        f"{'Run':<28} {'Duration':>9} {'Fuzzers':>8} {'Execs':>12} "
         f"{'Crashes':>8} {'Plateau':>8} {'Deadline':>8}"
     )
-    print("-" * 90)
+    print("-" * 100)
 
     for report in reports:
         name = report["_name"]
@@ -118,14 +129,14 @@ def print_run_summary(reports: list[dict]) -> None:
         )
 
         print(
-            f"{name:<18} {duration:>9} {total_fuzzers:>8} {total_execs:>12,} "
+            f"{name:<28} {duration:>9} {total_fuzzers:>8} {total_execs:>12,} "
             f"{total_crashes:>8} {plateau_count:>8} {deadline_count:>8}"
         )
 
-    print("=" * 90)
+    print("=" * 100)
 
 
-def _fuzzer_peak_coverage(report: dict, fuzzer_name: str) -> int:
+def fuzzer_peak_coverage(report: dict, fuzzer_name: str) -> int:
     for f in report.get("fuzzers", []):
         if f["name"] == fuzzer_name:
             return f.get("peak_coverage", 0)
@@ -148,7 +159,7 @@ def print_coverage_trends(reports: list[dict]) -> None:
     print("=" * 90)
 
     # Header: fuzzer name + run columns
-    run_names = [r["_name"][-8:] for r in reversed(reports)]  # Show HHMMSS
+    run_names = [split_run_name(r["_name"])[0] for r in reversed(reports)]
     header = f"{'Fuzzer':<40}" + "".join(f"{n:>10}" for n in run_names)
     print(header)
     print("-" * 90)
@@ -156,7 +167,7 @@ def print_coverage_trends(reports: list[dict]) -> None:
     for fuzzer_name in sorted(all_fuzzers):
         row = f"{fuzzer_name:<40}"
         for report in reversed(reports):
-            cov = _fuzzer_peak_coverage(report, fuzzer_name)
+            cov = fuzzer_peak_coverage(report, fuzzer_name)
             row += f"{cov:>10,}" if cov > 0 else f"{'-':>10}"
         print(row)
 

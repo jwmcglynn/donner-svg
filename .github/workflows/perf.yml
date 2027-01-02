@@ -119,7 +119,7 @@ jobs:
           set -euo pipefail
 
           targets="$(
-            bazelisk query "tests(//...) intersect attr(\"tags\", \"${TARGET_TAG}\", //...) intersect (${TARGET_SCOPE})" |
+            python3 tools/ci/bazel_stall_dump.py --limit-seconds 300 -- bazelisk query "tests(//...) intersect attr(\"tags\", \"${TARGET_TAG}\", //...) intersect (${TARGET_SCOPE})" |
               python3 -c 'import sys; print(" ".join(line.strip() for line in sys.stdin if line.strip()))'
           )"
 

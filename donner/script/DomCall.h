@@ -171,6 +171,9 @@ public:
   JSValue writeAttribute(svg::SVGElement& element, const xml::XMLQualifiedNameRef& name,
                          std::string_view value);
 
+  /// Remove an attribute, if the element has it.
+  void removeAttribute(svg::SVGElement& element, const xml::XMLQualifiedNameRef& name);
+
   /// Result of a function that stopped at a limit.
   static JSValue limitReached() { return JS_UNDEFINED; }
 

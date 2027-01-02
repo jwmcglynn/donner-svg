@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <concepts>
 #include <cstddef>
+#include <span>
 #include <type_traits>
 #include <vector>
 
@@ -65,10 +66,18 @@ public:
   }
 
   /// A fresh buffer restricted to what this destination can still retain.
-  ParseWarningSink remainingAllowance() const {
-    return !enabled_ || resourceLimitExceeded_
-               ? Disabled()
-               : Bounded(countLimit_ - retainedCount(), byteLimit_ - warningBytes_);
+  ///
+  /// @param repeated Warnings that the destination already has and that can come again. The buffer
+  ///   has room for them too. The caller removes them before it merges the buffer.
+  ParseWarningSink remainingAllowance(std::span<const ParseDiagnostic> repeated = {}) const {
+    if (!enabled_ || resourceLimitExceeded_) {
+      return Disabled();
+    }
+    std::size_t bytes = byteLimit_ - warningBytes_;
+    for (const ParseDiagnostic& warning : repeated) {
+      bytes += warning.reason.size();
+    }
+    return Bounded(countLimit_ - retainedCount() + repeated.size(), bytes);
   }
 
   /// Number of diagnostics retained in the vector or delivered to a streaming consumer.

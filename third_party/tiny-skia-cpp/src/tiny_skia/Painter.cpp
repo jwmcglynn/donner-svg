@@ -6,6 +6,7 @@
 #include <limits>
 #include <numbers>
 #include <span>
+#include <vector>
 
 #include "tiny_skia/Math.h"
 #include "tiny_skia/Stroker.h"
@@ -600,9 +601,11 @@ void Painter::strokePath(MutablePixmapView& pixmap, const Path& path, const Pain
 
   // Apply dashing if needed.
   std::optional<Path> dashPath;
+  std::vector<Point> dashDirections;
   const Path* pathPtr = &path;
   if (stroke.dash.has_value()) {
-    dashPath = path.dash(*stroke.dash, resScale, limits);
+    dashPath = path.dash(*stroke.dash, resScale, limits,
+                         stroke.lineCap == LineCap::Square ? &dashDirections : nullptr);
     if (!dashPath.has_value()) {
       return;
     }
@@ -685,7 +688,7 @@ void Painter::strokePath(MutablePixmapView& pixmap, const Path& path, const Pain
   } else {
     // Thick stroke: stroke the path into a filled outline, then fill it.
     detail::recordStrokeIfLost(pixmap.polygonBudget(), *pathPtr, stroke, transform, pixmap.size());
-    auto strokedPath = pathPtr->stroke(stroke, resScale, limits);
+    auto strokedPath = pathPtr->stroke(stroke, resScale, limits, dashDirections);
     if (!strokedPath.has_value()) {
       return;
     }

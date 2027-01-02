@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 #
 # Entrypoint for the continuous fuzzing container.
-# Replaces systemd timer with a simple loop.
 #
 # Runs trigger_fuzz.sh on a configurable interval, pulling latest main
 # each iteration. Supports one-shot mode for CI or manual runs.
@@ -69,7 +68,7 @@ if [ "$ONE_SHOT" = "1" ]; then
     exit $?
 fi
 
-# Loop mode - long-lived container that replaces systemd timer.
+# Loop mode - long-lived container.
 # Runs indefinitely, checking for new commits every LOOP_INTERVAL.
 while true; do
     update_repo

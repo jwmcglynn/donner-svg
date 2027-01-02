@@ -792,7 +792,8 @@ float PathStroker::computeResolutionScale(const Transform& ts) {
 }
 
 std::optional<Path> PathStroker::stroke(const Path& path, const Stroke& stroke,
-                                        float resolutionScale, StrokeLimits* limits) {
+                                        float resolutionScale, StrokeLimits* limits,
+                                        std::span<const Point> contourDirections) {
   if (stroke.width <= 0.0f || !std::isfinite(stroke.width)) {
     if (limits != nullptr && !(stroke.width <= 0.0f)) {
       limits->lost = true;
@@ -800,6 +801,7 @@ std::optional<Path> PathStroker::stroke(const Path& path, const Stroke& stroke,
     return std::nullopt;
   }
   limits_ = limits;
+  nextContourDirections_ = contourDirections;
   std::optional<Path> outline = strokeInner(path, stroke.width, stroke.miterLimit, stroke.lineCap,
                                             stroke.lineJoin, resolutionScale);
   if (limits != nullptr) {
@@ -815,6 +817,7 @@ std::optional<Path> PathStroker::stroke(const Path& path, const Stroke& stroke,
     }
   }
   limits_ = nullptr;
+  nextContourDirections_ = {};
   return outline;
 }
 
@@ -1113,6 +1116,11 @@ void PathStroker::moveTo(Point p) {
     finishContour(false);
   }
 
+  contourDirection_ = Point::zero();
+  if (!nextContourDirections_.empty()) {
+    contourDirection_ = nextContourDirections_.front();
+    nextContourDirections_ = nextContourDirections_.subspan(1);
+  }
   segmentCount_ = 0;
   firstPt_ = p;
   prevPt_ = p;
@@ -1549,6 +1557,29 @@ bool PathStroker::findNextNonZeroUnitNormal(Point& normal, Point& unitNormal) co
   return false;
 }
 
+// Per SVG 2 section 9.4 (Path Directionality), orient square caps using the closest preceding
+// non-zero segment, falling back to the closest following non-zero segment, then the positive
+// x-axis.
+Point PathStroker::squareCapUnitNormal() {
+  // Donner addition: a dash without a length is a place on a path that had a direction there.
+  if (contourDirection_ != Point::zero()) {
+    Point unitNormal = contourDirection_;
+    unitNormal.rotateCounterClockwise();
+    return unitNormal;
+  }
+  if (hasLastNonZeroUnitNormal_) {
+    return lastNonZeroUnitNormal_;
+  }
+  if (!computedFirstNonZeroUnitNormal_) {
+    computedFirstNonZeroUnitNormal_ = true;
+    Point normal = Point::zero();
+    Point unitNormal = Point::zero();
+    hasFirstNonZeroUnitNormal_ = findNextNonZeroUnitNormal(normal, unitNormal);
+    firstNonZeroUnitNormal_ = unitNormal;
+  }
+  return hasFirstNonZeroUnitNormal_ ? firstNonZeroUnitNormal_ : Point::fromXY(1.0f, 0.0f);
+}
+
 bool PathStroker::preJoinTo(Point p, bool currIsLine, Point& normal, Point& unitNormal) {
   float prevX = prevPt_.x;
   float prevY = prevPt_.y;
@@ -1560,33 +1591,9 @@ bool PathStroker::preJoinTo(Point p, bool currIsLine, Point& normal, Point& unit
       return false;
     }
 
-    // Square caps and round caps draw even if the segment length is zero. Per SVG 2 section 9.4
-    // (Path Directionality), orient square caps using the closest preceding non-zero segment,
-    // falling back to the closest following non-zero segment, then the positive x-axis.
-    if (capper_ == squareCapper && hasLastNonZeroUnitNormal_) {
-      unitNormal = lastNonZeroUnitNormal_;
-      normal = unitNormal.scaled(radius_);
-    } else if (capper_ == squareCapper) {
-      if (!computedFirstNonZeroUnitNormal_) {
-        computedFirstNonZeroUnitNormal_ = true;
-        Point foundNormal = Point::zero();
-        Point foundUnitNormal = Point::zero();
-        hasFirstNonZeroUnitNormal_ = findNextNonZeroUnitNormal(foundNormal, foundUnitNormal);
-        if (hasFirstNonZeroUnitNormal_) {
-          firstNonZeroUnitNormal_ = foundUnitNormal;
-        }
-      }
-      if (hasFirstNonZeroUnitNormal_) {
-        unitNormal = firstNonZeroUnitNormal_;
-        normal = unitNormal.scaled(radius_);
-      } else {
-        normal = Point::fromXY(radius_, 0.0f);
-        unitNormal = Point::fromXY(1.0f, 0.0f);
-      }
-    } else {
-      normal = Point::fromXY(radius_, 0.0f);
-      unitNormal = Point::fromXY(1.0f, 0.0f);
-    }
+    // Square caps and round caps draw even if the segment length is zero.
+    unitNormal = capper_ == squareCapper ? squareCapUnitNormal() : Point::fromXY(1.0f, 0.0f);
+    normal = unitNormal.scaled(radius_);
   }
 
   if (segmentCount_ == 0) {
@@ -1875,9 +1882,10 @@ bool PathStroker::isCurrentContourEmpty() const {
 // Path::stroke
 // ---------------------------------------------------------------------------
 
-std::optional<Path> Path::stroke(const Stroke& stroke, float resScale, StrokeLimits* limits) const {
+std::optional<Path> Path::stroke(const Stroke& stroke, float resScale, StrokeLimits* limits,
+                                 std::span<const Point> contourDirections) const {
   PathStroker stroker;
-  return stroker.stroke(*this, stroke, resScale, limits);
+  return stroker.stroke(*this, stroke, resScale, limits, contourDirections);
 }
 
 }  // namespace tiny_skia

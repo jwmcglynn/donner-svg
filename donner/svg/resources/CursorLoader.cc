@@ -92,7 +92,11 @@ private:
 void ReconcileRemainingTotalBytes(size_t& remainingTotalBytes, size_t candidateRemainingBytes,
                                   const ImageLoader::Result& loaded, std::string_view stripped,
                                   size_t observedExternalBytes) {
-  if (!std::holds_alternative<UrlLoaderError>(loaded) || candidateRemainingBytes > 0) {
+  const auto* error = std::get_if<UrlLoaderError>(&loaded);
+  // INVARIANT: Only ResourceTooLarge latches the shared budget to zero; any other error at zero
+  // remaining bytes spent the exact budget on encoded and admitted decoded bytes.
+  if (error == nullptr || *error != UrlLoaderError::ResourceTooLarge ||
+      candidateRemainingBytes > 0) {
     remainingTotalBytes = candidateRemainingBytes;
     return;
   }

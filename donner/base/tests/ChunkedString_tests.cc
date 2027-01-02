@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <initializer_list>
+#include <string>
 #include <vector>
 
 namespace donner {
@@ -1262,6 +1263,28 @@ TEST(ChunkedString, EndsWith) {
     ChunkedString singleChar(std::string_view("a"));
     EXPECT_TRUE(singleChar.ends_with("a"));
     EXPECT_FALSE(singleChar.ends_with("ab"));
+  }
+}
+
+TEST(ChunkedString, AppendsAndPrependsItself) {
+  // Up to 5 chunks are stored inline, and more on the heap.
+  for (const std::size_t chunkCount : {1u, 3u, 5u, 6u, 10u}) {
+    SCOPED_TRACE(testing::Message() << chunkCount << " chunks");
+    ChunkedString original;
+    for (std::size_t i = 0; i < chunkCount; ++i) {
+      original.append(RcString(std::string(40, static_cast<char>('a' + i))));
+    }
+    const std::string text(original.toSingleRcString());
+
+    ChunkedString appended = original;
+    appended.append(appended);
+    EXPECT_EQ(appended.toSingleRcString(), text + text);
+    EXPECT_EQ(appended.size(), 2 * text.size());
+
+    ChunkedString prepended = original;
+    prepended.prepend(prepended);
+    EXPECT_EQ(prepended.toSingleRcString(), text + text);
+    EXPECT_EQ(prepended.size(), 2 * text.size());
   }
 }
 

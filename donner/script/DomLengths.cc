@@ -7,7 +7,10 @@
 #include <string>
 #include <string_view>
 
+#include "donner/base/Box.h"
 #include "donner/base/Length.h"
+#include "donner/base/RelativeLengthMetrics.h"
+#include "donner/script/DomLists.h"
 #include "donner/svg/SVGLength.h"
 #include "donner/svg/SVGTextContentElement.h"
 #include "donner/svg/core/WritingMode.h"
@@ -112,9 +115,10 @@ std::optional<Lengthd> ParseLength(std::string_view text, bool canBeNegative) {
 
 /// The `SVGLength` that a function was called on.
 struct ThisLength {
-  SVGElement element;
-  const LengthInfo& info;
-  bool isReadOnly;  ///< Whether this is `animVal`.
+  std::optional<SVGElement> element;  ///< Nothing for a detached item of a list.
+  const LengthInfo& info;             ///< For an item of a list, only its extent counts.
+  bool isReadOnly;                    ///< Whether this is `animVal`.
+  ScriptListItem* item = nullptr;     ///< The item, if this is one.
 };
 
 /// Number of an `SVGLength` for \ref DomObjects::view.
@@ -123,6 +127,13 @@ std::size_t LengthIndex(std::size_t attribute, bool isReadOnly) {
 }
 
 std::optional<ThisLength> GetThisLength(DomCall& call) {
+  if (ScriptListItem* const item = ThisListItem(call, ListItemKind::Length)) {
+    const bool isVertical = item->list != nullptr && (item->list->attribute() == ListAttribute::Y ||
+                                                      item->list->attribute() == ListAttribute::Dy);
+    return ThisLength{ElementOfItem(call, *item),
+                      InfoOf(isVertical ? LengthAttribute::Y : LengthAttribute::X),
+                      IsReadOnly(*item), item};
+  }
   std::optional<SVGElement> element = call.thisView(ElementView::Length);
   if (!element) {
     return std::nullopt;
@@ -143,7 +154,10 @@ std::optional<ThisLength> GetThisWritableLength(DomCall& call) {
 }
 
 Lengthd ValueOf(const ThisLength& length) {
-  const std::optional<RcString> text = length.element.getAttribute(length.info.name);
+  if (length.item != nullptr) {
+    return length.item->value;
+  }
+  const std::optional<RcString> text = length.element->getAttribute(length.info.name);
   const std::optional<Lengthd> value =
       text ? ParseLength(*text, length.info.canBeNegative) : std::nullopt;
   if (value) {
@@ -158,7 +172,7 @@ Lengthd ValueOf(const ThisLength& length) {
   }
   // SPEC: SVG 2, section 11.10.1: without the attribute, `textLength` is the computed length.
   if (length.info.attribute == LengthAttribute::TextLength) {
-    if (const auto content = length.element.tryCast<svg::SVGTextContentElement>()) {
+    if (const auto content = length.element->tryCast<svg::SVGTextContentElement>()) {
       return Lengthd(content->getComputedTextLength());
     }
   }
@@ -178,12 +192,36 @@ Extent ExtentOf(DomCall& call, const ThisLength& length) {
   // INVARIANT: The style is valid only while this thread has access to the document.
   const svg::DocumentWriteAccess access = call.document().writeAccess();
   const std::optional<svg::WritingMode> mode =
-      root.value_or(length.element).getComputedStyle().writingMode.get();
+      root.value_or(*length.element).getComputedStyle().writingMode.get();
   return svg::isVertical(mode.value_or(svg::WritingMode::HorizontalTb)) ? Extent::Y : Extent::X;
 }
 
+// SPEC: SVG 2, section 4.5.2, `value`: without an element, percentages refer to 100, and the font
+// has its initial size.
+double DetachedToUserUnits(const Lengthd& length) {
+  return length.toPixels(Box2d({0, 0}, {100, 100}), FontMetrics(), Extent::X);
+}
+
+/// Convert \p length to user units.
+Expected<double, DomError> ToUserUnits(DomCall& call, const ThisLength& length) {
+  const Lengthd value = ValueOf(length);
+  return length.element ? svg::LengthToUserUnits(*length.element, value, ExtentOf(call, length))
+                        : Expected<double, DomError>(DetachedToUserUnits(value));
+}
+
+/// Convert \p length to another unit.
+Expected<Lengthd, DomError> ToUnit(DomCall& call, const ThisLength& length, Unit unit) {
+  const Lengthd value = ValueOf(length);
+  return length.element
+             ? svg::ConvertLengthToUnit(*length.element, value, unit, ExtentOf(call, length))
+             : Expected<Lengthd, DomError>(Lengthd(
+                   DetachedToUserUnits(value) / DetachedToUserUnits(Lengthd(1, unit)), unit));
+}
+
 JSValue Write(DomCall& call, ThisLength& length, const Lengthd& value) {
-  return call.writeAttribute(length.element, length.info.name, value.toRcString());
+  return length.item != nullptr
+             ? WriteListItem(call, *length.item, value)
+             : call.writeAttribute(*length.element, length.info.name, value.toRcString());
 }
 
 template <bool kReadOnly>
@@ -211,8 +249,7 @@ JSValue GetValue(DomCall& call) {
   if (!length) {
     return JS_EXCEPTION;
   }
-  const Expected<double, DomError> value =
-      svg::LengthToUserUnits(length->element, ValueOf(*length), ExtentOf(call, *length));
+  const Expected<double, DomError> value = ToUserUnits(call, *length);
   return value.has_value() ? JS_NewFloat64(call.context(), value.value())
                            : call.fail(value.error());
 }
@@ -278,13 +315,14 @@ JSValue NewValueSpecifiedUnits(DomCall& call) {
 }
 
 JSValue ConvertToSpecifiedUnits(DomCall& call) {
-  std::optional<ThisLength> length = GetThisWritableLength(call);
-  const std::optional<Unit> unit = length ? UnitArgument(call) : std::nullopt;
-  if (!unit) {
+  const std::optional<Unit> unit = GetThisWritableLength(call) ? UnitArgument(call) : std::nullopt;
+  // INVARIANT: Get the length again after the argument. Reading the argument can run a script that
+  // takes an item out of its list, and then the item has no element any more.
+  std::optional<ThisLength> length = unit ? GetThisWritableLength(call) : std::nullopt;
+  if (!length) {
     return JS_EXCEPTION;
   }
-  const Expected<Lengthd, DomError> value =
-      svg::ConvertLengthToUnit(length->element, ValueOf(*length), *unit, ExtentOf(call, *length));
+  const Expected<Lengthd, DomError> value = ToUnit(call, *length, *unit);
   return value.has_value() ? Write(call, *length, value.value()) : call.fail(value.error());
 }
 
@@ -314,6 +352,8 @@ void AddLengthClasses(ClassBuilder& builder) {
     builder.addConstant(length, kUnits[i].name, static_cast<int>(i));
   }
   objects.setViewPrototype(builder.context(), ElementView::AnimatedLength, animatedLength);
+  objects.listItems().setPrototype(builder.context(), ListItemKind::Length,
+                                   JS_DupValue(builder.context(), length));
   objects.setViewPrototype(builder.context(), ElementView::Length, length);
 }
 

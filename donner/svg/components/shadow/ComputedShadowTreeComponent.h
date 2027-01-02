@@ -104,6 +104,8 @@ struct ComputedShadowTreeComponent {
     Entity lightTarget;
     /// All of the entities in this shadow tree, in order of traversal.
     std::vector<Entity> shadowEntities;
+    /// Reservation in \ref ShadowTreeResourceBudget charged for this branch, or 0 if none.
+    std::uint64_t budgetReservationId = 0;
 
     /// The root of the shadow tree.
     Entity shadowRoot() const {

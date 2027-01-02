@@ -54,23 +54,6 @@ std::vector<Entity> PathFromRoot(const Registry& registry, Entity root, Entity e
   return {};
 }
 
-/// Whether an element that is rendered renders a child, apart from the styles of the child.
-/// \p inText says whether the element is a `<text>` or content of one.
-bool RendersChild(Registry& registry, Entity element, bool inText, Entity child,
-                  const ConditionalProcessingContext& context) {
-  const ElementType type = TypeOf(registry, element);
-  const ElementType childType = TypeOf(registry, child);
-  if (inText) {
-    return childType == ElementType::TSpan || childType == ElementType::A ||
-           (childType == ElementType::TextPath && type == ElementType::Text);
-  }
-  if (childType == ElementType::TSpan || childType == ElementType::TextPath ||
-      BehaviorOf(registry, element) == RenderingBehavior::NoTraverseChildren) {
-    return false;
-  }
-  return type != ElementType::Switch || SelectSwitchChild(registry, element, context) == child;
-}
-
 /// Get how many elements at the start of a path from the root are rendered, apart from styles.
 std::size_t CountRenderedWithoutStyles(Registry& registry, std::span<const Entity> path) {
   const auto& document = registry.ctx().get<SVGDocumentContext>();
@@ -168,6 +151,21 @@ private:
 };
 
 }  // namespace
+
+bool RendersChild(Registry& registry, Entity element, bool inText, Entity child,
+                  const ConditionalProcessingContext& context) {
+  const ElementType type = TypeOf(registry, element);
+  const ElementType childType = TypeOf(registry, child);
+  if (inText) {
+    return childType == ElementType::TSpan || childType == ElementType::A ||
+           (childType == ElementType::TextPath && type == ElementType::Text);
+  }
+  if (childType == ElementType::TSpan || childType == ElementType::TextPath ||
+      BehaviorOf(registry, element) == RenderingBehavior::NoTraverseChildren) {
+    return false;
+  }
+  return type != ElementType::Switch || SelectSwitchChild(registry, element, context) == child;
+}
 
 bool CanBeRendered(EntityHandle element, const ConditionalProcessingContext& context) {
   const Registry& registry = *element.registry();

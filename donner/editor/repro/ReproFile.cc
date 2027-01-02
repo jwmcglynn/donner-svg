@@ -18,6 +18,7 @@
 #include "donner/base/Utf8.h"
 #include "donner/base/parser/NumberParser.h"
 #include "donner/editor/ImGuiIncludes.h"
+#include "donner/editor/repro/ReplayResourceBudget.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/resources/SandboxedFileResourceLoader.h"
 
@@ -1209,8 +1210,8 @@ bool ParseFrameTimingFields(std::string_view line, ReproParseBudget& budget, Rep
   if (!readDouble("t", frame.timestampSeconds) || !readDouble("dt", frame.deltaMs)) {
     return false;
   }
-  if (frame.timestampSeconds < 0.0 || frame.timestampSeconds > kMaximumReproDurationSeconds ||
-      frame.deltaMs < 0.0 || frame.deltaMs > kMaximumReproDeltaMilliseconds) {
+  if (frame.timestampSeconds < 0.0 || frame.deltaMs < 0.0 ||
+      frame.deltaMs > kMaximumReproDeltaMilliseconds) {
     return false;
   }
   return ParseOptionalRepeatDeltaMs(line, budget, frame.repeatDeltaMs);
@@ -1407,7 +1408,77 @@ std::optional<ReproFrame> ParseFrameLine(std::string_view line, ReproParseBudget
   return frame;
 }
 
+/// Counts the frames of a recording against the limits on reading.
+class ReproReadLimits {
+public:
+  /// @param pixelsPerFrame Physical pixels of the recorded window.
+  explicit ReproReadLimits(size_t pixelsPerFrame) : pixelsPerFrame_(pixelsPerFrame) {}
+
+  /// Counts \p frame.
+  /// @return The limit that the frame passes, as text, or `std::nullopt` if it fits.
+  std::optional<std::string> addFrame(const ReproFrame& frame) {
+    const size_t items = frame.actions.size() + frame.events.size();
+    if (frame.timestampSeconds > kMaximumReproDurationSeconds) {
+      return LimitText(static_cast<size_t>(kMaximumReproDurationSeconds),
+                       "seconds for a recording");
+    }
+    if (frames_ >= kMaximumReproFrames) {
+      return LimitText(kMaximumReproFrames, "frames for a recording");
+    }
+    if (items > kMaximumReproItems - items_) {
+      return LimitText(kMaximumReproItems, "actions and events for a recording");
+    }
+    if (pixelsPerFrame_ > kMaximumParsedReproPixelFrames - pixels_) {
+      return LimitText(kMaximumParsedReproPixelFrames, "pixels for all frames of a recording");
+    }
+    ++frames_;
+    items_ += items;
+    pixels_ += pixelsPerFrame_;
+    return std::nullopt;
+  }
+
+private:
+  static std::string LimitText(size_t limit, std::string_view unit) {
+    return "the limit of " + std::to_string(limit) + " " + std::string(unit);
+  }
+
+  size_t pixelsPerFrame_;
+  size_t frames_ = 0;
+  size_t items_ = 0;
+  size_t pixels_ = 0;
+};
+
+/// Returns the physical pixels of the window that \p metadata describes. A size that is missing or
+/// not allowed counts as the default window, which is what a replay opens for it.
+size_t RecordedWindowPixels(const ReproMetadata& metadata) {
+  const int width = metadata.windowWidth > 0 ? metadata.windowWidth : kDefaultReproWindowWidth;
+  const int height = metadata.windowHeight > 0 ? metadata.windowHeight : kDefaultReproWindowHeight;
+  if (!IsSafePixelSurface(width, height, metadata.displayScale)) {
+    return static_cast<size_t>(kDefaultReproWindowWidth) * kDefaultReproWindowHeight;
+  }
+  return static_cast<size_t>(std::ceil(width * metadata.displayScale)) *
+         static_cast<size_t>(std::ceil(height * metadata.displayScale));
+}
+
 }  // namespace
+
+std::optional<std::string> DescribeReplayLengthProblem(const ReproFile& file) {
+  const size_t pixelsPerFrame = RecordedWindowPixels(file.metadata);
+  ReproReadLimits readLimits(pixelsPerFrame);
+  ReplayExecutionResourceBudget replayBudget;
+  std::optional<std::string> replayProblem;
+  for (const ReproFrame& frame : file.frames) {
+    const std::string frameText = "frame " + std::to_string(frame.index) + " is over ";
+    if (const auto limit = readLimits.addFrame(frame)) {
+      return "it cannot be read, because " + frameText + *limit;
+    }
+    if (!replayProblem.has_value() && !replayBudget.reserveFrame(pixelsPerFrame)) {
+      replayProblem = "its replay stops early, because " + frameText +
+                      replayBudget.describeFrameLimit(pixelsPerFrame);
+    }
+  }
+  return replayProblem;
+}
 
 std::string ReproSvgDisplayName(const ReproMetadata& metadata) {
   const std::string_view candidate = !metadata.svgBasename.empty()
@@ -1529,11 +1600,7 @@ std::optional<ReproFile> ParseReproFile(std::string_view contents) {
   ReproParseBudget budget;
   bool gotMeta = false;
   int version = 0;
-  size_t itemCount = 0;
-  size_t pixelFrameCount = 0;
-  int replayWindowWidth = kDefaultReproWindowWidth;
-  int replayWindowHeight = kDefaultReproWindowHeight;
-  double replayDisplayScale = 1.0;
+  ReproReadLimits limits(/*pixelsPerFrame=*/0);
   std::optional<double> previousTimestamp;
   std::string_view remaining = contents;
   while (!remaining.empty()) {
@@ -1689,11 +1756,7 @@ std::optional<ReproFile> ParseReproFile(std::string_view contents) {
         return std::nullopt;
       }
       file.metadata = std::move(meta);
-      replayWindowWidth =
-          file.metadata.windowWidth > 0 ? file.metadata.windowWidth : kDefaultReproWindowWidth;
-      replayWindowHeight =
-          file.metadata.windowHeight > 0 ? file.metadata.windowHeight : kDefaultReproWindowHeight;
-      replayDisplayScale = file.metadata.displayScale;
+      limits = ReproReadLimits(RecordedWindowPixels(file.metadata));
       gotMeta = true;
       continue;
     }
@@ -1708,26 +1771,11 @@ std::optional<ReproFile> ParseReproFile(std::string_view contents) {
     if (previousTimestamp && frame->timestampSeconds < *previousTimestamp) {
       return std::nullopt;
     }
-    if (file.frames.size() >= kMaximumReproFrames ||
-        frame->actions.size() + frame->events.size() > kMaximumReproItems - itemCount) {
+    if (const auto limit = limits.addFrame(*frame)) {
+      std::fprintf(stderr, "ReproFile: frame %" PRIu64 " is over %s\n",
+                   static_cast<std::uint64_t>(frame->index), limit->c_str());
       return std::nullopt;
     }
-    if (!IsSafePixelSurface(replayWindowWidth, replayWindowHeight, replayDisplayScale)) {
-      return std::nullopt;
-    }
-    const size_t physicalWidth =
-        static_cast<size_t>(std::ceil(replayWindowWidth * replayDisplayScale));
-    const size_t physicalHeight =
-        static_cast<size_t>(std::ceil(replayWindowHeight * replayDisplayScale));
-    if (physicalWidth != 0 && physicalHeight > kMaximumParsedReproPixelFrames / physicalWidth) {
-      return std::nullopt;
-    }
-    const size_t framePixels = physicalWidth * physicalHeight;
-    if (framePixels > kMaximumParsedReproPixelFrames - pixelFrameCount) {
-      return std::nullopt;
-    }
-    pixelFrameCount += framePixels;
-    itemCount += frame->actions.size() + frame->events.size();
     ReplaceOldNoMousePosition(file.frames, *frame);
     previousTimestamp = frame->timestampSeconds;
     file.frames.push_back(*frame);

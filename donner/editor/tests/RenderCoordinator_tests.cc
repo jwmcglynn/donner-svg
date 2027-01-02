@@ -297,14 +297,12 @@ TEST(RenderCoordinatorPolicyTest, RejectedOverviewKeepsCoverageDemandBehindOther
 }
 
 TEST(RenderCoordinatorPolicyTest, PendingSelectedLayerRasterizationBypassesViewportDefer) {
-  const Entity selectedEntity = static_cast<Entity>(7);
-
-  EXPECT_TRUE(ShouldDeferSelectedViewportRefresh(
-      selectedEntity, /*hasActiveDrag=*/false, /*currentVersion=*/8, /*displayedDocVersion=*/8,
+  EXPECT_TRUE(ShouldDeferViewportRefresh(
+      /*hasActiveDrag=*/false, /*currentVersion=*/8, /*displayedDocVersion=*/8,
       /*hasCachedPresentation=*/true, /*rasterViewportSettled=*/false,
       /*needsOverviewInfill=*/false, /*pendingSelectedLayerRasterization=*/false));
-  EXPECT_FALSE(ShouldDeferSelectedViewportRefresh(
-      selectedEntity, /*hasActiveDrag=*/false, /*currentVersion=*/8, /*displayedDocVersion=*/8,
+  EXPECT_FALSE(ShouldDeferViewportRefresh(
+      /*hasActiveDrag=*/false, /*currentVersion=*/8, /*displayedDocVersion=*/8,
       /*hasCachedPresentation=*/true, /*rasterViewportSettled=*/false,
       /*needsOverviewInfill=*/false, /*pendingSelectedLayerRasterization=*/true))
       << "A style/fill edit marks the selected layer pixels stale; the coordinator must request "
@@ -312,31 +310,25 @@ TEST(RenderCoordinatorPolicyTest, PendingSelectedLayerRasterizationBypassesViewp
          "viewport.";
 }
 
-TEST(RenderCoordinatorPolicyTest, SelectedViewportRefreshDeferRequiresEveryPredicate) {
-  const Entity selectedEntity = static_cast<Entity>(7);
-
-  EXPECT_FALSE(ShouldDeferSelectedViewportRefresh(
-      entt::null, /*hasActiveDrag=*/false, /*currentVersion=*/8, /*displayedDocVersion=*/8,
+TEST(RenderCoordinatorPolicyTest, ViewportRefreshDeferRequiresEveryPredicate) {
+  EXPECT_FALSE(ShouldDeferViewportRefresh(
+      /*hasActiveDrag=*/true, /*currentVersion=*/8, /*displayedDocVersion=*/8,
       /*hasCachedPresentation=*/true, /*rasterViewportSettled=*/false,
       /*needsOverviewInfill=*/false, /*pendingSelectedLayerRasterization=*/false));
-  EXPECT_FALSE(ShouldDeferSelectedViewportRefresh(
-      selectedEntity, /*hasActiveDrag=*/true, /*currentVersion=*/8, /*displayedDocVersion=*/8,
+  EXPECT_FALSE(ShouldDeferViewportRefresh(
+      /*hasActiveDrag=*/false, /*currentVersion=*/9, /*displayedDocVersion=*/8,
       /*hasCachedPresentation=*/true, /*rasterViewportSettled=*/false,
       /*needsOverviewInfill=*/false, /*pendingSelectedLayerRasterization=*/false));
-  EXPECT_FALSE(ShouldDeferSelectedViewportRefresh(
-      selectedEntity, /*hasActiveDrag=*/false, /*currentVersion=*/9, /*displayedDocVersion=*/8,
-      /*hasCachedPresentation=*/true, /*rasterViewportSettled=*/false,
-      /*needsOverviewInfill=*/false, /*pendingSelectedLayerRasterization=*/false));
-  EXPECT_FALSE(ShouldDeferSelectedViewportRefresh(
-      selectedEntity, /*hasActiveDrag=*/false, /*currentVersion=*/8, /*displayedDocVersion=*/8,
+  EXPECT_FALSE(ShouldDeferViewportRefresh(
+      /*hasActiveDrag=*/false, /*currentVersion=*/8, /*displayedDocVersion=*/8,
       /*hasCachedPresentation=*/false, /*rasterViewportSettled=*/false,
       /*needsOverviewInfill=*/false, /*pendingSelectedLayerRasterization=*/false));
-  EXPECT_FALSE(ShouldDeferSelectedViewportRefresh(
-      selectedEntity, /*hasActiveDrag=*/false, /*currentVersion=*/8, /*displayedDocVersion=*/8,
+  EXPECT_FALSE(ShouldDeferViewportRefresh(
+      /*hasActiveDrag=*/false, /*currentVersion=*/8, /*displayedDocVersion=*/8,
       /*hasCachedPresentation=*/true, /*rasterViewportSettled=*/true,
       /*needsOverviewInfill=*/false, /*pendingSelectedLayerRasterization=*/false));
-  EXPECT_FALSE(ShouldDeferSelectedViewportRefresh(
-      selectedEntity, /*hasActiveDrag=*/false, /*currentVersion=*/8, /*displayedDocVersion=*/8,
+  EXPECT_FALSE(ShouldDeferViewportRefresh(
+      /*hasActiveDrag=*/false, /*currentVersion=*/8, /*displayedDocVersion=*/8,
       /*hasCachedPresentation=*/true, /*rasterViewportSettled=*/false,
       /*needsOverviewInfill=*/true, /*pendingSelectedLayerRasterization=*/false));
 }
@@ -1827,6 +1819,185 @@ TEST(RenderCoordinatorTest, HiDpiRasterRefreshKeepsTheSelectedLayerPromoted) {
   EXPECT_THAT(rebuilt->dragPreview->interactionKind,
               testing::Eq(svg::compositor::InteractionHint::Selection));
   completeRender();
+}
+
+/// Moves the camera over a document without a selection, and counts the renders that this causes.
+/// The scheduling clock is the test's own, so the host's speed cannot change a count.
+class UnselectedCameraTest : public testing::Test {
+protected:
+  static constexpr std::chrono::milliseconds kSettleDelay =
+      RenderCoordinatorTestAccess::kCanvasSizeCommitDelay;
+
+  void SetUp() override {
+    ASSERT_THAT(app_.loadFromString(kTwoRectSvg), testing::IsTrue());
+    RenderCoordinatorTestAccess::useFakeSchedulingClock(coordinator_);
+    viewport_ = MakeViewport(app_);
+    ASSERT_THAT(requestRender(), testing::IsTrue());
+    ASSERT_THAT(finishRender(), testing::IsTrue());
+    ASSERT_THAT(requestRender(), testing::IsFalse()) << "The opened document is up to date.";
+    ASSERT_THAT(coordinator_.hasPendingViewportSettle(), testing::IsFalse())
+        << "Opening a document is not a zoom.";
+  }
+
+  static void advance(std::chrono::milliseconds step) {
+    RenderCoordinatorTestAccess::advanceFakeSchedulingClock(step);
+  }
+
+  void zoomBy(double factor) {
+    viewport_.zoomAround(viewport_.zoom * factor, viewport_.paneCenter());
+  }
+
+  /// Asks for a render as the editor does at the end of a frame.
+  /// @return Whether a render was posted.
+  bool requestRender() {
+    return coordinator_.maybeRequestRender(app_, selectTool_, viewport_, /*textures=*/nullptr);
+  }
+
+  /// Waits for the worker and records its result as presented. This suite has no GPU context, so it
+  /// notes the cached textures instead of uploading them.
+  /// @return Whether a render finished.
+  bool finishRender() {
+    EXPECT_THAT(tests::WaitForNoRenderInFlight(coordinator_.renderWorker()), testing::IsTrue());
+    const std::optional<RenderResult> result = coordinator_.renderWorker().pollResult();
+    if (!result.has_value()) {
+      return false;
+    }
+    RenderCoordinatorTestAccess::noteRenderCompleted(coordinator_, result->version,
+                                                     result->rasterViewport);
+    RenderCoordinatorTestAccess::noteDisplayedVersion(coordinator_, result->version);
+    coordinator_.compositedPresentation().noteCachedTextures(kNullEntity, result->version,
+                                                             result->rasterViewport.outputSizePx);
+    renderedScale_ = result->rasterViewport.outputFromDocument.data[0];
+    return true;
+  }
+
+  /// Runs the end of one frame.
+  /// @return Number of renders that finished in it.
+  int finishedRendersInFrame() {
+    requestRender();
+    return finishRender() ? 1 : 0;
+  }
+
+  std::uint64_t postedRenders() const {
+    return coordinator_.lastFrameCostBreakdown().renderRequestsPosted;
+  }
+
+  EditorApp app_;
+  RenderCoordinator coordinator_;
+  SelectTool selectTool_;
+  ViewportState viewport_;
+  /// Output pixels per document unit of the last finished render.
+  double renderedScale_ = 0.0;
+};
+
+TEST_F(UnselectedCameraTest, ContinuousZoomRendersOnceAfterItEnds) {
+  constexpr int kZoomSteps = 12;
+  const std::uint64_t postedBefore = postedRenders();
+  std::vector<int> finishedPerStep;
+  for (int step = 0; step < kZoomSteps; ++step) {
+    advance(std::chrono::milliseconds(16));
+    zoomBy(1.1);
+    finishedPerStep.push_back(finishedRendersInFrame());
+  }
+
+  EXPECT_THAT(finishedPerStep, testing::Each(testing::Eq(0)))
+      << "While the zoom goes on, the frames scale the tiles that are already there.";
+  EXPECT_THAT(postedRenders() - postedBefore, testing::Eq(0u));
+  EXPECT_THAT(
+      coordinator_.nextViewportSettleWakeSeconds(),
+      testing::Optional(testing::FloatEq(std::chrono::duration<float>(kSettleDelay).count())))
+      << "An idle editor must wake up for the last render without more input.";
+
+  advance(kSettleDelay - std::chrono::milliseconds(1));
+  EXPECT_THAT(finishedRendersInFrame(), testing::Eq(0));
+  advance(std::chrono::milliseconds(1));
+  EXPECT_THAT(finishedRendersInFrame(), testing::Eq(1));
+  EXPECT_THAT(postedRenders() - postedBefore, testing::Eq(1u));
+  EXPECT_THAT(renderedScale_, testing::DoubleEq(viewport_.devicePixelsPerDocUnit()));
+
+  EXPECT_THAT(finishedRendersInFrame(), testing::Eq(0));
+  EXPECT_THAT(coordinator_.hasPendingViewportSettle(), testing::IsFalse());
+}
+
+TEST_F(UnselectedCameraTest, SingleZoomStepRendersAfterTheWait) {
+  zoomBy(1.5);
+  EXPECT_THAT(finishedRendersInFrame(), testing::Eq(0));
+
+  advance(kSettleDelay);
+  EXPECT_THAT(coordinator_.nextViewportSettleWakeSeconds(), testing::Optional(testing::Eq(0.0f)));
+  EXPECT_THAT(finishedRendersInFrame(), testing::Eq(1));
+  EXPECT_THAT(renderedScale_, testing::DoubleEq(viewport_.devicePixelsPerDocUnit()));
+}
+
+TEST_F(UnselectedCameraTest, SlowZoomRendersEachStep) {
+  for (int step = 0; step < 4; ++step) {
+    SCOPED_TRACE(testing::Message() << "step " << step);
+    zoomBy(1.2);
+    int finished = finishedRendersInFrame();
+    advance(kSettleDelay);
+    finished += finishedRendersInFrame();
+    EXPECT_THAT(finished, testing::Eq(1));
+    EXPECT_THAT(renderedScale_, testing::DoubleEq(viewport_.devicePixelsPerDocUnit()));
+    advance(std::chrono::milliseconds(30));
+  }
+}
+
+TEST_F(UnselectedCameraTest, ZoomThatEndsDuringARenderStillGetsItsOwnRender) {
+  // The editor asks again once the worker is done. Other callers may ask while it is busy.
+  RenderWorker& worker = coordinator_.renderWorker();
+  for (const bool asksWhileBusy : {false, true}) {
+    SCOPED_TRACE(asksWhileBusy ? "asks while busy" : "asks after the render");
+    // Hold the next render until the zoom has gone on, and before it locks the document. A request
+    // reads the size of the document, so it would wait for a render that holds the lock.
+    worker.setReplayDocumentAccessBlockedForTesting(true);
+    zoomBy(1.2);
+    requestRender();
+    advance(kSettleDelay);
+    requestRender();
+    ASSERT_THAT(worker.isBusy(), testing::IsTrue());
+
+    zoomBy(1.2);
+    if (asksWhileBusy) {
+      EXPECT_THAT(requestRender(), testing::IsFalse());
+    }
+    worker.setReplayDocumentAccessBlockedForTesting(false);
+    finishRender();
+    EXPECT_THAT(finishedRendersInFrame(), testing::Eq(0));
+
+    advance(kSettleDelay);
+    EXPECT_THAT(finishedRendersInFrame(), testing::Eq(1));
+    EXPECT_THAT(renderedScale_, testing::DoubleEq(viewport_.devicePixelsPerDocUnit()));
+  }
+}
+
+TEST_F(UnselectedCameraTest, EditDuringTheWaitRendersAtOnce) {
+  zoomBy(1.5);
+  ASSERT_THAT(finishedRendersInFrame(), testing::Eq(0));
+
+  app_.applyMutation(
+      EditorCommand::SetAttributeCommand(QuerySelector(app_, "#r1"), "fill", "green"));
+  ASSERT_THAT(app_.flushFrame(), testing::IsTrue());
+  EXPECT_THAT(finishedRendersInFrame(), testing::Eq(1));
+  EXPECT_THAT(renderedScale_, testing::DoubleEq(viewport_.devicePixelsPerDocUnit()));
+}
+
+// A pan of a magnified document brings new artwork into the view, so it does not wait.
+TEST_F(UnselectedCameraTest, PanRendersEachStepAndDoesNotExtendTheZoomWait) {
+  zoomBy(8.0);
+  ASSERT_THAT(viewport_.rasterViewport().viewportBounded, testing::IsTrue());
+  EXPECT_THAT(finishedRendersInFrame(), testing::Eq(0));
+  advance(kSettleDelay / 2);
+  viewport_.panBy(Vector2d(-10.0, 0.0));
+  EXPECT_THAT(finishedRendersInFrame(), testing::Eq(0));
+  advance(kSettleDelay / 2);
+  EXPECT_THAT(finishedRendersInFrame(), testing::Eq(1));
+
+  for (int step = 0; step < 3; ++step) {
+    SCOPED_TRACE(testing::Message() << "pan step " << step);
+    advance(std::chrono::milliseconds(16));
+    viewport_.panBy(Vector2d(-10.0, 0.0));
+    EXPECT_THAT(finishedRendersInFrame(), testing::Eq(1));
+  }
 }
 
 // Pixel capture follows camera identity without scheduling a document-layout mutation.

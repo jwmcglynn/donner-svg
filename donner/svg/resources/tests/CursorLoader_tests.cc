@@ -414,5 +414,51 @@ TEST(CursorLoaderTest, OversizedEncodedResponsesExhaustAggregateTotalBudget) {
   EXPECT_THAT(external.requests(), ElementsAre("big-1.gif", "big-2.gif", "big-3.gif"));
 }
 
+TEST(CursorLoaderTest, DamagedCursorSpendingExactBudgetLeavesNoBudgetForFallback) {
+  constexpr int kDamagedWidth = 16;
+  constexpr int kDamagedHeight = 16;
+  constexpr size_t kDamagedDecodedBytes =
+      static_cast<size_t>(kDamagedWidth) * static_cast<size_t>(kDamagedHeight) * 4u;
+  const std::vector<uint8_t> damaged = MakePngHeaderOnly(kDamagedWidth, kDamagedHeight);
+  const std::vector<uint8_t> good = MakeSolidGif(2, 2);
+  // Ensure the decoded charge alone would pay for the fallback if it were refunded.
+  ASSERT_THAT(kDamagedDecodedBytes, testing::Gt(good.size() + 2u * 2u * 4u));
+
+  Cursor cursor;
+  cursor.images.push_back(CursorImage{.url = RcString("damaged.png")});
+  cursor.images.push_back(CursorImage{.url = RcString("good.gif")});
+  cursor.fallback = CursorType::Wait;
+
+  {
+    MapResourceLoader external({{"damaged.png", damaged}, {"good.gif", good}});
+    CursorLoaderOptions options;
+    options.maximumTotalBytes = damaged.size() + kDamagedDecodedBytes;
+    CursorLoader loader(external, options);
+
+    const ResolvedCursor resolved = loader.resolve(cursor);
+    EXPECT_THAT(resolved, ResolvedCursorFallbackOnly(CursorType::Wait, PlatformCursor::Wait))
+        << "input=damaged.png exactBudget=" << options.maximumTotalBytes
+        << " (encoded=" << damaged.size() << ", decoded=" << kDamagedDecodedBytes << ")";
+    EXPECT_THAT(external.requests(), ElementsAre("damaged.png"))
+        << "input=damaged.png exactBudget=" << options.maximumTotalBytes
+        << " must not fetch fallback good.gif";
+  }
+
+  {
+    MapResourceLoader external({{"damaged.png", damaged}, {"good.gif", good}});
+    CursorLoaderOptions options;
+    options.maximumTotalBytes = damaged.size() + kDamagedDecodedBytes + 1u;
+    CursorLoader loader(external, options);
+
+    const ResolvedCursor resolved = loader.resolve(cursor);
+    EXPECT_THAT(resolved, ResolvedCursorFallbackOnly(CursorType::Wait, PlatformCursor::Wait))
+        << "input=damaged.png budgetPlusOne=" << options.maximumTotalBytes
+        << " (encoded=" << damaged.size() << ", decoded=" << kDamagedDecodedBytes << ")";
+    EXPECT_THAT(external.requests(), ElementsAre("damaged.png", "good.gif"))
+        << "input=damaged.png budgetPlusOne=" << options.maximumTotalBytes
+        << " leaves 1 byte so fallback good.gif is attempted and rejected";
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg

@@ -52,6 +52,17 @@ enum class RectMatch {
 void ForgetMissingFallbackFontReport(Registry& registry);
 
 /**
+ * Add the warnings of a repeated preparation to a sink, without those that an earlier one gave.
+ *
+ * @param warnings Warnings of the preparation. Create this sink with \ref
+ *   ParseWarningSink::remainingAllowance for \p reported.
+ * @param reported Warnings of the earlier preparations. Receives the new ones.
+ * @param destination Receives the new warnings.
+ */
+void MergeNewWarnings(const ParseWarningSink& warnings, std::vector<ParseDiagnostic>& reported,
+                      ParseWarningSink& destination);
+
+/**
  * Whether \p entity is a same-document `<use>` left unexpanded because it sits in a `<defs>`
  * reached only through `<g>` ancestors. Inside an external use's instance, the walk stops at the
  * installed instance root, so a definition use is expanded while that instance presents it.
@@ -404,9 +415,17 @@ public:
   /**
    * Create a shadow tree for an feImage fragment reference, allowing elements inside `<defs>`
    * to be rendered offscreen.
+   *
+   * @param hostEntity Element with the filter.
+   * @param targetEntity Element that the `<feImage>` refers to.
+   * @param verbose If true, enable verbose logging.
+   * @param reserveRebuild Called before the copy is built, with the number of entities of the copy
+   *   that was destroyed for it, patterns inside it included, or zero. If it returns false, nothing
+   *   is built.
    */
-  std::optional<FeImageSubtreeResult> createFeImageShadowTree(Entity hostEntity,
-                                                              Entity targetEntity, bool verbose);
+  std::optional<FeImageSubtreeResult> createFeImageShadowTree(
+      Entity hostEntity, Entity targetEntity, bool verbose,
+      const std::function<bool(std::size_t)>& reserveRebuild = {});
 
   /// How many masks, markers and patterns can contain each other.
   static constexpr std::size_t kMaximumOffscreenReferenceDepth = 64;
@@ -448,6 +467,15 @@ public:
   void clearIsolatedTarget();
 
 private:
+  /**
+   * Bring the render tree up to date once, without the files of paint that the resource loader has
+   * to load first. The parameters and the result are those of
+   * \ref instantiateRenderTreeInterruptibly.
+   */
+  [[nodiscard]] bool updateRenderTree(bool verbose, ParseWarningSink& warningSink,
+                                      const std::function<bool()>& shouldCancel,
+                                      const StylePassScheduler& scheduler);
+
   /**
    * Bring the computed components up to date without the full rebuild when the frame's dirty set
    * only moves content, changes its compositing, or retargets external `<use>` elements; see

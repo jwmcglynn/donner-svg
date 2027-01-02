@@ -3,11 +3,11 @@
 ///
 /// `CommandQueue` is the per-frame queued-command seam described in
 /// \ref EditorArchitecture. It accumulates canvas, tool, application, and
-/// full-document-replacement commands on the UI thread and coalesces them at
-/// flush time. Incremental source-pane edits use
+/// full-document-replacement commands on the UI thread and coalesces them.
+/// Incremental source-pane edits use
 /// `AsyncSVGDocument::applySourceEdit()` instead of this queue.
 ///
-/// Coalescing rules (applied in `flush()`):
+/// Coalescing rules (rule 3 is applied in `push()`, the others in `flush()`):
 ///
 /// 1. `ReplaceDocument` is exclusive: it drops every command queued before
 ///    it (their entity references would be invalidated by the re-parse).
@@ -18,11 +18,15 @@
 ///    most recent transform. A drag that produces 60 mouse-move
 ///    `SetTransform` commands per second flushes as a single
 ///    `setTransform()` call.
-/// 3. `InsertElement` and `DeleteElement` are structural and are never
+/// 3. `SetAttribute` collapses in the same way, by element and qualified
+///    attribute name, up to a removal of the attribute. This happens as soon as
+///    a command is pushed: a value can be as long as the document, and a slow
+///    render can hold the flush back for many mouse-moves.
+/// 4. `InsertElement` and `DeleteElement` are structural and are never
 ///    coalesced.
-/// 4. No reordering across commands targeting different entities.
+/// 5. No reordering across commands targeting different entities.
 ///    Coalescing only collapses redundant writes.
-/// 5. Commands on both sides of a `split()` are not coalesced, so that the
+/// 6. Commands on both sides of a `split()` are not coalesced, so that the
 ///    changes of an undo step stay apart from those of the next one.
 ///
 /// The queue is **UI-thread-only**. The render thread reads the shared live
@@ -31,10 +35,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <vector>
 
+#include "donner/base/EcsRegistry.h"
 #include "donner/editor/EditorCommand.h"
 
 namespace donner::editor {
@@ -61,10 +68,11 @@ public:
     std::vector<Split> splits;
   };
 
-  /// Push a command onto the queue. UI thread only.
-  void push(EditorCommand command) { pending_.push_back(std::move(command)); }
+  /// Push a command onto the queue. UI thread only. A `SetAttribute` command replaces the queued
+  /// one for the same attribute.
+  void push(EditorCommand command);
 
-  /// Position behind the last command. It counts every command that was ever pushed, except those
+  /// Position behind the last command. It counts every command that was ever queued, except those
   /// that \ref dropFrom took back.
   [[nodiscard]] std::uint64_t endPosition() const { return firstPosition_ + pending_.size(); }
 
@@ -93,8 +101,8 @@ public:
   /// frame-skip optimizations (no need to re-render if nothing changed).
   [[nodiscard]] bool empty() const { return pending_.empty(); }
 
-  /// Number of un-coalesced commands currently pending. Coalescing happens
-  /// at `flush()` time, so this is the *raw* count, not the effective count.
+  /// Number of commands currently pending. `flush()` coalesces further, so this
+  /// is not the effective count.
   [[nodiscard]] std::size_t size() const { return pending_.size(); }
 
   /// Drop everything pending without applying. Useful for tests and for the
@@ -102,7 +110,13 @@ public:
   void clear() { dropFrom(0); }
 
 private:
+  /// Element, namespace prefix and name of an attribute.
+  using AttributeKey = std::tuple<Entity, std::string, std::string>;
+
   std::deque<EditorCommand> pending_;
+  /// Index in \ref pending_ of the `SetAttribute` command that a later one for the same attribute
+  /// replaces.
+  std::map<AttributeKey, std::size_t> replaceableAttributes_;
   /// Position of the first pending command.
   std::uint64_t firstPosition_ = 0;
   /// Positions of the splits that are not flushed yet, in order.

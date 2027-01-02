@@ -228,6 +228,10 @@ per-encoder arenas. Nothing uses a uniform ring or dynamic offsets.
   `non-scaling-stroke`, the host transform of the centerline. One style keeps at most
   `kStrokeVariantsPerStyle` (2) outlines, so zooming through scale buckets replaces that style's
   own least recently used outline.
+- **Stroke tiles.** A stroke outline that is too large for one encode is divided into tiles. Each
+  stroke variant keeps two sets of tiles, keyed by the transform from the outline to the target, the
+  target size and the encoder limits (exact match), so zooming or panning makes new tiles. Text
+  strokes do not keep their tiles.
 - **Invalidation.** `RendererGeode::Impl::onComputedPathChanged`, connected to `on_update` and
   `on_destroy` of `ComputedPathComponent`, removes both this component and
   `GeodeResidentPathComponent`. `ShapeSystem` keeps the existing `ComputedPathComponent` when the
@@ -239,7 +243,9 @@ per-encoder arenas. Nothing uses a uniform ring or dynamic offsets.
   uses a per-frame encode or outline and the cache is unchanged.
 - **Accounting.** Each variant charges its retained bytes (encode capacities, and for a stroke the
   outline, the dash key and the variant itself) to the cache budget; a replacement takes over the
-  replaced variant's charge.
+  replaced variant's charge. Stroke tiles are charged too, but only while half of the document's
+  cache limit and half of the family's cache share stay free. Tiles that are refused are drawn and
+  dropped, and do not stop the caching of other paths.
 
 ### Resident slots {#GeodePerformanceResidentSlots}
 

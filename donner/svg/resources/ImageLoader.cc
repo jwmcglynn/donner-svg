@@ -575,6 +575,43 @@ bool IsLottieResource(std::string_view uri, std::string_view mimeType,
 }
 #endif
 
+/// Wraps \p inner so an admitted decode records its RGBA byte count in \p admittedBytes.
+ImageLoader::DecodedImageAdmission TrackAdmittedDecodedBytes(
+    const ImageLoader::DecodedImageAdmission& inner, size_t& admittedBytes) {
+  return [&inner, &admittedBytes](size_t bytes) {
+    if (inner && !inner(bytes)) {
+      return false;
+    }
+    admittedBytes = bytes;
+    return true;
+  };
+}
+
+/// Applies the byte charge of a raster decode attempt to \p remainingResourceBytes.
+void ChargeRasterDecodeOutcome(size_t* remainingResourceBytes,
+                               const std::variant<ImageResource, UrlLoaderError>& rasterResult,
+                               size_t admittedBytes, bool decodedImageAdmissionRefused) {
+  if (remainingResourceBytes == nullptr) {
+    return;
+  }
+  if (const auto* image = std::get_if<ImageResource>(&rasterResult)) {
+    // INVARIANT: LoadImage checked the image size against *remainingResourceBytes, so this
+    // subtraction cannot wrap around.
+    *remainingResourceBytes -= image->data.size();
+    return;
+  }
+  const UrlLoaderError error = std::get<UrlLoaderError>(rasterResult);
+  if (error == UrlLoaderError::ResourceTooLarge && !decodedImageAdmissionRefused) {
+    *remainingResourceBytes = 0;
+    return;
+  }
+  if (admittedBytes > 0) {
+    // INVARIANT: LoadImage checked the admitted size against *remainingResourceBytes before
+    // invoking the admission callback, so this subtraction cannot wrap around.
+    *remainingResourceBytes -= admittedBytes;
+  }
+}
+
 }  // namespace
 
 bool IsSvgResult(const UrlLoader::Result& urlResult) {
@@ -603,25 +640,18 @@ ImageLoader::Result ImageLoader::fromUri(std::string_view uri) {
   const size_t remainingDecodedBytes =
       remainingResourceBytes_ != nullptr ? *remainingResourceBytes_ : maximumDecodedImageSize_;
   const size_t decodedLimit = std::min(maximumDecodedImageSize_, remainingDecodedBytes);
+  size_t admittedBytes = 0;
+  const DecodedImageAdmission trackingAdmission =
+      TrackAdmittedDecodedBytes(decodedImageAdmission_, admittedBytes);
   auto rasterResult =
-      LoadImage(urlResult.mimeType, std::move(urlResult.data), decodedLimit, decodedImageAdmission_,
+      LoadImage(urlResult.mimeType, std::move(urlResult.data), decodedLimit, trackingAdmission,
                 animationAdmission_, decodedImageAdmissionRefused_);
-  if (std::holds_alternative<UrlLoaderError>(rasterResult)) {
-    const UrlLoaderError error = std::get<UrlLoaderError>(rasterResult);
-    if (error == UrlLoaderError::ResourceTooLarge && remainingResourceBytes_ != nullptr &&
-        !decodedImageAdmissionRefused_) {
-      *remainingResourceBytes_ = 0;
-    }
-    return error;
+  ChargeRasterDecodeOutcome(remainingResourceBytes_, rasterResult, admittedBytes,
+                            decodedImageAdmissionRefused_);
+  if (const auto* error = std::get_if<UrlLoaderError>(&rasterResult)) {
+    return *error;
   }
-
-  ImageResource result = std::get<ImageResource>(std::move(rasterResult));
-  if (remainingResourceBytes_ != nullptr) {
-    // INVARIANT: LoadImage must check the size against this budget, or the subtraction wraps
-    // around.
-    *remainingResourceBytes_ -= result.data.size();
-  }
-  return result;
+  return std::get<ImageResource>(std::move(rasterResult));
 }
 
 }  // namespace donner::svg

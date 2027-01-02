@@ -237,20 +237,20 @@ configuration- or platform-incompatible targets skipped by Bazel. The explicit
 seven existing wall-clock-sensitive cases are skipped inside the async renderer suite and belong
 to the manual `//donner/editor/tests:async_renderer_wallclock_tests` target. In the browser, the
 Editor WASM workflow's chromium-default lane runs `browser-presentation-regression.spec.ts` in
-headed Chromium against the production package, including all four eyedropper journeys, the
-document-only alpha and the active-paint journeys; the spec declares its Firefox and WebKit
-skips. The pull request records the current hosted CI and review outcome.
+headed Chromium against the production package, including the toolbar, cancellation, source-focus
+and document-only alpha journeys; the spec declares its Firefox and WebKit skips. The pull request
+records the current hosted CI and review outcome.
 
 `//donner/editor/tests:editor_shell_tests` and
-`//donner/editor/tests:tool_descriptor_tests` cover tool routing, active-paint selection,
-cancellation, selected-style undo, and keyboard ownership. `//donner/editor/tests:text_tool_tests`
-covers new "SVG" text inheriting a translucent sampled fill.
+`//donner/editor/tests:tool_descriptor_tests` cover tool routing, active-paint selection, sampling
+into Stroke and Fill around None, cancellation, selected-style undo, and keyboard ownership.
+`//donner/editor/tests:text_tool_tests` covers new "SVG" text inheriting a translucent sampled fill.
 `//donner/editor/tests:render_coordinator_tests` covers idle and cancelled capture recovery and
 canvas-commit freshness; `//donner/editor/tests:document_pixel_sampler_tests` covers checked
 mapping, bitmap bounds, and alpha conversion. `browser-presentation-regression.spec.ts`, which
 the Editor WASM workflow's chromium-default lane runs in Chromium, covers the real toolbar and
-shortcut journey, active Stroke/Fill routing, cancellation, translucent alpha, visible loupe, and
-absence of opt-in state on an ordinary URL.
+shortcut journey, cancellation, translucent alpha, visible loupe, and absence of opt-in state on
+an ordinary URL.
 
 Native sampler cases check pre-checkerboard RGBA and bitmap mapping directly. Browser cases compare
 opaque showcase text RGB with a presented pixel and check a known translucent SVG fixture against

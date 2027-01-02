@@ -11,6 +11,7 @@
 #include "donner/css/Declaration.h"
 #include "donner/css/Specificity.h"
 #include "donner/svg/ElementType.h"
+#include "donner/svg/core/LineHeight.h"
 #include "donner/svg/properties/Property.h"
 
 namespace donner::svg::parser {
@@ -202,6 +203,16 @@ ParseResult<std::optional<Lengthd>> ParseLengthPercentageOrAuto(
  */
 ParseResult<std::optional<Lengthd>> ParseNonNegativeLengthOrAuto(
     const PropertyParseFnParams& params);
+
+/**
+ * Parse a CSS math function as a `line-height`: a length or percentage, or a number such as
+ * `calc(1 + 1)`.
+ *
+ * @param component A single component value whose root is a CSS math function.
+ * @param minClamp Minimum of the result: 0 for a value of the property, and minus infinity for an
+ *   offset that an animation adds to it.
+ */
+ParseResult<LineHeight> ParseLineHeightMath(const css::ComponentValue& component, double minClamp);
 
 /**
  * Parse an `<alpha-value>`, defined by CSS Color:
