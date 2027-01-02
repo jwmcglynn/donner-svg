@@ -557,8 +557,8 @@ TEST(RenderCoordinatorTest, ContinuousUnselectedZoomPresentsOneNewRasterAfterItE
   ASSERT_TRUE(renderFrame());
   EXPECT_EQ(coordinator.lastFrameCostBreakdown().renderRequestsPosted - postedBefore, 1u);
   EXPECT_NE(presentedCaptureId(), openedCaptureId);
-  EXPECT_EQ(textures.coverageDiagnostics().activeOutputSizePx,
-            viewport.rasterViewport().outputSizePx);
+  EXPECT_THAT(textures.coverageDiagnostics().activeOutputSizePx,
+              testing::Eq(viewport.rasterViewport().outputSizePx));
   EXPECT_FALSE(coordinator.hasPendingViewportSettle());
 }
 
