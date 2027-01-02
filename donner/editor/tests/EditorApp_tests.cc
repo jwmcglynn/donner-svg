@@ -2504,6 +2504,23 @@ TEST(EditorAppTest, HitTestRectFindsAllIntersectingElements) {
   EXPECT_THAT(ElementIds(edgeHits), ::testing::ElementsAre("r1"));
 }
 
+/// @test A marquee selects a closed path that fills a part of it, also if many edges of the path
+/// cross each other.
+TEST(EditorAppTest, MarqueeSelectsAPathWithManyCrossingLines) {
+  std::string path = "M0 0";
+  for (int i = 1; i <= 129; ++i) {
+    path += " L" + std::to_string(i * 41 % 101) + " " + std::to_string(i * 66 % 97);
+  }
+  EditorApp app;
+  ASSERT_THAT(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200"
+      height="200"><path id="path" d=")svg" +
+                                 path + R"svg(Z"/></svg>)svg"),
+              testing::IsTrue());
+  EXPECT_THAT(ElementIds(app.hitTestRect(Box2d::FromXYWH(10, 90, 2, 2))),
+              testing::ElementsAre("path"));
+  EXPECT_THAT(app.hitTestRect(Box2d::FromXYWH(120, 90, 2, 2)), testing::IsEmpty());
+}
+
 TEST(EditorAppTest, MiterMarqueeIncludesTheTip) {
   EditorApp app;
   ASSERT_THAT(app.loadFromString(R"svg(

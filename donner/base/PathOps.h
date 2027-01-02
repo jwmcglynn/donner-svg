@@ -70,10 +70,63 @@ struct PathBooleanResult {
 PathBooleanResult ApplyPathBoolean(PathBooleanOp op, std::span<const PathBooleanInput> inputs,
                                    const PathBooleanOptions& options = {});
 
-/// Whether a filled path touches a rectangle in the target space. A rectangle entirely inside
-/// the fill selects the path only when the path boundary enters it.
+/// Limits the work of several path tests together, such as all tests of one query. Each of them
+/// also has its own limits.
+class PathWorkBudget {
+public:
+  /// Work of one query that compares many paths with a rectangle. This takes about half a second.
+  static constexpr std::size_t kMaximumRectQueryWork = 100'000'000;
+
+  /// Constructor.
+  /// @param maximumWork Work of all tests. One unit is about as much as comparing a point with one
+  ///   line of a path.
+  explicit PathWorkBudget(std::size_t maximumWork = kMaximumRectQueryWork)
+      : remaining_(maximumWork) {}
+
+  /// Charge \p work before it is done.
+  /// @return False if less than that is left. Then nothing is charged.
+  [[nodiscard]] bool spend(std::size_t work) {
+    if (work > remaining_) {
+      return false;
+    }
+    remaining_ -= work;
+    return true;
+  }
+
+  /// Work that is left.
+  [[nodiscard]] std::size_t remaining() const { return remaining_; }
+
+private:
+  std::size_t remaining_;
+};
+
+/**
+ * Whether a filled path touches a rectangle in the target space. A rectangle entirely inside the
+ * fill selects the path only when the path boundary enters it.
+ *
+ * If the path exceeds the complexity caps or \p queryBudget, \ref AnySegmentMayTouchRect decides.
+ * Then the answer can be true for a path that only comes near the rectangle.
+ *
+ * @param path Path to fill. Open contours are closed, as for filling.
+ * @param fillRule Fill rule for \p path.
+ * @param targetFromPath Transform into the space of \p rect.
+ * @param rect Rectangle to test.
+ * @param queryBudget Work that is left for the query this call belongs to, or null.
+ */
 bool FilledPathIntersectsRect(const Path& path, FillRule fillRule,
-                              const Transform2d& targetFromPath, const Box2d& rect);
+                              const Transform2d& targetFromPath, const Box2d& rect,
+                              PathWorkBudget* queryBudget = nullptr);
+
+/**
+ * Whether any segment of a path may touch a rectangle, including the lines that close open contours
+ * for filling. A curve is judged by its bounds. The time grows only linearly with the number of
+ * segments.
+ *
+ * @param path Path to test.
+ * @param targetFromPath Transform into the space of \p rect.
+ * @param rect Rectangle to test.
+ */
+bool AnySegmentMayTouchRect(const Path& path, const Transform2d& targetFromPath, const Box2d& rect);
 
 /// The area that a path fills inside a rectangle, see \ref FindFilledArea.
 struct FilledArea {
@@ -94,10 +147,13 @@ struct FilledArea {
  * @param rect Rectangle to look inside. It needs a width and a height.
  * @param maxIntersections Maximum intersections of segments. More are too complex. A lower value
  *   also shortens the search, which is long for two curves that are almost the same.
+ * @param queryBudget Work that is left for the query this call belongs to, or null. A path that
+ * needs more is too complex.
  */
 FilledArea FindFilledArea(const Path& path, FillRule fillRule, const Transform2d& targetFromPath,
                           const Box2d& rect,
-                          std::size_t maxIntersections = PathBooleanOptions().maxIntersections);
+                          std::size_t maxIntersections = PathBooleanOptions().maxIntersections,
+                          PathWorkBudget* queryBudget = nullptr);
 
 /// Which side of the border of a rectangle to look at.
 enum class RectSide : std::uint8_t {
@@ -114,9 +170,10 @@ enum class RectSide : std::uint8_t {
  * @param targetFromPath Transform into the space of \p rect.
  * @param rect Rectangle to compare with.
  * @param side Side of its border to look at.
+ * @param queryBudget Work that is left for the query this call belongs to, or null.
  * @return True if there is such an area. False proves nothing.
  */
 bool SampledEdgeHasFill(const Path& path, FillRule fillRule, const Transform2d& targetFromPath,
-                        const Box2d& rect, RectSide side);
+                        const Box2d& rect, RectSide side, PathWorkBudget* queryBudget = nullptr);
 
 }  // namespace donner
