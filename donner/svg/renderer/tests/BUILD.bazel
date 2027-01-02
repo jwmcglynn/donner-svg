@@ -18,6 +18,11 @@ load(
     "renderer_backend_compatible_with",
 )
 
+exports_files(
+    ["BUILD.bazel"],
+    visibility = ["//build_defs:__pkg__"],
+)
+
 filegroup(
     name = "resvg_test_policy_sources",
     srcs = [
@@ -38,6 +43,7 @@ filegroup(
 
 donner_cc_test(
     name = "nested_svg_font_resources_tests_impl",
+    opens_gpu_device = True,
     # Compatible only in the full text tier, where it is backend-neutral.
     variant_neutral = "text_full",
     srcs = ["NestedSvgFontResources_tests.cc"],
@@ -600,6 +606,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "open_type_svg_glyph_renderer_tests_impl",
+    opens_gpu_device = True,
     srcs = ["OpenTypeSvgGlyphRenderer_tests.cc"],
     data = ["//third_party/resvg-test-suite:fonts"],
     tags = ["manual"],
@@ -877,6 +884,7 @@ donner_cc_test(
     deps = [
         ":renderer_test_backend",
         ":rgba_test_matchers",
+        "//donner/base:gtest_timeout_main",
         "//donner/base:threading_config",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg",
@@ -885,7 +893,6 @@ donner_cc_test(
         "//donner/svg/renderer:render_snapshot",
         "//donner/svg/renderer:renderer_driver",
         "//donner/svg/source:source_view",
-        "@com_google_gtest//:gtest_main",
     ] + select({
         "//donner/svg/renderer:renderer_backend_geode": [
             "//donner/svg/renderer/geode:geode_resource_budget",
@@ -911,12 +918,12 @@ donner_cc_test(
         "geode",
     ],
     deps = [
+        "//donner/base:gtest_timeout_main",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg",
         "//donner/svg/compositor",
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_driver",
-        "@com_google_gtest//:gtest_main",
     ] + select({
         "//donner/svg/renderer:renderer_backend_geode": [
             ":host_texture_test_utils",
@@ -957,6 +964,7 @@ donner_cc_test(
         "geode",
     ],
     deps = [
+        "//donner/base:gtest_timeout_main",
         "//donner/base/encoding:base64",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg",
@@ -966,7 +974,6 @@ donner_cc_test(
         "//donner/svg/source:source_view",
         "//donner/svg/renderer:gif_encoder",
         "//donner/svg/renderer:renderer_utils",
-        "@com_google_gtest//:gtest_main",
     ] + select({
         "//donner/svg/renderer:renderer_backend_geode": [
             ":host_texture_test_utils",
@@ -1179,7 +1186,6 @@ donner_cc_test(
         "//donner/svg/renderer:renderer_driver",
         "//donner/svg/renderer:renderer_tiny_skia",
         "//donner/svg/renderer:renderer_utils",
-        "//donner/svg/renderer/geode:test_gpu_wait_limit",
         "//donner/svg/renderer/tests:rgba_test_matchers",
         "//donner/svg/resources:font_manager",
         "//donner/svg/source:source_view",
@@ -1871,6 +1877,7 @@ donner_variant_cc_test(
 
 donner_cc_test(
     name = "bitmap_glyph_paint_order_tests_impl",
+    opens_gpu_device = True,
     srcs = ["BitmapGlyphPaintOrder_tests.cc"],
     data = ["//third_party/resvg-test-suite:fonts"],
     tags = ["manual"],
@@ -1915,6 +1922,7 @@ donner_variant_cc_test(
 
 donner_cc_test(
     name = "bitmap_glyph_clip_tests_impl",
+    opens_gpu_device = True,
     # Compatible only in the full text tier, where it is backend-neutral.
     variant_neutral = "text_full",
     srcs = ["BitmapGlyphClip_tests.cc"],
@@ -2051,6 +2059,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "vertical_text_path_precision_tests_impl",
+    opens_gpu_device = True,
     # Compatible only in the full text tier, where it is backend-neutral.
     variant_neutral = "text_full",
     srcs = ["VerticalTextPathPrecision_tests.cc"],
@@ -2098,6 +2107,7 @@ donner_variant_cc_test(
 
 donner_cc_test(
     name = "text_bidi_convergence_tests_impl",
+    opens_gpu_device = True,
     # Compatible only in the full text tier, where it is backend-neutral.
     variant_neutral = "text_full",
     srcs = ["TextBidiConvergence_tests.cc"],
@@ -2143,6 +2153,7 @@ donner_variant_cc_test(
 
 donner_cc_test(
     name = "mixed_vertical_text_convergence_tests_impl",
+    opens_gpu_device = True,
     # Compatible only in the full text tier, where it is backend-neutral.
     variant_neutral = "text_full",
     srcs = ["MixedVerticalTextConvergence_tests.cc"],
@@ -2275,6 +2286,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "text_path_geode_tests_impl",
+    opens_gpu_device = True,
     srcs = ["TextPathGeode_tests.cc"],
     data = [
         "//donner/svg/renderer/testdata",
@@ -2313,6 +2325,7 @@ donner_variant_cc_test(
 
 donner_cc_test(
     name = "geode_text_budget_tests_impl",
+    opens_gpu_device = True,
     # Compatible only with Geode enabled.
     variant_neutral = False,
     srcs = [
@@ -2349,6 +2362,7 @@ donner_variant_cc_test(
 
 donner_cc_test(
     name = "vertical_text_geode_tests_impl",
+    opens_gpu_device = True,
     srcs = ["VerticalTextGeode_tests.cc"],
     data = ["//third_party/resvg-test-suite:fonts"],
     tags = ["manual"],
@@ -2397,6 +2411,7 @@ donner_variant_cc_test(
 
 donner_cc_test(
     name = "glyph_ink_area_tests_impl",
+    opens_gpu_device = True,
     srcs = ["GlyphInkArea_tests.cc"],
     data = ["//third_party/resvg-test-suite:fonts"],
     tags = ["manual"],
@@ -2446,6 +2461,7 @@ donner_variant_cc_test(
 
 donner_cc_test(
     name = "renderer_geode_golden_tests_impl",
+    opens_gpu_device = True,
     srcs = ["RendererGeodeGolden_tests.cc"],
     data = [
         "//donner/svg/renderer/testdata",
@@ -2492,6 +2508,7 @@ donner_multi_transitioned_test(
 
 donner_cc_test(
     name = "renderer_geode_tests_impl",
+    opens_gpu_device = True,
     # Compatible only with Geode enabled.
     variant_neutral = False,
     # The full suite exceeds the default 60-second small-test limit with Vulkan
@@ -2534,7 +2551,6 @@ donner_cc_test(
         "//donner/svg/renderer/geode:geode_resident_image_component",
         "//donner/svg/renderer/geode:geode_test_contexts",
         "//donner/svg/renderer/geode:shared_geode_test_device",
-        "//donner/svg/renderer/geode:test_gpu_wait_limit",
         "//donner/svg/renderer/tests:rgba_test_matchers",
         "//donner/svg/resources:image_resource",
         "//donner/svg/tests:parser_test_utils",
@@ -2568,6 +2584,7 @@ donner_cc_library(
 
 donner_cc_test(
     name = "foreign_object_host_texture_tests_impl",
+    opens_gpu_device = True,
     # Compatible only with Geode enabled.
     variant_neutral = False,
     srcs = ["ForeignObjectHostTexture_tests.cc"],
@@ -2701,6 +2718,7 @@ objc_library(
 
 donner_cc_test(
     name = "renderer_geode_surface_target_tests_impl",
+    opens_gpu_device = True,
     # Compatible only with Geode enabled.
     variant_neutral = False,
     target_compatible_with = ["@platforms//os:macos"] + select({
@@ -2749,6 +2767,7 @@ objc_library(
 
 donner_cc_test(
     name = "geode_surface_renderer_tests_impl",
+    opens_gpu_device = True,
     # Compatible only with Geode enabled.
     variant_neutral = False,
     target_compatible_with = ["@platforms//os:macos"] + select({
@@ -3020,6 +3039,7 @@ donner_cc_library(
 [donner_cc_test(
     name = name,
     size = "large",
+    opens_gpu_device = True,
     data = [
         "//donner/svg/renderer/testdata",
         "//third_party/resvg-test-suite:fonts",
@@ -3136,6 +3156,7 @@ donner_variant_cc_test(
 
 donner_cc_test(
     name = "wpt_svg_reftests_impl",
+    opens_gpu_device = True,
     srcs = ["wpt_svg_reftests.cc"],
     data = ["//third_party/web-platform-tests:svg_reftests"],
     tags = ["manual"],
@@ -3227,6 +3248,7 @@ donner_multi_transitioned_test(
 # selects it explicitly.
 donner_cc_test(
     name = "resvg_test_suite_wgpu_reference_linux_impl",
+    opens_gpu_device = True,
     # Compatible only with Geode enabled.
     variant_neutral = False,
     size = "large",
@@ -3491,7 +3513,6 @@ donner_cc_test(
     ],
 )
 
-# The library has its own Bazel workspace, so //... does not contain its tests.
 [
     donner_cc_test(
         name = "tiny_skia_painter_%s_tests" % mode,
@@ -3501,6 +3522,91 @@ donner_cc_test(
             "@tiny-skia-cpp//src:tiny_skia_lib_%s" % mode,
         ],
     )
+    for mode in ["native", "scalar"]
+]
+
+# The unit tests of tiny-skia-cpp, by part of the library. The library has its own Bazel workspace,
+# so //... does not contain its tests. Its own test targets need googletest under a name that Donner
+# does not have. `PainterTest.cpp` and `ConvolveMatrixTest.cpp` have targets of their own.
+_TINY_SKIA_UNIT_TESTS = {
+    "core": [
+        "tests:AlphaRunsTest.cpp",
+        "tests:BlendModeTest.cpp",
+        "tests:BlitterTest.cpp",
+        "tests:ColorTest.cpp",
+        "tests:EdgeBuilderTest.cpp",
+        "tests:EdgeClipperTest.cpp",
+        "tests:EdgeCubicTest.cpp",
+        "tests:EdgeLineTest.cpp",
+        "tests:EdgeQuadraticTest.cpp",
+        "tests:FixedPointTest.cpp",
+        "tests:FloatingPointTest.cpp",
+        "tests:GeomTest.cpp",
+        "tests:LineClipperTest.cpp",
+        "tests:MaskTest.cpp",
+        "tests:MathTest.cpp",
+        "tests:PaintTest.cpp",
+        "tests:PathGeometryTest.cpp",
+        "tests:PathTest.cpp",
+        "tests:PathVecTest.cpp",
+        "tests:PipelineStagesTest.cpp",
+        "tests:PixmapTest.cpp",
+        "tests:SpanCaptureTest.cpp",
+    ],
+    "filter": [
+        "filter/tests:ColorSpaceTest.cpp",
+        "filter/tests:FilterGraphColorSpaceTest.cpp",
+        "filter/tests:FilterSimdParityTest.cpp",
+        "filter/tests:LightingTest.cpp",
+        "filter/tests:MorphologyTest.cpp",
+        "filter/tests:SimdVecTest.cpp",
+    ],
+    "path64": [
+        "path64/tests:Cubic64Test.cpp",
+        "path64/tests:LineCubicIntersectionsTest.cpp",
+        "path64/tests:ModTest.cpp",
+        "path64/tests:Point64Test.cpp",
+        "path64/tests:Quad64Test.cpp",
+    ],
+    "pipeline": [
+        "pipeline/tests:BlitterTest.cpp",
+    ],
+    "scan": [
+        "scan/tests:ScanPathTest.cpp",
+    ],
+    "shaders": [
+        "shaders/tests:ModTest.cpp",
+    ],
+    "wide": [
+        "wide/tests:F32x4TTest.cpp",
+        "wide/tests:F32x8TTest.cpp",
+        "wide/tests:I32x4TTest.cpp",
+        "wide/tests:I32x8TTest.cpp",
+        "wide/tests:ModTest.cpp",
+        "wide/tests:SimdModeTest.cpp",
+        "wide/tests:U16x16TTest.cpp",
+        "wide/tests:U32x4TTest.cpp",
+        "wide/tests:U32x8TTest.cpp",
+    ],
+}
+
+[
+    donner_cc_test(
+        name = "tiny_skia_%s_%s_tests" % (part, mode),
+        srcs = ["@tiny-skia-cpp//src/tiny_skia/%s" % test for test in tests],
+        # As in the library, so that expected values are computed without fused multiply-adds.
+        copts = ["-ffp-contract=off"],
+        deps = [
+            "@com_google_gtest//:gtest_main",
+            "@tiny-skia-cpp//src/tiny_skia/tests/test_utils:matchers",
+            # INVARIANT: Each test links one of these, because both contain the core library.
+            "@tiny-skia-cpp//src:tiny_skia_%s_%s" % (
+                "filter" if part == "filter" else "lib",
+                mode,
+            ),
+        ],
+    )
+    for part, tests in _TINY_SKIA_UNIT_TESTS.items()
     for mode in ["native", "scalar"]
 ]
 
@@ -3617,11 +3723,10 @@ donner_cc_test(
         ":renderer_test_backend",
         "//donner/base",
         "//donner/base:gtest_timeout_budget",
+        "//donner/base:gtest_timeout_main",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg",
         "//donner/svg/parser",
-        "//donner/svg/renderer/geode:test_gpu_wait_limit",
-        "@com_google_gtest//:gtest_main",
     ] + select({
         "//donner/svg/renderer:renderer_backend_geode": [
             "//donner/svg/renderer/geode:geode_device",
@@ -4126,7 +4231,6 @@ donner_cc_test(
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_driver",
         "//donner/svg/renderer:renderer_tiny_skia",
-        "//donner/svg/renderer/geode:test_gpu_wait_limit",
         "//donner/svg/text:text_tier_test_utils",
         "@com_google_gtest//:gtest_main",
     ],
@@ -4212,6 +4316,7 @@ donner_perf_cc_test(
 
 donner_cc_test(
     name = "lottie_image_svg_tests_impl",
+    opens_gpu_device = True,
     srcs = ["LottieImageSvg_tests.cc"],
     # Runs only in the transitioned variants below, which enable Lottie.
     tags = ["manual"],

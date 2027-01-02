@@ -126,8 +126,10 @@ class PathStroker {
   /// precision floor to its approximation tolerance (a Donner addition).
   /// With \p limits, stops and returns no path once the emitted outline passes
   /// `limits->maxOutlinePoints`, setting `limits->exceeded` (a Donner addition; see StrokeLimits).
+  /// \p contourDirections is the parameter of Path::stroke.
   std::optional<Path> stroke(const Path& path, const Stroke& stroke, float resolutionScale,
-                             StrokeLimits* limits = nullptr);
+                             StrokeLimits* limits = nullptr,
+                             std::span<const Point> contourDirections = {});
 
  private:
   std::optional<Path> strokeInner(const Path& path, float width, float miterLimit, LineCap lineCap,
@@ -156,6 +158,8 @@ class PathStroker {
   bool preJoinTo(Point p, bool currIsLine, Point& normal, Point& unitNormal);
   void postJoinTo(Point p, Point normal, Point unitNormal);
   bool findNextNonZeroUnitNormal(Point& normal, Point& unitNormal) const;
+  /// Unit normal of the square caps of a contour without a length.
+  Point squareCapUnitNormal();
 
   void initQuad(StrokeType strokeType, NormalizedF32 start, NormalizedF32 end,
                 QuadConstruct& quadPoints);
@@ -233,6 +237,11 @@ class PathStroker {
 
   // Donner addition: the caller's bounds, if any (see StrokeLimits).
   StrokeLimits* limits_ = nullptr;
+
+  // Donner addition: the direction that the caller gave for the current contour, or zero, and the
+  // directions of the contours after it (see Path::stroke).
+  Point contourDirection_ = Point::zero();
+  std::span<const Point> nextContourDirections_;
 };
 
 // Free functions used by the stroker.

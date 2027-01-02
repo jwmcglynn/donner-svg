@@ -50,7 +50,9 @@ global:
   SVGAnimateMotionElement
   SVGAnimateTransformElement
   SVGAnimatedLength
+  SVGAnimatedLengthList
   SVGAnimatedNumber
+  SVGAnimatedNumberList
   SVGAnimatedRect
   SVGAnimatedString
   SVGAnimationElement
@@ -94,6 +96,7 @@ global:
   SVGGraphicsElement
   SVGImageElement
   SVGLength
+  SVGLengthList
   SVGLineElement
   SVGLinearGradientElement
   SVGMPathElement
@@ -101,6 +104,8 @@ global:
   SVGMaskElement
   SVGMatrix
   SVGMetadataElement
+  SVGNumber
+  SVGNumberList
   SVGPathElement
   SVGPatternElement
   SVGPoint
@@ -1287,6 +1292,27 @@ global.SVGLength.prototype:
   value
   valueAsString
   valueInSpecifiedUnits
+global.SVGAnimatedLengthList.prototype:
+  animVal
+  baseVal
+  constructor
+global.SVGLengthList.prototype:
+  constructor
+  getItem
+  length
+  numberOfItems
+global.SVGAnimatedNumberList.prototype:
+  animVal
+  baseVal
+  constructor
+global.SVGNumberList.prototype:
+  constructor
+  getItem
+  length
+  numberOfItems
+global.SVGNumber.prototype:
+  constructor
+  value
 global.SVGGraphicsElement.prototype:
   constructor
   getBBox
@@ -1301,9 +1327,22 @@ global.SVGGeometryElement.prototype:
   pathLength
 global.SVGTextContentElement.prototype:
   constructor
+  getCharNumAtPosition
+  getComputedTextLength
+  getEndPositionOfChar
+  getExtentOfChar
+  getNumberOfChars
+  getRotationOfChar
+  getStartPositionOfChar
+  getSubStringLength
   textLength
 global.SVGTextPositioningElement.prototype:
   constructor
+  dx
+  dy
+  rotate
+  x
+  y
 global.SVGGradientElement.prototype:
   constructor
   href

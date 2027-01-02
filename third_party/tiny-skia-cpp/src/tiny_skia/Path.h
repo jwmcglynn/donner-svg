@@ -206,13 +206,24 @@ class Path {
 
   /// Generates a filled path representing the stroke outline. With \p limits, returns no path
   /// once the outline passes `limits->maxOutlinePoints` (a Donner addition; see StrokeLimits).
+  ///
+  /// @param contourDirections Unit directions of the contours, as \ref dash returns them, for the
+  ///   square caps of contours without a length (a Donner addition). Such a contour takes the
+  ///   direction of a neighbor if its own is zero or not in the list.
   [[nodiscard]] std::optional<Path> stroke(const Stroke& stroke, float resScale,
-                                           StrokeLimits* limits = nullptr) const;
+                                           StrokeLimits* limits = nullptr,
+                                           std::span<const Point> contourDirections = {}) const;
 
   /// Applies a dash pattern, returning a new dashed path. With \p limits, returns no path once
   /// measuring the curves passes `limits->maxMeasureSteps` (a Donner addition; see StrokeLimits).
+  ///
+  /// @param contourDirections If not null, receives the unit direction of this path at the start of
+  ///   each contour of the result, or zero if it has none there (a Donner addition). The result
+  ///   does not have the direction of a dash without a length, which \ref stroke needs for its
+  ///   square caps.
   [[nodiscard]] std::optional<Path> dash(const StrokeDash& dash, float resScale,
-                                         StrokeLimits* limits = nullptr) const;
+                                         StrokeLimits* limits = nullptr,
+                                         std::vector<Point>* contourDirections = nullptr) const;
 
  private:
   [[nodiscard]] std::vector<Point> controlPolygon() const {

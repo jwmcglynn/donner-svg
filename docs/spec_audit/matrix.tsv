@@ -1409,7 +1409,7 @@ animation	val:href/mpath-shape-element	conformant	-	-	yes
 animation	val:href/absent-parent-target	conformant	-	-	yes
 animation	val:href/same-document-fragment	conformant	-	-	yes
 animation	val:href/invalid-or-external	conformant	-	-	yes
-animation	val:attributeName/css-property	partial	medium	M	yes
+animation	val:attributeName/css-property	conformant	-	-	yes
 animation	val:attributeName/xml-attribute	partial	medium	M	yes
 animation	val:attributeName/prefixed-name	conformant	-	-	yes
 animation	feat:svg-animations/sandwich-model	conformant	-	-	yes
@@ -1429,7 +1429,7 @@ animation	feat:svg-animations/interpolate-paint	conformant	-	-	yes
 animation	feat:svg-animations/interpolate-string-discrete	conformant	-	-	yes
 animation	feat:svg-animations/paced-distance	conformant	-	-	yes
 animation	feat:svg-animations/presentation-attribute-cascade	conformant	-	-	yes
-animation	feat:svg-animations/css-property-vs-attribute	partial	medium	M	yes
+animation	feat:svg-animations/css-property-vs-attribute	conformant	-	-	yes
 animation	feat:svg-animations/animateTransform-effect	conformant	-	-	yes
 animation	feat:svg-animations/animateTransform-to-animation	spec-ambiguity	low	-	yes
 animation	feat:svg-animations/motion-supplemental-transform	conformant	-	-	yes

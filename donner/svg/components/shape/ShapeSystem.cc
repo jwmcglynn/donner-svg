@@ -1985,6 +1985,12 @@ std::optional<Box2d> ShapeSystem::getTransformedShapeBounds(EntityHandle handle,
 
 namespace {
 
+void CountPathComputation(EntityHandle handle) {
+  if (auto* renderState = handle.registry()->ctx().find<RenderTreeState>()) {
+    ++renderState->counters.pathComputations;
+  }
+}
+
 struct PublishedShapePaths {
   static bool admitStyleWork(EntityHandle handle, const ComputedStyleComponent& style) {
     return ReserveShapeStyleWork(handle, style);
@@ -2004,6 +2010,7 @@ ComputedPathComponent* PrepareShapePath(EntityHandle handle, const CircleCompone
                                         const ComputedStyleComponent& style,
                                         const FontMetrics& fontMetrics,
                                         ParseWarningSink& warningSink, Output& output) {
+  CountPathComputation(handle);
   const auto effective = EffectiveShapeProperties<CircleComponent, ComputedCircleComponent>(
       handle, circle, style, fontMetrics, warningSink, output);
   if (!effective) {
@@ -2033,6 +2040,7 @@ ComputedPathComponent* PrepareShapePath(EntityHandle handle, const EllipseCompon
                                         const ComputedStyleComponent& style,
                                         const FontMetrics& fontMetrics,
                                         ParseWarningSink& warningSink, Output& output) {
+  CountPathComputation(handle);
   const auto effective = EffectiveShapeProperties<EllipseComponent, ComputedEllipseComponent>(
       handle, ellipse, style, fontMetrics, warningSink, output);
   if (!effective) {
@@ -2063,6 +2071,7 @@ ComputedPathComponent* PrepareShapePath(EntityHandle handle, const LineComponent
                                         const ComputedStyleComponent& style,
                                         const FontMetrics& fontMetrics,
                                         ParseWarningSink& warningSink, Output& output) {
+  CountPathComputation(handle);
   const LineComponent effective = EffectiveLine(handle, line, style, fontMetrics, output);
   const Box2d viewport = LayoutSystem().getViewBox(handle);
 
@@ -2118,6 +2127,7 @@ ComputedPathComponent* PrepareShapePath(EntityHandle handle, const PathComponent
                                         const ComputedStyleComponent& style,
                                         const FontMetrics& fontMetrics,
                                         ParseWarningSink& warningSink, Output& output) {
+  CountPathComputation(handle);
   const auto* animated = handle.try_get<AnimatedPathComponent>();
   const std::optional<RcString> data = ResolvePresentedPathData(animated, path, style, warningSink);
 
@@ -2159,6 +2169,7 @@ ComputedPathComponent* PrepareShapePath(EntityHandle handle, const PolyComponent
                                         const ComputedStyleComponent& style,
                                         const FontMetrics& fontMetrics,
                                         ParseWarningSink& warningSink, Output& output) {
+  CountPathComputation(handle);
   const auto* animated = handle.try_get<AnimatedPolyComponent>();
   const std::vector<Vector2d>& points = animated ? animated->points : poly.points;
   if (points.empty()) {
@@ -2184,6 +2195,7 @@ ComputedPathComponent* PrepareShapePath(EntityHandle handle, const RectComponent
                                         const ComputedStyleComponent& style,
                                         const FontMetrics& fontMetrics,
                                         ParseWarningSink& warningSink, Output& output) {
+  CountPathComputation(handle);
   const auto effective = EffectiveShapeProperties<RectComponent, ComputedRectComponent>(
       handle, rect, style, fontMetrics, warningSink, output);
   if (!effective) {

@@ -1003,6 +1003,70 @@ TEST(EditorShellTest, CoalescedFinalPointerAndReleaseCommitTheFinalPoseAndUndo) 
   EXPECT_EQ(target->cast<svg::SVGGraphicsElement>().transform(), expected);
 }
 
+TEST(EditorShellTest, ReleaseOfAShapeResizeWritesItsGeometry) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg, "shape-resize.svg"));
+  ASSERT_TRUE(shell.valid());
+  EditorShellTestAccess::ConfigureViewport(shell, Box2d::FromXYWH(0, 0, 120, 80));
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const std::string before(app.document().sourceText());
+  const auto target = app.document().document().querySelector("#target");
+  ASSERT_THAT(target, testing::Ne(std::nullopt));
+  app.setSelection(*target);
+  EditorShellTestAccess::PressSelectionHandle(shell, Vector2d(50, 36));
+  EditorShellTestAccess::MoveSelectedShapeDrag(shell, Vector2d(60, 40));
+  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
+  std::ignore = shell.renderWorkerForReplay().pollResult();
+
+  // The release comes with a newer pointer position than the last drag frame.
+  ImGuiIO& io = ImGui::GetIO();
+  const bool oldTrickle = io.ConfigInputTrickleEventQueue;
+  io.ConfigInputTrickleEventQueue = false;
+  const auto screen = shell.viewportForReadback().documentToScreen(Vector2d(70, 48));
+  io.AddMouseButtonEvent(0, true);
+  window.beginFrame();
+  window.endFrame();
+  io.AddMousePosEvent(static_cast<float>(screen.x), static_cast<float>(screen.y));
+  io.AddMouseButtonEvent(0, false);
+  window.beginFrame();
+  EditorShellTestAccess::UpdateSelectionDrag(shell);
+  window.endFrame();
+  io.ConfigInputTrickleEventQueue = oldTrickle;
+
+  EXPECT_FALSE(app.document().hasPendingMutations());
+  const auto presentation =
+      EditorShellTestAccess::Coordinator(shell).compositedPresentation().diagnostics();
+  EXPECT_THAT(presentation.settlingPreview.has_value(), testing::IsFalse());
+  const auto size = target->cast<svg::SVGGeometryElement>().worldBounds();
+  ASSERT_THAT(size, testing::Ne(std::nullopt));
+  EXPECT_THAT(size->width(), testing::DoubleNear(60.0, 1e-3));
+  EXPECT_THAT(size->height(), testing::DoubleNear(36.0, 1e-3));
+  EXPECT_THAT(target->getAttribute("transform"), testing::Eq(std::nullopt));
+  EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
+  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
+  app.undo();
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_EQ(std::string(app.document().sourceText()), before);
+}
+
+TEST(EditorShellTest, ScaleStrokesMenuActionTogglesTheSetting) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg, "scale-strokes.svg"));
+  ASSERT_TRUE(shell.valid());
+  const EditorApp& app = EditorShellTestAccess::App(shell);
+  EXPECT_FALSE(app.scaleStrokes());
+  EditorShellTestAccess::ApplyMenuActions(shell, MenuBarActions{.toggleScaleStrokes = true});
+  EXPECT_TRUE(app.scaleStrokes());
+  EditorShellTestAccess::ApplyMenuActions(shell, MenuBarActions{.toggleScaleStrokes = true});
+  EXPECT_FALSE(app.scaleStrokes());
+}
+
 TEST(EditorShellTest, SelectDragKeepsFullPathChrome) {
   gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {

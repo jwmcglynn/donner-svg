@@ -10,12 +10,9 @@
 
 #include "tiny_skia/Color.h"
 #include "tiny_skia/Geom.h"
+#include "tiny_skia/Pixmap.h"
 #include "tiny_skia/pipeline/Highp.h"
 #include "tiny_skia/pipeline/Lowp.h"
-
-namespace tiny_skia {
-class PixmapView {};
-}  // namespace tiny_skia
 
 namespace {
 

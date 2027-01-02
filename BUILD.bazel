@@ -130,6 +130,7 @@ exports_files(
         ".github/actions/re-turnstile/retest.py",
         ".github/actions/re-turnstile/turnstile.py",
         ".github/actions/upload-bazel-test-artifacts/action.yml",
+        ".github/actions/upload-webkit-crash-reports/action.yml",
         ".github/workflows/cmake.yml",
         ".github/workflows/codeql.yml",
         ".github/workflows/coverage.yml",

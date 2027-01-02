@@ -1,5 +1,5 @@
 const { defineConfig, devices } = require("@playwright/test");
-const { stallGuardFor } = require("./test-timing.cjs");
+const { kBrowserLaunchTimeoutMs, stallGuardFor } = require("./test-timing.cjs");
 
 module.exports = defineConfig({
   testDir: ".",
@@ -15,6 +15,23 @@ module.exports = defineConfig({
   expect: { timeout: stallGuardFor(30000) },
   workers: 1,
   projects: [
+    {
+      // The first case measures a cold start, so these cases have a project, and with it a browser
+      // process, of their own, and no other Firefox project comes before it.
+      name: "firefox-animation",
+      timeout: 90000,
+      grep: [
+        /animation preview plays/,
+        /page screenshots keep the canvas/,
+        /leaving the page asks/,
+      ],
+      use: {
+        ...devices["Desktop Firefox"],
+        browserName: "firefox",
+        ignoreHTTPSErrors: true,
+        launchOptions: { timeout: kBrowserLaunchTimeoutMs },
+      },
+    },
     {
       name: "firefox-geode-resize",
       // Gecko's first worker-presented WebGPU frame can arrive well after the worker finishes.
@@ -33,8 +50,6 @@ module.exports = defineConfig({
         /Firefox restores the Splash canvas after transient surface loss/,
         /Firefox renders every visible Splash layer thumbnail/,
         /Firefox hands a blocked thumbnail renderer to a foreground sample load/,
-        /animation preview plays/,
-        /page screenshots keep the canvas/,
         /Preview ends scripts that call without end/,
         /script call stack/,
       ],

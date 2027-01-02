@@ -6057,12 +6057,17 @@ namespace {
 /// rendering instances, so a later instantiation runs again.
 struct FeImageFragmentWithoutContentTag {};
 
+/// Removes the rendering instances and derived clip state without requesting a rebuild or restyle.
+void ClearRenderInstances(Registry& registry) {
+  registry.clear<RenderingInstanceComponent>();
+  registry.clear<FeImageFragmentWithoutContentTag>();
+  ClearComputedClipPaths(registry);
+}
+
 }  // namespace
 
 void RenderingContext::invalidateRenderTree() {
-  registry_.clear<RenderingInstanceComponent>();
-  registry_.clear<FeImageFragmentWithoutContentTag>();
-  ClearComputedClipPaths(registry_);
+  ClearRenderInstances(registry_);
   auto& renderState = getRenderTreeState(registry_);
   renderState.needsFullRebuild = true;
   renderState.requestFullStyleRecompute();
@@ -6973,11 +6978,34 @@ std::optional<RenderingContext::FeImageSubtreeResult> FeImageBranchRange(
   return RenderingContext::FeImageSubtreeResult{root, lastEntity};
 }
 
+/// Entities that the shadow trees of this document have now.
+std::size_t GeneratedShadowEntities(const Registry& registry) {
+  const auto* budget = registry.ctx().find<ShadowTreeResourceBudget>();
+  return budget ? budget->generatedEntities() : 0;
+}
+
+/// Copies \p target for an `<feImage>` of \p host, if \p reserveRebuild allows it after a copy of
+/// \p destroyedEntities was destroyed. Returns the index of the branch.
+std::optional<std::size_t> PopulateFeImageBranch(
+    EntityHandle host, ComputedShadowTreeComponent& shadow, Entity target,
+    std::size_t destroyedEntities, const std::function<bool(std::size_t)>& reserveRebuild,
+    ParseWarningSink& warningSink) {
+  // INVARIANT: Count before anything is built. A copy without visible content costs the same, and
+  // its caller gets no result.
+  if (reserveRebuild && !reserveRebuild(destroyedEntities)) {
+    return std::nullopt;
+  }
+  return createShadowTreeSystem().populateInstance(host, shadow, ShadowBranchType::OffscreenFeImage,
+                                                   target, RcString(), warningSink);
+}
+
 }  // namespace
 
 std::optional<RenderingContext::FeImageSubtreeResult> RenderingContext::createFeImageShadowTree(
-    Entity hostEntity, Entity targetEntity, bool verbose) {
+    Entity hostEntity, Entity targetEntity, bool verbose,
+    const std::function<bool(std::size_t)>& reserveRebuild) {
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+  const std::size_t entitiesBefore = GeneratedShadowEntities(registry_);
   auto& computedShadow = registry_.get_or_emplace<ComputedShadowTreeComponent>(hostEntity);
 
   // INVARIANT: Keep at most one branch per target. The render tree and these branches stay while
@@ -7007,9 +7035,9 @@ std::optional<RenderingContext::FeImageSubtreeResult> RenderingContext::createFe
     break;
   }
 
-  const std::optional<size_t> maybeIndex = createShadowTreeSystem().populateInstance(
-      EntityHandle(registry_, hostEntity), computedShadow, ShadowBranchType::OffscreenFeImage,
-      targetEntity, RcString(), disabledSink);
+  const std::optional<size_t> maybeIndex = PopulateFeImageBranch(
+      EntityHandle(registry_, hostEntity), computedShadow, targetEntity,
+      entitiesBefore - GeneratedShadowEntities(registry_), reserveRebuild, disabledSink);
 
   if (!maybeIndex) {
     return std::nullopt;
@@ -7105,7 +7133,10 @@ std::vector<Entity> DrawnBoxDependentEntities(Registry& registry, Entity instanc
 
 bool RenderingContext::instantiateRenderTreeWithPrecomputedTree(
     bool verbose, ParseWarningSink& warningSink, const std::function<bool()>& shouldCancel) {
-  invalidateRenderTree();
+  // INVARIANT: Clear only the old instances here, without requesting a full restyle. Computed
+  // paths are already up to date, and `ShapeSystem::createComputedPathIfShape()` recomputes them
+  // while `needsFullStyleRecompute` is set.
+  ClearRenderInstances(registry_);
   ImportedGradients::BeginPass(registry_);
   // INVARIANT: The budget counts the layers of one instance tree. Retained updates rebuild that
   // tree without new computed components, and a sum over updates would come to hide every mask.

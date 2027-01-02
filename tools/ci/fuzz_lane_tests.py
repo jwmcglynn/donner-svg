@@ -3,7 +3,9 @@
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -29,15 +31,18 @@ _SUMMARY = json.dumps({"id": {"testSummary": {"label": "//a:soak"}},
                        "testSummary": {"overallStatus": "PASSED"}})
 
 # Records its arguments, writes the build events named by $EVENTS to its
-# --build_event_json_file, and exits with $STATUS.
+# --build_event_json_file, and exits with $STATUS. With $RUN_UNTIL_INTERRUPTED it runs until SIGINT.
 _BAZELISK = """\
-import json, os, sys
+import json, os, signal, sys
 with open(os.environ["CAPTURE"], "w", encoding="utf-8") as capture:
     json.dump([sys.argv[1:], os.getcwd()], capture)
 for argument in sys.argv[1:]:
     if argument.startswith("--build_event_json_file="):
         with open(argument.split("=", 1)[1], "w", encoding="utf-8") as events:
             events.write(os.environ["EVENTS"])
+if "RUN_UNTIL_INTERRUPTED" in os.environ:
+    signal.sigwait([signal.SIGINT])
+    print("interrupted", flush=True)
 sys.exit(int(os.environ["STATUS"]))
 """
 
@@ -90,6 +95,7 @@ class FuzzLaneScriptTest(unittest.TestCase):
             env.pop("FUZZ_FAILURE_FILE", None)
             env.pop("FUZZ_ARTIFACTS_DIR", None)
             env.pop("FUZZ_TESTLOGS_DIR", None)
+            env.pop("FUZZ_LANE_MINUTES", None)
             if extra_env:
                 env.update(extra_env)
             result = subprocess.run([str(self.python), str(self.script), *args], env=env,
@@ -191,6 +197,54 @@ class FuzzLaneScriptTest(unittest.TestCase):
             self.assertEqual((retained / "test.outputs" / "findings" / "crash-abc123").read_bytes(),
                              b"reproducer-bytes")
             self.assertFalse((retained / "unrelated.tmp").exists())
+
+    def test_phase_past_its_limit_is_interrupted_and_later_phases_run(self):
+        # The stand-in inherits the blocked signal, so an interrupt before it waits is not lost.
+        previous = signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGINT])
+        self.addCleanup(signal.pthread_sigmask, signal.SIG_SETMASK, previous)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            extra = {"FUZZ_DEFER_FAILURES": "1", "RUNNER_TEMP": temp_dir,
+                     "FUZZ_LANE_MINUTES": "0.001"}
+            result, _ = self._run("fuzz-lane", "//...", events=[_result("//a:soak")], status=8,
+                                  extra_env=dict(extra, RUN_UNTIL_INTERRUPTED="1"))
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("interrupted", result.stdout)
+            self.assertEqual((Path(temp_dir) / fuzz_lane.FAILURE_FILENAME).read_text(),
+                             "fuzz-lane: stopped at the limit of 0.001 minutes for all phases\n")
+
+    def test_phase_without_time_left_starts_nothing_and_is_recorded(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            (Path(temp_dir) / fuzz_lane.STARTED_FILENAME).write_text("0")
+            extra = {"RUNNER_TEMP": temp_dir, "FUZZ_LANE_MINUTES": "75"}
+            result, call = self._run("fuzz-lane", "//...", extra_env=extra)
+            self.assertEqual((result.returncode, call), (1, None), result.stdout + result.stderr)
+            result, call = self._run("fuzz-lane", "//...",
+                                     extra_env=dict(extra, FUZZ_DEFER_FAILURES="1"))
+            self.assertEqual((result.returncode, call), (0, None), result.stdout + result.stderr)
+            self.assertEqual((Path(temp_dir) / fuzz_lane.FAILURE_FILENAME).read_text(),
+                             "fuzz-lane: not started, earlier phases used all 75 minutes\n")
+
+    def test_phases_share_one_limit(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            self.assertEqual(fuzz_lane.seconds_left(75, temp_dir, now=1000), 75 * 60)
+            self.assertEqual(fuzz_lane.seconds_left(75, temp_dir, now=1600), 65 * 60)
+            self.assertEqual(fuzz_lane.seconds_left(75, temp_dir, now=6000), -500)
+        self.assertEqual(fuzz_lane.seconds_left(75, None, now=6000), 75 * 60)
+
+    def test_phase_within_its_limit_passes(self):
+        result, _ = self._run("fuzz-lane", "//...", events=[_result("//a:soak")],
+                              extra_env={"FUZZ_LANE_MINUTES": "60"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_phase_that_ignores_the_interrupt_is_killed(self):
+        command = [sys.executable, "-c",
+                   "import signal; signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGINT]); "
+                   "signal.sigwait([signal.SIGUSR1])"]
+        previous = signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGINT])
+        self.addCleanup(signal.pthread_sigmask, signal.SIG_SETMASK, previous)
+        status, stopped = fuzz_lane.run_bazel(command, cwd=None, limit_seconds=0.01,
+                                              grace_seconds=0.01)
+        self.assertEqual((status, stopped), (-signal.SIGKILL, True))
 
     def test_usage_errors_run_nothing(self):
         for args in ((), ("fuzz-lane",), ("--config=fuzz-lane", "//..."),

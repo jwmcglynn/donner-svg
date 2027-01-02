@@ -86,5 +86,25 @@ TEST(GeodeOutlineTiles, EncodesNothingOutOfView) {
   EXPECT_THAT(result.encodes, Eq(0u));
 }
 
+TEST(GeodeOutlineTiles, RetainedBytesCoversTileOutlinesAndEncodes) {
+  const OutlineTiles empty;
+  EXPECT_THAT(empty.retainedBytes(), testing::Optional(Eq(0u)));
+
+  const OutlineTiles result =
+      DivideOutline(Dashes(1024), Transform2d::Scale(2.0), Vector2d(600.0, 10.0), kTolerance,
+                    {.maximumCurvesPerBand = 256u});
+  ASSERT_THAT(result.complete, IsTrue());
+  ASSERT_THAT(result.tiles, testing::Not(IsEmpty()));
+  std::size_t expected = result.tiles.capacity() * sizeof(OutlineTile);
+  for (const OutlineTile& tile : result.tiles) {
+    const std::optional<std::size_t> pathBytes = tile.outline.retainedBytes();
+    ASSERT_THAT(pathBytes, testing::Optional(testing::Gt(0u)));
+    EXPECT_THAT(tile.retainedBytes(),
+                testing::Optional(Eq(*pathBytes + tile.encoded.retainedBytes())));
+    expected += *pathBytes + tile.encoded.retainedBytes();
+  }
+  EXPECT_THAT(result.retainedBytes(), testing::Optional(Eq(expected)));
+}
+
 }  // namespace
 }  // namespace donner::geode

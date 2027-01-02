@@ -1008,6 +1008,62 @@ TEST(GeodeResourceBudgetTest, CacheReplacementIsAtomicAndReleasesAtOwnerDestruct
   EXPECT_EQ(budget->cacheBytes(), 0u);
 }
 
+TEST(GeodeResourceBudgetTest, OptionalCacheReplacementLeavesHalfFreeWithoutLatching) {
+  auto budget = std::make_shared<GeodeDocumentGeometryBudget>();
+  budget->setLimitsForTesting({.cacheBytes = 100u, .residentBytes = 100u});
+
+  GeodeGeometryCacheReservation outline;
+  ASSERT_THAT(outline.replace(budget, 30u), testing::IsTrue());
+  GeodeGeometryCacheReservation tiles;
+  EXPECT_THAT(tiles.tryReplaceLeavingHalfFree(budget, 21u), testing::IsFalse());
+  EXPECT_THAT(budget->rejected(), testing::IsFalse());
+  EXPECT_THAT(budget->cacheBytes(), testing::Eq(30u));
+
+  EXPECT_THAT(tiles.tryReplaceLeavingHalfFree(budget, 20u), testing::IsTrue());
+  EXPECT_THAT(budget->cacheBytes(), testing::Eq(50u));
+  EXPECT_THAT(tiles.tryReplaceLeavingHalfFree(budget, 21u), testing::IsFalse());
+  EXPECT_THAT(budget->rejected(), testing::IsFalse());
+  EXPECT_THAT(tiles.bytes(), testing::Eq(20u));
+
+  // Outlines can still claim the half kept free; shrinking an existing tile charge still works.
+  ASSERT_THAT(outline.replace(budget, 80u), testing::IsTrue());
+  EXPECT_THAT(budget->cacheBytes(), testing::Eq(100u));
+  EXPECT_THAT(budget->rejected(), testing::IsFalse());
+  EXPECT_THAT(tiles.tryReplaceLeavingHalfFree(budget, 10u), testing::IsTrue());
+  EXPECT_THAT(budget->cacheBytes(), testing::Eq(90u));
+  EXPECT_THAT(tiles.bytes(), testing::Eq(10u));
+  EXPECT_THAT(tiles.tryReplaceLeavingHalfFree(budget, 11u), testing::IsFalse());
+  EXPECT_THAT(budget->rejected(), testing::IsFalse());
+
+  // Once ordinary cache rejection is latched, optional cache growth is also refused.
+  EXPECT_THAT(outline.replace(budget, 100u), testing::IsFalse());
+  EXPECT_THAT(budget->rejected(), testing::IsTrue());
+  outline.reset();
+  EXPECT_THAT(tiles.tryReplaceLeavingHalfFree(budget, 11u), testing::IsFalse());
+  EXPECT_THAT(tiles.bytes(), testing::Eq(10u));
+
+  // The same half-free rule applies to the shared document family cache share.
+  svg::components::DocumentResourceFamilyBudget::Limits familyLimits;
+  familyLimits.geometryBytes = 100u;
+  familyLimits.maximumTotalRetainedBytes = 100u;
+  auto family = std::make_shared<svg::components::DocumentResourceFamilyBudget>(familyLimits);
+  auto firstDoc = std::make_shared<GeodeDocumentGeometryBudget>(family);
+  auto secondDoc = std::make_shared<GeodeDocumentGeometryBudget>(family);
+
+  GeodeGeometryCacheReservation firstOutline;
+  ASSERT_THAT(firstOutline.replace(firstDoc, 20u), testing::IsTrue());
+  GeodeGeometryCacheReservation firstTiles;
+  EXPECT_THAT(firstTiles.tryReplaceLeavingHalfFree(firstDoc, 31u), testing::IsFalse());
+  EXPECT_THAT(firstDoc->rejected(), testing::IsFalse());
+  EXPECT_THAT(family->securityStats().rejected, testing::IsFalse());
+  EXPECT_THAT(firstTiles.tryReplaceLeavingHalfFree(firstDoc, 30u), testing::IsTrue());
+
+  GeodeGeometryCacheReservation secondOutline;
+  EXPECT_THAT(secondOutline.replace(secondDoc, 50u), testing::IsTrue());
+  EXPECT_THAT(secondDoc->rejected(), testing::IsFalse());
+  EXPECT_THAT(family->securityStats().cacheBytes, testing::Eq(100u));
+}
+
 TEST(GeodeResourceBudgetTest, ResidentSlotMirrorReplacementPreservesExactReservation) {
   constexpr uint64_t kUniformBytes = 100u;
   auto budget = std::make_shared<GeodeDocumentGeometryBudget>();
