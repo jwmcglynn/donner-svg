@@ -1046,7 +1046,8 @@ TEST(ExternalPaintServerFileTests, TheRenderTreeIsCompleteWhenTheLoaderRuns) {
     EXPECT_FALSE(state->needsFullRebuild);
   };
   for (int frame = 0; frame < 2; ++frame) {
-    ExpectDraws(document, gradient + kLocalRect, "file_complete_tree");
+    ExpectDraws(document, gradient + kLocalRect + "<rect width=\"9\" height=\"9\"/>",
+                "file_complete_tree");
   }
   EXPECT_THAT(server->requests, ElementsAre("paint.svg", "missing.svg"));
 }
@@ -1411,7 +1412,8 @@ TEST(ExternalPaintServerFileTests, AMaskShowsNothingIfTheFileLostAStyleSheet) {
                                    "</linearGradient>")}}));
     ParseWarningSink warnings = ParseWarningSink::Disabled();
     auto parsed = parser::SVGParser::ParseSVG(
-        Host("<mask id=\"m\" maskUnits=\"userSpaceOnUse\" width=\"32\" height=\"32\">"
+        Host("<mask id=\"m\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"32\" "
+             "height=\"32\">"
              "<rect width=\"32\" height=\"32\" fill=\"white\"/>"
              "<path d=\"M16 0H32V32H16Z\" fill=\"url(paint.svg#g)\"/></mask>"
              "<rect width=\"32\" height=\"32\" mask=\"url(#m)\"/>"),
