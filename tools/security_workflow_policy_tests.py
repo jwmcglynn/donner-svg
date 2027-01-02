@@ -40,6 +40,7 @@ WRITE_SCOPES = {
     (".github/workflows/deploy_docs.yaml", "seed"): {"contents"},
     (".github/workflows/deploy_docs.yaml", "auto-assemble"): {"attestations", "id-token"},
     (".github/workflows/deploy_docs.yaml", "auto-deploy"): {"contents", "pages", "id-token"},
+    (".github/workflows/main_settle.yml", "cancel"): {"actions"},
     (".github/workflows/publish_signed_release.yml", "publish"): {"contents"},
     (".github/workflows/release.yml", "publish-release-artifacts"): {"contents"},
     (".github/workflows/release_candidate.yml", "attest-record"): {"attestations", "id-token"},

@@ -1,0 +1,42 @@
+name: Main Settle
+
+# Keep third-party Bazel module telemetry off, as the telemetry section of .bazelrc explains.
+env:
+  DO_NOT_TRACK: "1"
+  ASPECT_TOOLS_TELEMETRY: "-all"
+
+# Several pull requests are often merged right after each other. Each run for a push to main waits
+# two minutes before it starts its work, and this workflow cancels the runs that are still waiting
+# when the next push comes. So a series of merges is tested once, at its last commit.
+# tools/ci/main_settle.py holds the rule for both.
+#
+# Trust boundary: cancelling needs `actions: write`. Only this workflow has it, which runs code of
+# main and only for a push to main. The workflows that wait have read access at most.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  cancel:
+    name: Cancel older runs that still wait
+    # A rerun would compare its old push with runs that it does not belong to.
+    if: github.run_attempt == '1'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/ci/main_settle.py
+          sparse-checkout-cone-mode: false
+
+      - name: Cancel older runs that still wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/ci/main_settle.py cancel
