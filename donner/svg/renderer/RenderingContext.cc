@@ -6057,12 +6057,17 @@ namespace {
 /// rendering instances, so a later instantiation runs again.
 struct FeImageFragmentWithoutContentTag {};
 
+/// Removes the rendering instances and derived clip state without requesting a rebuild or restyle.
+void ClearRenderInstances(Registry& registry) {
+  registry.clear<RenderingInstanceComponent>();
+  registry.clear<FeImageFragmentWithoutContentTag>();
+  ClearComputedClipPaths(registry);
+}
+
 }  // namespace
 
 void RenderingContext::invalidateRenderTree() {
-  registry_.clear<RenderingInstanceComponent>();
-  registry_.clear<FeImageFragmentWithoutContentTag>();
-  ClearComputedClipPaths(registry_);
+  ClearRenderInstances(registry_);
   auto& renderState = getRenderTreeState(registry_);
   renderState.needsFullRebuild = true;
   renderState.requestFullStyleRecompute();
@@ -7128,7 +7133,10 @@ std::vector<Entity> DrawnBoxDependentEntities(Registry& registry, Entity instanc
 
 bool RenderingContext::instantiateRenderTreeWithPrecomputedTree(
     bool verbose, ParseWarningSink& warningSink, const std::function<bool()>& shouldCancel) {
-  invalidateRenderTree();
+  // INVARIANT: Clear only the old instances here, without requesting a full restyle. Computed
+  // paths are already up to date, and `ShapeSystem::createComputedPathIfShape()` recomputes them
+  // while `needsFullStyleRecompute` is set.
+  ClearRenderInstances(registry_);
   ImportedGradients::BeginPass(registry_);
   // INVARIANT: The budget counts the layers of one instance tree. Retained updates rebuild that
   // tree without new computed components, and a sum over updates would come to hide every mask.
