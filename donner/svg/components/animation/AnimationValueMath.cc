@@ -910,6 +910,18 @@ std::optional<double> TryCommaLayerCalcValueDistance(std::string_view first,
   return std::isfinite(distance) ? std::optional(distance) : std::nullopt;
 }
 
+bool IsUnitlessNumberOperand(const std::optional<std::vector<Lengthd>>& lengths) {
+  return lengths.has_value() && lengths->size() == 1 &&
+         lengths->front().unit == Lengthd::Unit::None;
+}
+
+bool HasUnitlessNumberLengthMismatch(const std::optional<std::vector<Lengthd>>& first,
+                                     const std::optional<std::vector<Lengthd>>& second,
+                                     const AnimationValueContext& context) {
+  return context.distinguishUnitlessNumberAndLength &&
+         IsUnitlessNumberOperand(first) != IsUnitlessNumberOperand(second);
+}
+
 std::optional<std::string> TryCombineLengthOrCalcValues(std::string_view first,
                                                         std::string_view second, double firstWeight,
                                                         double secondWeight,
@@ -917,6 +929,9 @@ std::optional<std::string> TryCombineLengthOrCalcValues(std::string_view first,
                                                         bool secondIsOffset) {
   auto a = ParseAnimationOperandLengths(first, context);
   auto b = ParseAnimationOperandLengths(second, context);
+  if (HasUnitlessNumberLengthMismatch(a, b, context)) {
+    return std::nullopt;
+  }
   ExpandNumberPair(a, context.numberPair);
   ExpandNumberPair(b, context.numberPair);
   if (NeedsLengthSums(a, b, context)) {
@@ -1255,13 +1270,16 @@ std::optional<double> AnimationValueDistance(std::string_view first, std::string
   if (context.preserveCommaLayers) {
     return TryCommaLayerCalcValueDistance(first, second, context);
   }
+  auto a = ParseAnimationOperandLengths(first, context);
+  auto b = ParseAnimationOperandLengths(second, context);
+  if (HasUnitlessNumberLengthMismatch(a, b, context)) {
+    return std::nullopt;
+  }
   if (context.preserveCalcPercentage) {
     if (auto distance = TryCalcAwareValueDistance(first, second, context)) {
       return distance;
     }
   }
-  auto a = ParseAnimationOperandLengths(first, context);
-  auto b = ParseAnimationOperandLengths(second, context);
   ExpandNumberPair(a, context.numberPair);
   ExpandNumberPair(b, context.numberPair);
   if (a && b && a->size() == b->size()) {

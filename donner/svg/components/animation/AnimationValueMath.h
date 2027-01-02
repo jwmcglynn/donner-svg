@@ -58,6 +58,9 @@ struct AnimationValueContext {
   /// properties whose parsers reject nonzero unitless lengths (such as `mask-size` and
   /// `mask-position`).
   bool emitPxForMixedLengths = false;
+  /// Treat unitless `<number>` operands as incompatible with `<length>`/`<percentage>` operands so
+  /// properties like `line-height` step discretely instead of treating numbers as pixels.
+  bool distinguishUnitlessNumberAndLength = false;
   /// Preserve top-level comma layer separators and require matching per-layer structure for CSS
   /// comma-separated layer lists (such as `mask-size` and `mask-position`).
   bool preserveCommaLayers = false;

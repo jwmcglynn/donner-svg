@@ -1373,6 +1373,7 @@ void ConfigureValueKinds(Registry& registry, Entity target, std::string_view att
   const bool isMaskLengthList = attribute == "mask-size" || attribute == "mask-position";
   context.preserveCalcPercentage = PreservesCalcPercentage(attribute);
   context.emitPxForMixedLengths = EmitsPxForMixedLengths(attribute);
+  context.distinguishUnitlessNumberAndLength = attribute == "line-height";
   context.preserveCommaLayers = isMaskLengthList;
   context.textShadowValue = attribute == "text-shadow";
   context.numberPair = HasTrait(traits, AttributeTrait::NumberPair);
