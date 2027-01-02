@@ -8520,8 +8520,8 @@ private:
     }
   }
 
-  /// Whether \p byte is in one of the \ref unsearchedClusters_, and a character from there to the end
-  /// of that range needs a glyph.
+  /// Whether \p byte is in one of the \ref unsearchedClusters_, and a character from there to the
+  /// end of that range needs a glyph.
   bool isUnsearched(size_t byte) const {
     const auto next =
         std::ranges::upper_bound(unsearchedClusters_, byte, {}, &ChunkRange::byteStart);
