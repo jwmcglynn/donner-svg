@@ -602,13 +602,20 @@ export async function findProbedCanvasApplicationWorker(page: Page): Promise<Wor
   return probeRegistry.findOwner(page, applicationCanvasOwnerInWorker);
 }
 
-/** Wait for a unique acknowledged application owner within the caller's existing expect budget. */
-export async function expectSurfaceFrameProbeReady(page: Page): Promise<void> {
+/**
+ * Wait for a unique acknowledged application owner within the caller's existing expect budget, and
+ * return it. Use the returned worker. A busy owner can miss the answer bound of a second
+ * \ref findProbedCanvasApplicationWorker, which then returns null.
+ */
+export async function expectSurfaceFrameProbeReady(page: Page): Promise<Worker> {
+  const found: { owner: Worker | null } = { owner: null };
   await expect.poll(async () => {
     await installSurfaceFrameProbe(page);
-    return findProbedCanvasApplicationWorker(page);
+    found.owner = await findProbedCanvasApplicationWorker(page);
+    return found.owner;
   }, { message: "the application canvas owner must acknowledge the completion probe" }).not
     .toBeNull();
+  return found.owner!;
 }
 
 /**
