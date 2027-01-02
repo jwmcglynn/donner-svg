@@ -1,4 +1,4 @@
-load("//build_defs:rules.bzl", "donner_cc_library", "donner_cc_test")
+load("//build_defs:rules.bzl", "donner_cc_binary", "donner_cc_library", "donner_cc_test")
 
 donner_cc_library(
     name = "anim",
@@ -9,6 +9,7 @@ donner_cc_library(
         "JsonReader.cc",
         "RigFormat.cc",
         "Skeleton2D.cc",
+        "TestCharacter.cc",
     ],
     hdrs = [
         "AnimLimits.h",
@@ -18,12 +19,34 @@ donner_cc_library(
         "JsonReader.h",
         "RigFormat.h",
         "Skeleton2D.h",
+        "TestCharacter.h",
     ],
     visibility = ["//visibility:public"],
     deps = [
         "//donner/base",
         "//donner/css",
         "//donner/svg",
+    ],
+)
+
+donner_cc_library(
+    name = "rig_preview_lib",
+    srcs = ["RigPreviewRenderer.cc"],
+    hdrs = ["RigPreviewRenderer.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":anim",
+        "//donner/svg/renderer",
+    ],
+)
+
+donner_cc_binary(
+    name = "rig_preview",
+    srcs = ["tools/RigPreviewMain.cc"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":anim",
+        ":rig_preview_lib",
     ],
 )
 
