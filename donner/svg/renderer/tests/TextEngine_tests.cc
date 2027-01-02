@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <fstream>
@@ -1537,6 +1538,186 @@ TEST(TextEngineTest, BidiNormalPreparedOrdinaryDomControlHasSupplementaryAliases
               testing::Optional(testing::Field("x", &Vector2d::x, DoubleEq(82))));
   EXPECT_THAT(engine.getStartPositionOfChar(handle, 5),
               testing::Optional(testing::Field("x", &Vector2d::x, DoubleEq(144))));
+}
+
+TEST(TextEngineTest, HebrewMaqafHasOwnTextApiPositionsAndHitTarget) {
+  for (const bool full : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "full=" << full);
+    ParseWarningSink warnings;
+    auto parsed = parser::SVGParser::ParseSVG(
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 100'>"
+        "<text id='t' x='100' y='50' font-family='Mplus Hebrew' font-size='20'>"
+        "&#x5D0;&#x5BE;&#x5D1;</text></svg>",
+        warnings);
+    ASSERT_THAT(parsed, ParseResultIs(_));
+    auto document = std::move(parsed).result();
+    const auto target = document.querySelector("#t");
+    ASSERT_THAT(target, testing::Optional(_));
+
+    Registry& registry = document.registry();
+    FontManager fonts(registry);
+    ASSERT_THAT(static_cast<bool>(LoadResvgFont(fonts, "MPLUS1p-Regular.ttf", "Mplus Hebrew")),
+                testing::IsTrue());
+    std::unique_ptr<TextBackend> backend;
+    if (full) {
+      backend = std::make_unique<TextBackendFull>(fonts, registry);
+    } else {
+      backend = std::make_unique<TextBackendSimple>(fonts, registry);
+    }
+    TextEngine engine(fonts, registry, std::move(backend));
+    const auto handle = target->unsafeEntityHandle();
+    engine.prepareForElement(handle, warnings);
+
+    ASSERT_THAT(engine.getNumberOfChars(handle), Eq(3));
+    const double alefWidth = ValueOrTestFailure(engine.getSubStringLength(handle, 0, 1));
+    const double maqafWidth = ValueOrTestFailure(engine.getSubStringLength(handle, 1, 1));
+    const double betWidth = ValueOrTestFailure(engine.getSubStringLength(handle, 2, 1));
+    EXPECT_THAT(alefWidth, Gt(0.0));
+    EXPECT_THAT(maqafWidth, Gt(0.0));
+    EXPECT_THAT(betWidth, Gt(0.0));
+
+    const Vector2d start0 = ValueOrTestFailure(engine.getStartPositionOfChar(handle, 0));
+    const Vector2d end0 = ValueOrTestFailure(engine.getEndPositionOfChar(handle, 0));
+    const Vector2d start1 = ValueOrTestFailure(engine.getStartPositionOfChar(handle, 1));
+    const Vector2d end1 = ValueOrTestFailure(engine.getEndPositionOfChar(handle, 1));
+    const Vector2d start2 = ValueOrTestFailure(engine.getStartPositionOfChar(handle, 2));
+    const Vector2d end2 = ValueOrTestFailure(engine.getEndPositionOfChar(handle, 2));
+
+    EXPECT_THAT(end0, Vector2Near(start0.x - alefWidth, 50.0));
+    EXPECT_THAT(start1, Vector2Near(end0.x, end0.y));
+    EXPECT_THAT(end1, Vector2Near(start1.x - maqafWidth, 50.0));
+    EXPECT_THAT(start2, Vector2Near(end1.x, end1.y));
+    EXPECT_THAT(end2, Vector2Near(100.0, 50.0));
+
+    const Box2d maqafExtent = ValueOrTestFailure(engine.getExtentOfChar(handle, 1));
+    const Vector2d maqafCenter = (maqafExtent.topLeft + maqafExtent.bottomRight) * 0.5;
+    EXPECT_THAT(engine.getCharNumAtPosition(handle, maqafCenter), Eq(1));
+  }
+}
+
+TEST(TextEngineTest, HebrewMaqafWithPositionListPlacesEachCharacterAtItsOwnX) {
+  const auto collectGlyphPositions = [](const std::vector<TextRun>& runs) {
+    std::vector<std::pair<uint32_t, double>> positions;
+    for (const TextRun& run : runs) {
+      for (const TextGlyph& glyph : run.glyphs) {
+        positions.emplace_back(glyph.cluster, glyph.xPosition);
+      }
+    }
+    std::sort(positions.begin(), positions.end());
+    return positions;
+  };
+
+  for (const bool full : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "full=" << full);
+    for (const bool useMaqaf : {true, false}) {
+      SCOPED_TRACE(testing::Message() << "useMaqaf=" << useMaqaf);
+      ParseWarningSink warnings;
+      auto parsed = parser::SVGParser::ParseSVG(
+          std::string("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 100'>"
+                      "<text id='t' x='100 60 20' y='50' font-family='Mplus Hebrew' "
+                      "font-size='20'>&#x5D0;") +
+              (useMaqaf ? "&#x5BE;" : "-") + "&#x5D1;</text></svg>",
+          warnings);
+      ASSERT_THAT(parsed, ParseResultIs(_));
+      auto document = std::move(parsed).result();
+      const auto target = document.querySelector("#t");
+      ASSERT_THAT(target, testing::Optional(_));
+
+      Registry& registry = document.registry();
+      FontManager fonts(registry);
+      ASSERT_THAT(static_cast<bool>(LoadResvgFont(fonts, "MPLUS1p-Regular.ttf", "Mplus Hebrew")),
+                  testing::IsTrue());
+      std::unique_ptr<TextBackend> backend;
+      if (full) {
+        backend = std::make_unique<TextBackendFull>(fonts, registry);
+      } else {
+        backend = std::make_unique<TextBackendSimple>(fonts, registry);
+      }
+      TextEngine engine(fonts, registry, std::move(backend));
+      const auto handle = target->unsafeEntityHandle();
+      engine.prepareForElement(handle, warnings);
+
+      const auto& geometry = engine.ensureComputedTextGeometryComponent(handle);
+      const uint32_t secondCluster = 2u;
+      const uint32_t thirdCluster = useMaqaf ? 4u : 3u;
+      EXPECT_THAT(collectGlyphPositions(geometry.runs),
+                  ElementsAre(testing::Pair(0u, DoubleNear(100.0, 1e-4)),
+                              testing::Pair(secondCluster, DoubleNear(60.0, 1e-4)),
+                              testing::Pair(thirdCluster, DoubleNear(20.0, 1e-4))));
+
+      ASSERT_THAT(engine.getNumberOfChars(handle), Eq(3));
+      EXPECT_THAT(engine.getEndPositionOfChar(handle, 0),
+                  testing::Optional(Field("x", &Vector2d::x, DoubleNear(100.0, 1e-4))));
+      EXPECT_THAT(useMaqaf ? engine.getEndPositionOfChar(handle, 1)
+                           : engine.getStartPositionOfChar(handle, 1),
+                  testing::Optional(Field("x", &Vector2d::x, DoubleNear(60.0, 1e-4))));
+      EXPECT_THAT(engine.getEndPositionOfChar(handle, 2),
+                  testing::Optional(Field("x", &Vector2d::x, DoubleNear(20.0, 1e-4))));
+    }
+  }
+}
+
+TEST(TextEngineTest, AdjacentHebrewAndArabicCombiningMarksStayWithBaseLetter) {
+  struct MarkCase {
+    const char* label;
+    const char* fontFile;
+    const char* family;
+    const char* content;
+  };
+  constexpr std::array<MarkCase, 2> kCases = {{
+      {"hebrew-rafe", "MPLUS1p-Regular.ttf", "Mplus Hebrew", "&#x5D0;&#x5BF;&#x5D1;"},
+      {"arabic-rounded-zero", "Amiri-Regular.ttf", "Amiri", "&#x627;&#x6DF;&#x628;"},
+  }};
+
+  for (const MarkCase& testCase : kCases) {
+    SCOPED_TRACE(testCase.label);
+    for (const bool full : {false, true}) {
+      SCOPED_TRACE(testing::Message() << "full=" << full);
+      for (const bool positioned : {false, true}) {
+        SCOPED_TRACE(testing::Message() << "positioned=" << positioned);
+        ParseWarningSink warnings;
+        auto parsed = parser::SVGParser::ParseSVG(
+            std::string("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 100'>"
+                        "<text id='t' x='") +
+                (positioned ? "100 60 20" : "100") + "' y='50' font-family='" + testCase.family +
+                "' font-size='20'>" + testCase.content + "</text></svg>",
+            warnings);
+        ASSERT_THAT(parsed, ParseResultIs(_));
+        auto document = std::move(parsed).result();
+        const auto target = document.querySelector("#t");
+        ASSERT_THAT(target, testing::Optional(_));
+
+        Registry& registry = document.registry();
+        FontManager fonts(registry);
+        ASSERT_THAT(static_cast<bool>(LoadResvgFont(fonts, testCase.fontFile, testCase.family)),
+                    testing::IsTrue());
+        std::unique_ptr<TextBackend> backend;
+        if (full) {
+          backend = std::make_unique<TextBackendFull>(fonts, registry);
+        } else {
+          backend = std::make_unique<TextBackendSimple>(fonts, registry);
+        }
+        TextEngine engine(fonts, registry, std::move(backend));
+        const auto handle = target->unsafeEntityHandle();
+        engine.prepareForElement(handle, warnings);
+
+        ASSERT_THAT(engine.getNumberOfChars(handle), Eq(3));
+        EXPECT_THAT(engine.getSubStringLength(handle, 0, 1), testing::Optional(Gt(0.0)));
+        EXPECT_THAT(engine.getSubStringLength(handle, 1, 1),
+                    testing::Optional(DoubleNear(0.0, 1e-6)));
+        EXPECT_THAT(engine.getStartPositionOfChar(handle, 1),
+                    Eq(engine.getStartPositionOfChar(handle, 0)));
+        EXPECT_THAT(engine.getEndPositionOfChar(handle, 1),
+                    Eq(engine.getEndPositionOfChar(handle, 0)));
+        if (positioned) {
+          EXPECT_THAT(engine.getEndPositionOfChar(handle, 0),
+                      testing::Optional(Field("x", &Vector2d::x, DoubleNear(100.0, 1e-4))));
+          EXPECT_THAT(engine.getEndPositionOfChar(handle, 2),
+                      testing::Optional(Field("x", &Vector2d::x, DoubleNear(20.0, 1e-4))));
+        }
+      }
+    }
+  }
 }
 
 TEST(TextEngineTest, BidiNormalResourceRefusalKeepsTheWholeTextInLogicalOrder) {
