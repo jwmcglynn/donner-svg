@@ -314,30 +314,48 @@ std::array<Vector2d, 4> FrameCornersDoc(const Transform2d& documentFromText,
   return cornersDoc;
 }
 
-/// Map a DOM character index (which counts rendered glyphs only) back to a
-/// logical caret index into @p content (which also stores '\n' hard breaks).
-std::size_t LogicalIndexForDomChar(const std::u32string& content, std::size_t domChar) {
-  std::size_t domIndex = 0;
-  std::size_t logical = 0;
-  for (; logical < content.size(); ++logical) {
-    if (content[logical] == U'\n') {
-      continue;
-    }
-    const std::size_t units = content[logical] > 0xFFFF ? 2u : 1u;
-    if (domChar < domIndex + units) {
-      break;
-    }
-    domIndex += units;
+std::size_t DomUnitsForCodepoint(char32_t cp) {
+  if (cp == U'\n') {
+    return 0u;
   }
-  return logical;
+  return cp > 0xFFFF ? 2u : 1u;
 }
 
 std::size_t DomCharsBeforeLogicalIndex(const std::u32string& content, std::size_t logicalIndex) {
   std::size_t result = 0u;
-  for (std::size_t i = 0; i < logicalIndex && i < content.size(); ++i) {
-    result += content[i] == U'\n' ? 0u : (content[i] > 0xFFFF ? 2u : 1u);
+  const std::size_t limit = std::min(logicalIndex, content.size());
+  for (std::size_t i = 0; i < limit; ++i) {
+    result += DomUnitsForCodepoint(content[i]);
   }
   return result;
+}
+
+std::size_t DomUnitsInLine(const std::u32string& line) {
+  std::size_t units = 0u;
+  for (const char32_t cp : line) {
+    units += DomUnitsForCodepoint(cp);
+  }
+  return units;
+}
+
+std::pair<std::size_t, std::size_t> CaretLineColumnForIndex(
+    const std::vector<std::u32string>& lines, std::size_t index) {
+  std::size_t remaining = index;
+  for (std::size_t line = 0; line < lines.size(); ++line) {
+    const std::u32string& stored = lines[line];
+    const bool hardBreak = EndsWithHardBreak(stored);
+    const std::size_t visible = VisibleLength(stored);
+    // INVARIANT: A caret at a hard break belongs to the end of this line, but one at a soft break
+    // to the start of the next line, because the next typed character lands there.
+    if (remaining < visible || (hardBreak && remaining == visible) || line + 1u == lines.size()) {
+      return {line, std::min(remaining, visible)};
+    }
+    remaining -= stored.size();
+    if (!hardBreak && remaining == 0u) {
+      return {line + 1u, 0u};
+    }
+  }
+  return {lines.empty() ? 0u : lines.size() - 1u, 0u};
 }
 
 struct TextVerticalMetrics {
@@ -351,70 +369,6 @@ struct SelectedLineRange {
   double baselineY = 0.0;
   bool initialized = false;
 };
-
-class ForwardDomLogicalCursor {
-public:
-  explicit ForwardDomLogicalCursor(const std::u32string& content) : content_(content) {}
-
-  std::size_t logicalIndex(std::size_t domIndex) {
-    while (logicalIndex_ < content_.size()) {
-      if (content_[logicalIndex_] == U'\n') {
-        ++logicalIndex_;
-        continue;
-      }
-      const std::size_t units = content_[logicalIndex_] > 0xFFFF ? 2u : 1u;
-      if (domIndex < logicalDomStart_ + units) {
-        break;
-      }
-      logicalDomStart_ += units;
-      ++logicalIndex_;
-    }
-    return logicalIndex_;
-  }
-
-private:
-  const std::u32string& content_;
-  std::size_t logicalIndex_ = 0u;
-  std::size_t logicalDomStart_ = 0u;
-};
-
-template <typename PositionFn>
-std::vector<Box2d> BuildSelectedLineExtents(const std::u32string& content,
-                                            const TextTool::SelectionRange& selection,
-                                            std::span<const std::size_t> displayLineByLogicalIndex,
-                                            std::size_t lineCount,
-                                            const TextVerticalMetrics& verticalMetrics,
-                                            std::size_t domCharCount, PositionFn&& positions) {
-  std::vector<SelectedLineRange> rangesByLine(lineCount);
-  ForwardDomLogicalCursor cursor(content);
-  for (std::size_t domIndex = 0; domIndex < domCharCount; ++domIndex) {
-    const std::size_t logicalIndex = cursor.logicalIndex(domIndex);
-    if (logicalIndex >= content.size() || logicalIndex < selection.start ||
-        logicalIndex >= selection.end || logicalIndex >= displayLineByLogicalIndex.size() ||
-        IsHardBreak(content[logicalIndex])) {
-      continue;
-    }
-    const auto [start, end] = positions(domIndex);
-    SelectedLineRange& range = rangesByLine[displayLineByLogicalIndex[logicalIndex]];
-    const double minX = std::min(start.x, end.x);
-    const double maxX = std::max(start.x, end.x);
-    if (range.initialized) {
-      range.minX = std::min(range.minX, minX);
-      range.maxX = std::max(range.maxX, maxX);
-    } else {
-      range = SelectedLineRange{minX, maxX, start.y, true};
-    }
-  }
-  std::vector<Box2d> extents;
-  extents.reserve(rangesByLine.size());
-  for (const SelectedLineRange& range : rangesByLine) {
-    if (range.initialized) {
-      extents.emplace_back(Vector2d(range.minX, range.baselineY - verticalMetrics.ascent),
-                           Vector2d(range.maxX, range.baselineY + verticalMetrics.descent));
-    }
-  }
-  return extents;
-}
 
 /// Resolve a stable ascender-to-descender cell from the text's em-box.
 TextVerticalMetrics ResolveTextVerticalMetrics(const svg::SVGTextElement& text,
@@ -449,14 +403,6 @@ double VisibleLineHeight(
     const std::optional<svg::DonnerController::TextOccurrenceGeometry>& occurrence,
     double fallback) {
   return occurrence && occurrence->lineHeight > 0.0 ? occurrence->lineHeight : fallback;
-}
-
-TextVerticalMetrics VisibleVerticalMetrics(
-    const std::optional<svg::DonnerController::TextOccurrenceGeometry>& occurrence,
-    TextVerticalMetrics fallback) {
-  return occurrence && occurrence->ascent > 0.0 && occurrence->descent >= 0.0
-             ? TextVerticalMetrics{occurrence->ascent, occurrence->descent}
-             : fallback;
 }
 
 /// Creation box for a text-box drag release, or nullopt for a click or a
@@ -529,143 +475,321 @@ void AppendWrappedLines(const std::u32string& hardLine, std::span<const double> 
   output.push_back(hardLine.substr(lineStart));
 }
 
-struct OccurrenceCaretCell {
+std::vector<std::u32string> BuildDisplayLines(const std::u32string& content,
+                                              const std::optional<Box2d>& boxText,
+                                              std::span<const double> cachedCharWidths) {
+  std::vector<std::u32string> hardLines = SplitAtHardBreaks(content);
+  if (!boxText.has_value() || cachedCharWidths.empty()) {
+    return hardLines;
+  }
+
+  std::vector<std::u32string> wrapped;
+  std::span<const double> widths = cachedCharWidths;
+  for (const std::u32string& hardLine : hardLines) {
+    AppendWrappedLines(hardLine, widths, boxText->size().x, wrapped);
+    // INVARIANT: The widths are those of the characters that the DOM has, which are all but '\n'.
+    // Without that, the widths after a break would belong to other characters.
+    const std::size_t domCharacters = hardLine.size() - (hardLine.ends_with(U'\n') ? 1u : 0u);
+    widths = widths.subspan(std::min(domCharacters, widths.size()));
+  }
+  return wrapped;
+}
+
+struct CharacterSpan {
+  Vector2d start;
+  Vector2d end;
+  std::optional<std::pair<double, double>> verticalBounds;
+};
+
+struct CaretPlacement {
+  double x = 0.0;
+  double baselineY = 0.0;
+  double top = 0.0;
+  double bottom = 0.0;
+};
+
+struct TextCaretLayout {
+  const svg::DonnerController::TextOccurrenceGeometry* occurrence = nullptr;
+  const svg::SVGTextElement* text = nullptr;
+  std::size_t domCharCount = 0u;
+  const std::u32string* content = nullptr;
+  const std::vector<std::u32string>* lines = nullptr;
+  Vector2d originText = Vector2d::Zero();
+  double lineHeight = 0.0;
+  TextVerticalMetrics verticalMetrics;
+
+  std::optional<CharacterSpan> characterAt(std::size_t domIndex) const {
+    if (domIndex >= domCharCount) {
+      return std::nullopt;
+    }
+    if (occurrence != nullptr) {
+      const auto& character = occurrence->characters[domIndex];
+      const auto vertical = character.hasExtent
+                                ? std::make_optional(std::pair(character.extent.topLeft.y,
+                                                               character.extent.bottomRight.y))
+                                : std::nullopt;
+      return CharacterSpan{character.startPosition, character.endPosition, vertical};
+    }
+    return CharacterSpan{text->getStartPositionOfChar(domIndex).value_or(Vector2d()),
+                         text->getEndPositionOfChar(domIndex).value_or(Vector2d()), std::nullopt};
+  }
+};
+
+TextCaretLayout MakeTextCaretLayout(
+    const std::optional<svg::DonnerController::TextOccurrenceGeometry>& occurrence,
+    const svg::SVGTextElement& text, const std::u32string& content,
+    const std::vector<std::u32string>& lines, const Vector2d& originText, double fontSize) {
+  const bool hasOccurrenceVertical =
+      occurrence.has_value() && occurrence->ascent > 0.0 && occurrence->descent >= 0.0;
+  const TextVerticalMetrics verticalMetrics =
+      hasOccurrenceVertical ? TextVerticalMetrics{occurrence->ascent, occurrence->descent}
+                            : ResolveTextVerticalMetrics(text, fontSize);
+  const std::size_t domCharCount =
+      occurrence.has_value() ? occurrence->characters.size()
+                             : static_cast<std::size_t>(std::max(0L, text.getNumberOfChars()));
+  return TextCaretLayout{
+      .occurrence = occurrence.has_value() ? &*occurrence : nullptr,
+      .text = &text,
+      .domCharCount = domCharCount,
+      .content = &content,
+      .lines = &lines,
+      .originText = originText,
+      .lineHeight = VisibleLineHeight(occurrence, fontSize * TextTool::kLineHeightFactor),
+      .verticalMetrics = verticalMetrics};
+}
+
+CaretPlacement FallbackCaretPlacement(const TextCaretLayout& layout, std::size_t line) {
+  const double baselineY = layout.originText.y + static_cast<double>(line) * layout.lineHeight;
+  return CaretPlacement{.x = layout.originText.x,
+                        .baselineY = baselineY,
+                        .top = baselineY - layout.verticalMetrics.ascent,
+                        .bottom = baselineY + layout.verticalMetrics.descent};
+}
+
+CaretPlacement CaretPlacementFromSpan(const CharacterSpan& span, bool useEnd,
+                                      const TextVerticalMetrics& metrics) {
+  const Vector2d position = useEnd ? span.end : span.start;
+  const double top = span.verticalBounds ? span.verticalBounds->first : position.y - metrics.ascent;
+  const double bottom =
+      span.verticalBounds ? span.verticalBounds->second : position.y + metrics.descent;
+  return CaretPlacement{.x = position.x, .baselineY = position.y, .top = top, .bottom = bottom};
+}
+
+/// Returns the local-space cursor placement at (@p line, @p column) in @p layout.
+///
+/// SPEC: At a mixed-direction boundary, the cursor takes the end of the character before it on the
+/// line, and the start of the next character only when none precedes it on that line. Callers
+/// querying the leading edge of a specific character pass @p preferNextCharacter = true.
+CaretPlacement CaretPlacementOnLine(const TextCaretLayout& layout, std::size_t line,
+                                    std::size_t column, std::size_t domCharsBefore,
+                                    bool preferNextCharacter = false) {
+  const std::size_t visible =
+      line < layout.lines->size() ? VisibleLength((*layout.lines)[line]) : 0u;
+  const bool hasPrev = column > 0u && domCharsBefore > 0u;
+  const bool hasNext = column < visible;
+  if (preferNextCharacter ? hasNext : (!hasPrev && hasNext)) {
+    if (const auto span = layout.characterAt(domCharsBefore)) {
+      return CaretPlacementFromSpan(*span, /*useEnd=*/false, layout.verticalMetrics);
+    }
+  } else if (hasPrev) {
+    if (const auto span = layout.characterAt(domCharsBefore - 1u)) {
+      return CaretPlacementFromSpan(*span, /*useEnd=*/true, layout.verticalMetrics);
+    }
+  }
+  return FallbackCaretPlacement(layout, line);
+}
+
+CaretPlacement CaretPlacementAtIndex(const TextCaretLayout& layout, std::size_t index) {
+  const auto [line, column] = CaretLineColumnForIndex(*layout.lines, index);
+  return CaretPlacementOnLine(layout, line, column,
+                              DomCharsBeforeLogicalIndex(*layout.content, index));
+}
+
+void ExtendSelectedLineRange(SelectedLineRange& range, double minX, double maxX, double baselineY) {
+  if (range.initialized) {
+    range.minX = std::min(range.minX, minX);
+    range.maxX = std::max(range.maxX, maxX);
+  } else {
+    range = SelectedLineRange{minX, maxX, baselineY, true};
+  }
+}
+
+std::optional<Box2d> BuildSelectedLineExtentForLine(const TextCaretLayout& layout,
+                                                    const TextTool::SelectionRange& selection,
+                                                    std::size_t lineIndex,
+                                                    std::size_t lineLogicalStart,
+                                                    std::size_t lineDomStart) {
+  const std::u32string& line = (*layout.lines)[lineIndex];
+  const std::size_t visible = VisibleLength(line);
+  std::size_t domOffset = lineDomStart;
+  SelectedLineRange range;
+  for (std::size_t col = 0u; col < visible && domOffset < layout.domCharCount; ++col) {
+    const std::size_t logical = lineLogicalStart + col;
+    const std::size_t units = DomUnitsForCodepoint(line[col]);
+    if (logical >= selection.start && logical < selection.end) {
+      const CaretPlacement start =
+          CaretPlacementOnLine(layout, lineIndex, col, domOffset, /*preferNextCharacter=*/true);
+      const CaretPlacement end =
+          CaretPlacementOnLine(layout, lineIndex, col + 1u, domOffset + units,
+                               /*preferNextCharacter=*/false);
+      ExtendSelectedLineRange(range, std::min(start.x, end.x), std::max(start.x, end.x),
+                              start.baselineY);
+    }
+    domOffset += units;
+  }
+  if (!range.initialized) {
+    return std::nullopt;
+  }
+  return Box2d(Vector2d(range.minX, range.baselineY - layout.verticalMetrics.ascent),
+               Vector2d(range.maxX, range.baselineY + layout.verticalMetrics.descent));
+}
+
+std::vector<Box2d> BuildSelectedLineExtents(const TextCaretLayout& layout,
+                                            const TextTool::SelectionRange& selection) {
+  std::vector<Box2d> extents;
+  if (layout.domCharCount == 0u) {
+    return extents;
+  }
+  std::size_t lineLogicalStart = 0u;
+  std::size_t lineDomStart = 0u;
+  for (std::size_t lineIndex = 0u; lineIndex < layout.lines->size(); ++lineIndex) {
+    const std::u32string& line = (*layout.lines)[lineIndex];
+    if (const std::optional<Box2d> extent = BuildSelectedLineExtentForLine(
+            layout, selection, lineIndex, lineLogicalStart, lineDomStart)) {
+      extents.push_back(*extent);
+    }
+    lineLogicalStart += line.size();
+    lineDomStart += DomUnitsInLine(line);
+  }
+  return extents;
+}
+
+struct CaretCell {
   std::size_t before = 0u;
   std::size_t after = 0u;
   double startX = 0.0;
   double endX = 0.0;
 };
 
-struct OccurrenceCaretLine {
+struct CaretLine {
   double baselineY = 0.0;
   double minX = 0.0;
   double maxX = 0.0;
-  std::vector<OccurrenceCaretCell> cells;
+  std::vector<CaretCell> cells;
 };
 
-/// Returns the caret positions at both sides of the DOM character \p domIndex.
-OccurrenceCaretCell CaretCellForDomChar(const std::u32string& content, std::size_t domIndex,
-                                        const Vector2d& start, const Vector2d& end) {
-  const std::size_t logical = LogicalIndexForDomChar(content, domIndex);
-  // INVARIANT: The position after a hard break is on the next line, so a click on this line must
-  // not reach it.
-  const bool staysOnLine = logical < content.size() && !IsHardBreak(content[logical]);
-  return OccurrenceCaretCell{.before = logical,
-                             .after = staysOnLine ? logical + 1u : logical,
-                             .startX = start.x,
-                             .endX = end.x};
+void AppendCaretCell(CaretLine& caretLine, std::size_t logical, const CaretPlacement& start,
+                     const CaretPlacement& end) {
+  const double cellMinX = std::min(start.x, end.x);
+  const double cellMaxX = std::max(start.x, end.x);
+  if (caretLine.cells.empty()) {
+    caretLine.baselineY = start.baselineY;
+    caretLine.minX = cellMinX;
+    caretLine.maxX = cellMaxX;
+  } else {
+    caretLine.minX = std::min(caretLine.minX, cellMinX);
+    caretLine.maxX = std::max(caretLine.maxX, cellMaxX);
+  }
+  caretLine.cells.push_back(
+      CaretCell{.before = logical, .after = logical + 1u, .startX = start.x, .endX = end.x});
 }
 
-std::vector<OccurrenceCaretLine> BuildOccurrenceCaretLines(
-    const svg::DonnerController::TextOccurrenceGeometry& occurrence,
-    const std::u32string& content) {
-  std::vector<OccurrenceCaretLine> lines;
-  constexpr double kBaselineYToleranceLocal = 0.25;
-  for (std::size_t i = 0; i < occurrence.characters.size(); ++i) {
-    const auto& character = occurrence.characters[i];
-    const Vector2d start = character.startPosition;
-    const Vector2d end = character.endPosition;
-    if (lines.empty() || std::abs(start.y - lines.back().baselineY) > kBaselineYToleranceLocal) {
-      lines.push_back(OccurrenceCaretLine{.baselineY = start.y,
-                                          .minX = std::min(start.x, end.x),
-                                          .maxX = std::max(start.x, end.x)});
+std::optional<CaretLine> BuildCaretLineForDisplayLine(const TextCaretLayout& layout,
+                                                      std::size_t lineIndex,
+                                                      std::size_t lineLogicalStart,
+                                                      std::size_t lineDomStart) {
+  const std::u32string& line = (*layout.lines)[lineIndex];
+  const std::size_t visible = VisibleLength(line);
+  std::size_t domOffset = lineDomStart;
+  CaretLine caretLine;
+  caretLine.cells.reserve(visible);
+  for (std::size_t col = 0u; col < visible && domOffset < layout.domCharCount; ++col) {
+    const std::size_t units = DomUnitsForCodepoint(line[col]);
+    const CaretPlacement start =
+        CaretPlacementOnLine(layout, lineIndex, col, domOffset, /*preferNextCharacter=*/true);
+    const CaretPlacement end = CaretPlacementOnLine(layout, lineIndex, col + 1u, domOffset + units,
+                                                    /*preferNextCharacter=*/false);
+    AppendCaretCell(caretLine, lineLogicalStart + col, start, end);
+    domOffset += units;
+  }
+  return caretLine.cells.empty() ? std::nullopt : std::make_optional(std::move(caretLine));
+}
+
+std::vector<CaretLine> BuildCaretLines(const TextCaretLayout& layout) {
+  std::vector<CaretLine> lines;
+  if (layout.domCharCount == 0u) {
+    return lines;
+  }
+  std::size_t lineLogicalStart = 0u;
+  std::size_t lineDomStart = 0u;
+  for (std::size_t lineIndex = 0u; lineIndex < layout.lines->size(); ++lineIndex) {
+    const std::u32string& line = (*layout.lines)[lineIndex];
+    if (std::optional<CaretLine> caretLine =
+            BuildCaretLineForDisplayLine(layout, lineIndex, lineLogicalStart, lineDomStart)) {
+      lines.push_back(std::move(*caretLine));
     }
-    OccurrenceCaretLine& line = lines.back();
-    line.minX = std::min(line.minX, std::min(start.x, end.x));
-    line.maxX = std::max(line.maxX, std::max(start.x, end.x));
-    line.cells.push_back(CaretCellForDomChar(content, i, start, end));
+    lineLogicalStart += line.size();
+    lineDomStart += DomUnitsInLine(line);
   }
   return lines;
 }
 
-template <typename Fallback>
-std::vector<OccurrenceCaretLine> BuildPreferredCaretLines(
-    const std::optional<svg::DonnerController::TextOccurrenceGeometry>& occurrence,
-    const std::u32string& content, Fallback&& fallback) {
-  return occurrence ? BuildOccurrenceCaretLines(*occurrence, content) : fallback();
-}
-
-struct OccurrenceCaretChrome {
-  double x = 0.0;
-  double top = 0.0;
-  double bottom = 0.0;
-  Box2d frame;
-};
-
-struct OccurrenceCaretLocation {
-  std::size_t domCharsBefore = 0u;
-  bool startsLogicalLine = false;
-  bool hasCharacterOnLine = false;
-};
-
-OccurrenceCaretLocation ResolveOccurrenceCaretLocation(const std::u32string& content,
-                                                       std::size_t caretIndex,
-                                                       bool startsDisplayLine) {
-  return OccurrenceCaretLocation{
-      .domCharsBefore = DomCharsBeforeLogicalIndex(content, caretIndex),
-      .startsLogicalLine = startsDisplayLine || (caretIndex > 0u && caretIndex <= content.size() &&
-                                                 IsHardBreak(content[caretIndex - 1u])),
-      .hasCharacterOnLine = caretIndex < content.size() && !IsHardBreak(content[caretIndex])};
-}
-
-double OccurrenceCaretX(const svg::DonnerController::TextOccurrenceGeometry& occurrence,
-                        const OccurrenceCaretLocation& location, double fallback) {
-  if (location.startsLogicalLine) {
-    return location.hasCharacterOnLine && location.domCharsBefore < occurrence.characters.size()
-               ? occurrence.characters[location.domCharsBefore].startPosition.x
-               : fallback;
+double AxisDistanceToInterval(double value, double low, double high) {
+  if (value < low) {
+    return low - value;
   }
-  if (location.domCharsBefore > 0u && location.domCharsBefore <= occurrence.characters.size()) {
-    return occurrence.characters[location.domCharsBefore - 1u].endPosition.x;
+  return value > high ? value - high : 0.0;
+}
+
+const CaretLine* FindNearestCaretLine(const std::vector<CaretLine>& caretLines,
+                                      const Vector2d& textPoint,
+                                      const TextVerticalMetrics& verticalMetrics,
+                                      bool clampToNearestLine) {
+  const CaretLine* nearest = nullptr;
+  double nearestY = 0.0;
+  double nearestX = 0.0;
+  for (const CaretLine& line : caretLines) {
+    const double top = line.baselineY - verticalMetrics.ascent;
+    const double bottom = line.baselineY + verticalMetrics.descent;
+    const double distY = AxisDistanceToInterval(textPoint.y, top, bottom);
+    const double distX = AxisDistanceToInterval(textPoint.x, line.minX, line.maxX);
+    if (!clampToNearestLine && (distY > 0.0 || distX > 0.0)) {
+      continue;
+    }
+    if (!nearest || distY < nearestY || (distY == nearestY && distX < nearestX)) {
+      nearest = &line;
+      nearestY = distY;
+      nearestX = distX;
+    }
   }
-  return occurrence.characters.empty() ? fallback : occurrence.characters.front().startPosition.x;
+  return nearest;
 }
 
-std::pair<double, double> OccurrenceCaretVerticalBounds(
-    const svg::DonnerController::TextOccurrenceGeometry& occurrence,
-    const OccurrenceCaretLocation& location, double fallbackTop, double fallbackBottom) {
-  if (occurrence.characters.empty() ||
-      (location.startsLogicalLine && !location.hasCharacterOnLine)) {
-    return {fallbackTop, fallbackBottom};
+std::size_t NearestCaretInLine(const CaretLine& line, double x) {
+  // INVARIANT: In mixed-direction lines, two non-adjacent characters can share an x edge. Prefer
+  // the character cell that contains x so clicks inside a glyph pick that character's side.
+  for (const CaretCell& cell : line.cells) {
+    const double minX = std::min(cell.startX, cell.endX);
+    const double maxX = std::max(cell.startX, cell.endX);
+    if (x >= minX && x <= maxX) {
+      return std::abs(x - cell.endX) < std::abs(x - cell.startX) ? cell.after : cell.before;
+    }
   }
-  const auto& adjacent =
-      occurrence.characters[std::min(location.domCharsBefore, occurrence.characters.size() - 1u)];
-  return adjacent.hasExtent ? std::pair(adjacent.extent.topLeft.y, adjacent.extent.bottomRight.y)
-                            : std::pair(fallbackTop, fallbackBottom);
-}
-
-OccurrenceCaretChrome BuildOccurrenceCaretChrome(
-    const svg::DonnerController::TextOccurrenceGeometry& occurrence, const std::u32string& content,
-    std::size_t caretIndex, bool startsDisplayLine, double fallbackX, double fallbackTop,
-    double fallbackBottom) {
-  OccurrenceCaretChrome result{fallbackX, fallbackTop, fallbackBottom, occurrence.frame};
-  const OccurrenceCaretLocation location =
-      ResolveOccurrenceCaretLocation(content, caretIndex, startsDisplayLine);
-  result.x = OccurrenceCaretX(occurrence, location, fallbackX);
-  const auto [top, bottom] =
-      OccurrenceCaretVerticalBounds(occurrence, location, fallbackTop, fallbackBottom);
-  result.top = top;
-  result.bottom = bottom;
-  return result;
-}
-
-void ApplyOccurrenceCaretChrome(const std::optional<OccurrenceCaretChrome>& occurrence, double& x,
-                                double& top, double& bottom) {
-  if (occurrence) {
-    x = occurrence->x;
-    top = occurrence->top;
-    bottom = occurrence->bottom;
+  std::size_t nearestCaret = line.cells.front().before;
+  double nearestDistance = std::abs(x - line.cells.front().startX);
+  for (const CaretCell& cell : line.cells) {
+    const double beforeDistance = std::abs(x - cell.startX);
+    if (beforeDistance < nearestDistance) {
+      nearestCaret = cell.before;
+      nearestDistance = beforeDistance;
+    }
+    const double afterDistance = std::abs(x - cell.endX);
+    if (afterDistance < nearestDistance) {
+      nearestCaret = cell.after;
+      nearestDistance = afterDistance;
+    }
   }
-}
-
-std::optional<OccurrenceCaretChrome> BuildOptionalOccurrenceCaretChrome(
-    const std::optional<svg::DonnerController::TextOccurrenceGeometry>& occurrence,
-    const std::u32string& content, std::size_t caretIndex, bool startsDisplayLine, double fallbackX,
-    double fallbackTop, double fallbackBottom) {
-  return occurrence ? std::make_optional(BuildOccurrenceCaretChrome(
-                          *occurrence, content, caretIndex, startsDisplayLine, fallbackX,
-                          fallbackTop, fallbackBottom))
-                    : std::nullopt;
+  return nearestCaret;
 }
 
 }  // namespace
@@ -1003,72 +1127,20 @@ std::optional<std::size_t> TextTool::caretIndexAtPoint(const Vector2d& documentP
   }
 
   const Vector2d textPoint = documentFromText_.inverse().transformPosition(documentPoint);
-  using CaretLine = OccurrenceCaretLine;
+  const std::vector<std::u32string> lines =
+      BuildDisplayLines(content_, boxText_, cachedCharWidths_);
   const auto occurrence = textOccurrenceGeometry();
-  const std::vector<CaretLine> caretLines = BuildPreferredCaretLines(occurrence, content_, [this] {
-    return sessionText_->withWriteAccess([this](svg::DocumentWriteAccess&, EntityHandle) {
-      std::vector<CaretLine> lines;
-      const long charCount = sessionText_->getNumberOfChars();
-      constexpr double kBaselineYToleranceLocal = 0.25;
-      for (long i = 0; i < charCount; ++i) {
-        const std::size_t domIndex = static_cast<std::size_t>(i);
-        const Vector2d start = sessionText_->getStartPositionOfChar(domIndex).value_or(Vector2d());
-        const Vector2d end = sessionText_->getEndPositionOfChar(domIndex).value_or(Vector2d());
-        if (lines.empty() ||
-            std::abs(start.y - lines.back().baselineY) > kBaselineYToleranceLocal) {
-          lines.push_back(CaretLine{.baselineY = start.y,
-                                    .minX = std::min(start.x, end.x),
-                                    .maxX = std::max(start.x, end.x)});
-        }
-        CaretLine& line = lines.back();
-        line.minX = std::min(line.minX, std::min(start.x, end.x));
-        line.maxX = std::max(line.maxX, std::max(start.x, end.x));
-        line.cells.push_back(CaretCellForDomChar(content_, domIndex, start, end));
-      }
-      return lines;
-    });
-  });
-  if (caretLines.empty()) {
-    return std::nullopt;
-  }
-
-  const TextVerticalMetrics verticalMetrics = ResolveTextVerticalMetrics(*sessionText_, fontSize_);
-  const CaretLine* nearestLine = nullptr;
-  double nearestLineDistance = 0.0;
-  for (const CaretLine& line : caretLines) {
-    const double top = line.baselineY - verticalMetrics.ascent;
-    const double bottom = line.baselineY + verticalMetrics.descent;
-    const bool insideY = textPoint.y >= top && textPoint.y <= bottom;
-    const bool insideX = textPoint.x >= line.minX && textPoint.x <= line.maxX;
-    if (!clampToNearestLine && (!insideX || !insideY)) {
-      continue;
-    }
-    const double distance =
-        textPoint.y < top ? top - textPoint.y : (textPoint.y > bottom ? textPoint.y - bottom : 0.0);
-    if (!nearestLine || distance < nearestLineDistance) {
-      nearestLine = &line;
-      nearestLineDistance = distance;
-    }
-  }
-  if (!nearestLine) {
-    return std::nullopt;
-  }
-
-  std::size_t nearestCaret = nearestLine->cells.front().before;
-  double nearestCaretDistance = std::abs(textPoint.x - nearestLine->cells.front().startX);
-  for (const OccurrenceCaretCell& cell : nearestLine->cells) {
-    const double beforeDistance = std::abs(textPoint.x - cell.startX);
-    if (beforeDistance < nearestCaretDistance) {
-      nearestCaret = cell.before;
-      nearestCaretDistance = beforeDistance;
-    }
-    const double afterDistance = std::abs(textPoint.x - cell.endX);
-    if (afterDistance < nearestCaretDistance) {
-      nearestCaret = cell.after;
-      nearestCaretDistance = afterDistance;
-    }
-  }
-  return nearestCaret;
+  return sessionText_->withWriteAccess(
+      [&](svg::DocumentWriteAccess&, EntityHandle) -> std::optional<std::size_t> {
+        const TextCaretLayout layout =
+            MakeTextCaretLayout(occurrence, *sessionText_, content_, lines, originText_, fontSize_);
+        const std::vector<CaretLine> caretLines = BuildCaretLines(layout);
+        const CaretLine* nearestLine =
+            FindNearestCaretLine(caretLines, textPoint, layout.verticalMetrics, clampToNearestLine);
+        return nearestLine != nullptr
+                   ? std::make_optional(NearestCaretInLine(*nearestLine, textPoint.x))
+                   : std::nullopt;
+      });
 }
 
 std::optional<Box2d> TextTool::sessionFrameLocal() const {
@@ -1709,21 +1781,7 @@ void TextTool::syncContentToDom(EditorApp& editor) {
 
 std::vector<std::u32string> TextTool::displayLines(EditorApp& editor) const {
   (void)editor;
-  std::vector<std::u32string> hardLines = SplitAtHardBreaks(content_);
-  if (!boxText_.has_value() || cachedCharWidths_.empty()) {
-    return hardLines;
-  }
-
-  std::vector<std::u32string> wrapped;
-  std::span<const double> widths = cachedCharWidths_;
-  for (const std::u32string& hardLine : hardLines) {
-    AppendWrappedLines(hardLine, widths, boxText_->size().x, wrapped);
-    // INVARIANT: The widths are those of the characters that the DOM has, which are all but '\n'.
-    // Without that, the widths after a break would belong to other characters.
-    const std::size_t domCharacters = hardLine.size() - (hardLine.ends_with(U'\n') ? 1u : 0u);
-    widths = widths.subspan(std::min(domCharacters, widths.size()));
-  }
-  return wrapped;
+  return BuildDisplayLines(content_, boxText_, cachedCharWidths_);
 }
 
 std::vector<double> TextTool::measureCharacterWidths(EditorApp& editor) const {
@@ -1750,22 +1808,7 @@ std::vector<double> TextTool::measureCharacterWidths(EditorApp& editor) const {
 
 std::pair<std::size_t, std::size_t> TextTool::caretLineColumn(
     const std::vector<std::u32string>& lines) const {
-  std::size_t remaining = caretIndex_;
-  for (std::size_t line = 0; line < lines.size(); ++line) {
-    const std::u32string& stored = lines[line];
-    const bool hardBreak = EndsWithHardBreak(stored);
-    const std::size_t visible = VisibleLength(stored);
-    // INVARIANT: A caret at a hard break belongs to the end of this line, but one at a soft break
-    // to the start of the next line, because the next typed character lands there.
-    if (remaining < visible || (hardBreak && remaining == visible) || line + 1u == lines.size()) {
-      return {line, std::min(remaining, visible)};
-    }
-    remaining -= stored.size();
-    if (!hardBreak && remaining == 0 && line + 1u < lines.size()) {
-      return {line + 1u, 0u};
-    }
-  }
-  return {lines.empty() ? 0u : lines.size() - 1u, 0u};
+  return CaretLineColumnForIndex(lines, caretIndex_);
 }
 
 void TextTool::applyWaitingEdits(EditorApp& editor) {
@@ -1909,53 +1952,16 @@ std::optional<TextTool::EditingChrome> TextTool::editingChrome(EditorApp& editor
   if (!access.has_value()) {
     return std::nullopt;
   }
-  const std::vector<std::u32string> lines = displayLines(const_cast<EditorApp&>(editor));
-  const auto [line, column] = caretLineColumn(lines);
+  const std::vector<std::u32string> lines =
+      BuildDisplayLines(content_, boxText_, cachedCharWidths_);
   const auto occurrence = textOccurrenceGeometry();
-
-  // Caret X: origin plus the measured widths of the code points before the
-  // caret on its display line. Caret Y: the line's baseline. Both computed
-  // in the text's local space, then mapped to document space.
-  double caretX = originText_.x;
-  std::size_t widthIndex = 0;
-  for (std::size_t i = 0; i < line; ++i) {
-    for (const char32_t cp : lines[i]) {
-      if (cp != U'\n') {
-        ++widthIndex;
-      }
-    }
-  }
-  if (!boxText_.has_value() && column > 0u) {
-    // Point text has no wrapping dependency on cached widths. Read just the
-    // glyph adjacent to the caret instead of scanning every glyph after each
-    // edit. DOM character indices exclude the logical hard-break markers.
-    const std::size_t domCharsBeforeCaret = DomCharsBeforeLogicalIndex(content_, caretIndex_);
-    if (domCharsBeforeCaret > 0u) {
-      caretX = sessionText_->withWriteAccess(
-          [this, domChar = domCharsBeforeCaret - 1u](svg::DocumentWriteAccess&, EntityHandle) {
-            return sessionText_->getEndPositionOfChar(domChar).value_or(Vector2d()).x;
-          });
-    }
-  } else {
-    for (std::size_t i = 0; i < column; ++i) {
-      caretX += widthIndex < cachedCharWidths_.size() ? cachedCharWidths_[widthIndex] : 0.0;
-      ++widthIndex;
-    }
-  }
-
-  const double lineHeight = VisibleLineHeight(occurrence, fontSize_ * kLineHeightFactor);
-  const double baselineY = originText_.y + static_cast<double>(line) * lineHeight;
-  const TextVerticalMetrics verticalMetrics =
-      VisibleVerticalMetrics(occurrence, ResolveTextVerticalMetrics(*sessionText_, fontSize_));
-  double caretTop = baselineY - verticalMetrics.ascent;
-  double caretBottom = baselineY + verticalMetrics.descent;
-  const std::optional<OccurrenceCaretChrome> occurrenceChrome = BuildOptionalOccurrenceCaretChrome(
-      occurrence, content_, caretIndex_, line > 0u && column == 0u, caretX, caretTop, caretBottom);
-  ApplyOccurrenceCaretChrome(occurrenceChrome, caretX, caretTop, caretBottom);
+  const TextCaretLayout layout =
+      MakeTextCaretLayout(occurrence, *sessionText_, content_, lines, originText_, fontSize_);
+  const CaretPlacement caret = CaretPlacementAtIndex(layout, caretIndex_);
 
   EditingChrome chrome;
-  chrome.caretTopDoc = documentFromText_.transformPosition(Vector2d(caretX, caretTop));
-  chrome.caretBottomDoc = documentFromText_.transformPosition(Vector2d(caretX, caretBottom));
+  chrome.caretTopDoc = documentFromText_.transformPosition(Vector2d(caret.x, caret.top));
+  chrome.caretBottomDoc = documentFromText_.transformPosition(Vector2d(caret.x, caret.bottom));
   const float frameOpacity = pointFrameOpacity();
   const std::optional<Box2d> frameLocal = visibleSessionFrameLocal(occurrence);
   if (frameLocal.has_value()) {
@@ -1963,33 +1969,7 @@ std::optional<TextTool::EditingChrome> TextTool::editingChrome(EditorApp& editor
     chrome.frameOpacity = frameOpacity;
   }
   if (const std::optional<SelectionRange> selection = selectionRange(); selection.has_value()) {
-    std::vector<std::size_t> displayLineByLogicalIndex;
-    displayLineByLogicalIndex.reserve(content_.size());
-    for (std::size_t displayLine = 0u; displayLine < lines.size(); ++displayLine) {
-      for (std::size_t column = 0u; column < lines[displayLine].size(); ++column) {
-        displayLineByLogicalIndex.push_back(displayLine);
-      }
-    }
-    const std::vector<Box2d> selectedLineExtents =
-        occurrence
-            ? BuildSelectedLineExtents(content_, *selection, displayLineByLogicalIndex,
-                                       lines.size(), verticalMetrics, occurrence->characters.size(),
-                                       [&](std::size_t domIndex) {
-                                         const auto& character = occurrence->characters[domIndex];
-                                         return std::pair(character.startPosition,
-                                                          character.endPosition);
-                                       })
-            : sessionText_->withWriteAccess([&](svg::DocumentWriteAccess&, EntityHandle) {
-                const std::size_t domCharCount =
-                    static_cast<std::size_t>(std::max(0L, sessionText_->getNumberOfChars()));
-                return BuildSelectedLineExtents(
-                    content_, *selection, displayLineByLogicalIndex, lines.size(), verticalMetrics,
-                    domCharCount, [&](std::size_t domIndex) {
-                      return std::pair(
-                          sessionText_->getStartPositionOfChar(domIndex).value_or(Vector2d()),
-                          sessionText_->getEndPositionOfChar(domIndex).value_or(Vector2d()));
-                    });
-              });
+    const std::vector<Box2d> selectedLineExtents = BuildSelectedLineExtents(layout, *selection);
     chrome.selectionQuadsDoc.reserve(selectedLineExtents.size());
     for (const Box2d& extent : selectedLineExtents) {
       chrome.selectionQuadsDoc.push_back(FrameCornersDoc(documentFromText_, extent));
