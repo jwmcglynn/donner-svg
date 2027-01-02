@@ -24,11 +24,38 @@ donner_cc_library(
     ],
 )
 
+donner_cc_library(
+    name = "gltf_writer",
+    srcs = ["GltfWriter.cc"],
+    hdrs = ["GltfWriter.h"],
+    implementation_deps = [
+        ":mesh_builder",
+        "//donner/base/json",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":gltf_types",
+        "//donner/base",
+    ],
+)
+
 donner_cc_test(
     name = "mesh_builder_tests",
     srcs = ["tests/MeshBuilder_tests.cc"],
     deps = [
         ":mesh_builder",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "gltf_writer_tests",
+    srcs = ["tests/GltfWriter_tests.cc"],
+    deps = [
+        ":gltf_writer",
+        ":mesh_builder",
+        "//donner/base/encoding:png_decoder",
+        "//donner/base/json",
         "@com_google_gtest//:gtest_main",
     ],
 )
