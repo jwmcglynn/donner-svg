@@ -33,7 +33,6 @@ comparison uses a 0.02 color threshold and allows 100 mismatched pixels.
 | `side=right` | Vendored resvg snapshot, 0.05 color threshold and 100-pixel limit | 63 / 64 | 2,245 / 2,250 | 7,387 / 7,398 |
 | `dy-with-tiny-coordinates` | resvg v0.50.0 at 300×300 | 100 / 99 | 100 / 102 | — |
 | `tspan-with-absolute-position` | Committed legacy golden | 25 / 30 | 135 / 138 | 183 / 179 |
-| `with-underline` | Committed legacy golden | 1 / 3 | 295 / 301 | 182 / 182 |
 
 `closed-path` compares against the references in
 [textPath/closed-path references](#textpathclosed-path-references).
@@ -59,18 +58,17 @@ For the guide-only count, check for a pixel center within two device pixels of t
 path, excluding the glyph band. The circle is centered at (250, 250) and has radius 150
 device pixels. The right-side fixture uses its two authored cubic segments at 2.5× scale.
 
-### Legacy PNGs
+### Legacy PNG
 
-The two committed PNGs below first appear in `0c5402b1d` under the numbered corpus names and
-retain their bytes through the rename in `4aef2b23c`. The original renderer and generation
-commands are unrecorded. The images serve as regression guards and have separate placement
-and paint evidence. Both 300×300 release PNGs and the independently generated 500×500 alternatives
+The committed PNG below first appears in `0c5402b1d` under its numbered corpus name and
+retains its bytes through the rename in `4aef2b23c`. The original renderer and generation
+commands are unrecorded. The image serves as a regression guard and has separate placement
+evidence. The 300×300 release PNG and the independently generated 500×500 alternative
 exceed the default allowance. The steps below reproduce the independent reference measurements.
 
 | Golden | SHA-256 |
 | --- | --- |
 | `resvg-tspan-with-absolute-position.png` | `754eba7cfe125e9ae873187015247f89d7e9f5e8614f604a0ef7880c8c03eaa7` |
-| `resvg-with-underline.png` | `3ff550f2200e10a348a24a74aef99196e867fbd4a9249c7c109ea85aca982af2` |
 
 - `tspan-with-absolute-position` exercises absolute distance along a horizontal text path. Chrome
   places the green span's first character at (24.84, 108.77) in SVG user units. On the rendered
@@ -78,30 +76,22 @@ exceed the default allowance. The steps below reproduce the independent referenc
   vertically. `TextEngineScriptedTest.TextPathAbsoluteXPreservesSameGlyphDx` checks the authored
   on-path distance separately. The original snapshot differs from the current renderer by
   603 / 610 pixels at default settings. [SVG 2 text positioning on a path](https://www.w3.org/TR/SVG2/text.html#TextpathLayoutRules).
-- `with-underline` exercises decoration paint along the placed text. Donner uses Noto Sans's
-  `post` table for the automatic underline offset and width. The font gives a width of 50
-  units per 1,000-unit em, which is 1.2 user units at the fixture's 24-unit font size. When
-  each rendering is compared against its own undecorated text on the same path, 958 of the
-  golden's 1,028 additional dark pixels overlap Chrome's decoration mask. Chrome draws
-  2,293 additional dark pixels under that control, a wider band. The default decoration
-  thickness is user-agent selected. The original snapshot differs from the current renderer
-  by 779 / 788 pixels at default settings. [CSS Text Decoration 4 thickness](https://www.w3.org/TR/css-text-decor-4/#text-decoration-thickness-property).
 
-To reproduce the current legacy comparisons, run these focused cases:
+To reproduce the current legacy comparison, run this focused case:
 
 ```sh
 bazel test //donner/svg/renderer/tests:resvg_test_suite_default_text \
   //donner/svg/renderer/tests:resvg_test_suite_max --test_sharding_strategy=disabled \
   --test_output=all \
-  --test_arg='--gtest_filter=TextTextPath/*tspan_with_absolute_position:TextTextPath/*with_underline'
+  --test_arg='--gtest_filter=TextTextPath/*tspan_with_absolute_position'
 ```
 
 For the current-render PNG and the canonical diff, use a scratch checkout and append
-`.withMaxPixelsDifferent(0)` to the two legacy comparison parameters. The nonzero
-differences cause the test to write its `actual_`, `expected_`, and `diff_` PNGs under
+`.withMaxPixelsDifferent(0)` to the legacy comparison parameters. The nonzero
+difference causes the test to write its `actual_`, `expected_`, and `diff_` PNGs under
 the test's undeclared outputs. The current-render image provides a contemporary
-regeneration candidate with known inputs and settings. The committed legacy PNGs
-continue to guard the validated placement and underline paint.
+regeneration candidate with known inputs and settings. The committed legacy PNG
+continues to guard the validated placement.
 
 To reproduce the independent 500×500 alternatives, run the resvg v0.49.0 release CLI with
 only the checked-in Noto Sans face. The direct 300×300 comparisons use the PNGs under
@@ -110,7 +100,7 @@ only the checked-in Noto Sans face. The direct 300×300 comparisons use the PNGs
 
 ```sh
 corpus=third_party/resvg-test-suite
-for fixture in side=right tspan-with-absolute-position with-underline; do
+for fixture in side=right tspan-with-absolute-position; do
   resvg --skip-system-fonts --use-font-file "$corpus/fonts/NotoSans-Regular.ttf" \
     --width 500 --height 500 "$corpus/tests/text/textPath/$fixture.svg" "$fixture.png"
 done
@@ -119,10 +109,47 @@ done
 Capture Chrome at device scale 1 on a 500×500 transparent canvas. Embed the exact SVG
 inline and load `NotoSans-Regular.ttf` as the `Noto Sans` family with `@font-face`.
 After `document.fonts.ready`, capture the PNG and read the SVG text element's character
-positions with `getStartPositionOfChar` and `getEndPositionOfChar`. To isolate the underline,
-compare the alpha ≥ 128 black ink against `with-path` after expanding each undecorated
-mask by one pixel on each axis. The same fixture path, string, font, and size are used for
-both renders.
+positions with `getStartPositionOfChar` and `getEndPositionOfChar`.
+
+## Underline on a curved text path
+
+`resvg-with-underline.png` is Donner's own rendering of `text/textPath/with-underline.svg`,
+from the basic text tier on TinySkia. It guards the underline of text on a curve.
+
+| Golden | SHA-256 |
+| --- | --- |
+| `resvg-with-underline.png` | `d60951d7f81121c205045339b99816f7cf4e63958af7cd79e4b380f60eb43afe` |
+
+[CSS Text Decoration 3](https://www.w3.org/TR/css-text-decor-3/#line-decoration) draws a line
+"across all text (including white space, letter spacing, and word spacing)". On a curve, each
+glyph has a straight part of the line, so small gaps stay where the parts lie on the outer side
+of the curve. This table lists the gaps of at least 1 user unit in the line, in a picture 200
+user units wide:
+
+| Renderer | Gaps | Sum of their widths |
+| --- | ---: | ---: |
+| Donner, TinySkia | 1 | 1.25 |
+| Donner, Geode | 0 | 0 |
+| resvg, the release image | 2 | 2.5 |
+| Chrome 161 | 3 | 4.5 |
+| Firefox 160 | 3 | 3.5 |
+
+The line is found by walking along the path in steps of 0.25 units and looking for dark pixels
+from 1.3 to 5.5 units below it.
+
+The thickness is chosen by the user agent. Donner takes it from the `post` table of the font:
+Noto Sans has 50 units per 1,000-unit em, which is 1.2 user units at the font size of 24.
+Chrome draws a thicker line. `LineOnACurveCoversCharactersWithoutAGlyph` and the other tests
+with fonts of fixed metrics in `TextDecorationStyle_tests.cc` check the ends of each part.
+
+To reproduce the image, remove just the `with-underline.svg` override under `TextTextPath` and
+run the command below. The comparison against the release image fails, and the `actual_` PNG in
+the test outputs is the golden.
+
+```sh
+bazel test //donner/svg/renderer/tests:resvg_test_suite_default_text \
+  --test_arg='--gtest_filter=TextTextPath/*with_underline'
+```
 
 ## Vertical text after a closed textPath
 

@@ -24,7 +24,6 @@
 #include "donner/svg/renderer/PlacedTextGeometry.h"
 #include "donner/svg/renderer/tests/DecorationTestScene.h"
 #include "donner/svg/renderer/tests/ImageComparisonTestFixture.h"
-#include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 #include "donner/svg/resources/FontManager.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 #include "donner/svg/text/TextEngine.h"
@@ -558,20 +557,23 @@ TEST(TextDecorationStyle, RotatedSegmentsTellWhenTheAllowanceRefusesOne) {
   }
 }
 
-/// The points of the lines of the `<text>` in \p document, one list for each path that they draw.
-std::vector<std::vector<Vector2d>> LinePoints(SVGDocument document, TextDecoration line,
-                                              TextDecorationStyle style) {
-  (void)RenderDocumentWithBackend(document, ActiveRendererBackend());
+/// The points of the lines of the element \p selector of \p document, which has been drawn. One
+/// list for each path that the lines draw.
+std::vector<std::vector<Vector2d>> LinePointsOfElement(SVGDocument& document,
+                                                       std::string_view selector,
+                                                       TextDecoration line,
+                                                       TextDecorationStyle style,
+                                                       double thickness) {
   const auto& engine = document.registry().ctx().get<TextEngine>();
   components::TextDecorationOrigin origin;
   origin.lines = line;
   origin.style = style;
-  origin.thickness = {TextDecorationThickness::Kind::Length, Lengthd(2)};
+  origin.thickness = {TextDecorationThickness::Kind::Length, Lengthd(thickness)};
   std::size_t remaining = Path::kMaximumGeometryQueryWork;
   std::vector<std::vector<Vector2d>> points;
   for (const TextRun& run : engine
                                 .ensureComputedTextGeometryComponent(
-                                    document.querySelector("text")->unsafeEntityHandle())
+                                    document.querySelector(selector)->unsafeEntityHandle())
                                 .runs) {
     EmitTextDecorationPaths(
         run, origin, origin.lines, 1, 20, engine, Transform2d(), remaining,
@@ -580,10 +582,17 @@ std::vector<std::vector<Vector2d>> LinePoints(SVGDocument document, TextDecorati
   return points;
 }
 
+/// The points of the lines of the `<text>` in \p document, one list for each path that they draw.
+std::vector<std::vector<Vector2d>> LinePoints(SVGDocument document, TextDecoration line,
+                                              TextDecorationStyle style, double thickness = 2) {
+  (void)RenderDocumentWithBackend(document, ActiveRendererBackend());
+  return LinePointsOfElement(document, "text", line, style, thickness);
+}
+
 /// The same with the test font.
 std::vector<std::vector<Vector2d>> LinePoints(std::string_view body, TextDecoration line,
-                                              TextDecorationStyle style) {
-  return LinePoints(DecorationDocument(body), line, style);
+                                              TextDecorationStyle style, double thickness = 2) {
+  return LinePoints(DecorationDocument(body), line, style, thickness);
 }
 
 /// The path element `#line` from the origin, 200 units long, at an angle of \p degrees.
@@ -618,33 +627,49 @@ TEST(TextDecorationStyle, LineOnASlopedPathIsTheTurnedLineOfTheText) {
       {"parts_of_a_span_apart", "",
        "<tspan>XX &#x5d0;&#x5d1;</tspan><tspan>&#x5d2;&#x5d3;</tspan>"},
   };
-  for (const Case& c : kCases) {
-    const auto text = [&](std::string_view before, std::string_view after) {
-      return "<text font-size='20' " + std::string(c.attributes) + ">" + std::string(before) +
-             std::string(c.content) + std::string(after) + "</text>";
-    };
+  // Drawing takes most of the time, and it does not depend on the line. So each document has the
+  // texts of all cases.
+  const auto drawnTexts = [&](std::string_view start, std::string_view before,
+                              std::string_view after) {
+    std::string body(start);
+    for (const Case& c : kCases) {
+      body += "<text id='" + std::string(c.label) + "' font-size='20' " +
+              std::string(c.attributes) + ">" + std::string(before) + std::string(c.content) +
+              std::string(after) + "</text>";
+    }
+    auto document = DecorationDocument(body);
+    (void)RenderDocumentWithBackend(document, ActiveRendererBackend());
+    return document;
+  };
+  const auto allPoints = [](SVGDocument& document, const Case& c, TextDecoration line,
+                            TextDecorationStyle style) {
+    // With this thickness, no text here ends where a dash or a wave begins. There, rounding decides
+    // if a dash of no length follows.
+    constexpr double kThickness = 1.9;
     // The number of paths is not compared, because text without a path puts separate lines in one.
-    const auto allPoints = [](std::string_view body, TextDecoration line,
-                              TextDecorationStyle style) {
-      std::vector<Vector2d> points;
-      for (const std::vector<Vector2d>& path : LinePoints(body, line, style)) {
-        points.insert(points.end(), path.begin(), path.end());
-      }
-      return points;
-    };
-    for (const TextDecoration line :
-         {TextDecoration::Underline, TextDecoration::Overline, TextDecoration::LineThrough}) {
-      for (const TextDecorationStyle style :
-           {TextDecorationStyle::Solid, TextDecorationStyle::Dashed, TextDecorationStyle::Wavy}) {
-        const auto flat = allPoints(text("", ""), line, style);
-        ASSERT_THAT(flat, testing::Not(testing::IsEmpty())) << c.label;
-        for (const double degrees : {0.0, 20.0, 45.0, 90.0, 135.0, 180.0, -60.0}) {
+    std::vector<Vector2d> points;
+    for (const std::vector<Vector2d>& path :
+         LinePointsOfElement(document, "#" + std::string(c.label), line, style, kThickness)) {
+      points.insert(points.end(), path.begin(), path.end());
+    }
+    return points;
+  };
+
+  auto flatDocument = drawnTexts("", "", "");
+  for (const double degrees : {0.0, 20.0, 45.0, 90.0, 135.0, 180.0, -60.0}) {
+    auto slopedDocument = drawnTexts(SlopedPath(degrees), "<textPath href='#line'>", "</textPath>");
+    const Transform2d turn = Transform2d::Rotate(degrees * MathConstants<double>::kDegToRad);
+    for (const Case& c : kCases) {
+      for (const TextDecoration line :
+           {TextDecoration::Underline, TextDecoration::Overline, TextDecoration::LineThrough}) {
+        for (const TextDecorationStyle style :
+             {TextDecorationStyle::Solid, TextDecorationStyle::Dashed, TextDecorationStyle::Wavy}) {
           SCOPED_TRACE(testing::Message()
                        << c.label << ", line " << static_cast<int>(line) << ", style "
                        << static_cast<int>(style) << ", " << degrees << " degrees");
-          const auto sloped = allPoints(
-              SlopedPath(degrees) + text("<textPath href='#line'>", "</textPath>"), line, style);
-          const Transform2d turn = Transform2d::Rotate(degrees * MathConstants<double>::kDegToRad);
+          const auto flat = allPoints(flatDocument, c, line, style);
+          ASSERT_THAT(flat, testing::Not(testing::IsEmpty()));
+          const auto sloped = allPoints(slopedDocument, c, line, style);
           ASSERT_THAT(sloped, testing::SizeIs(flat.size()));
           for (std::size_t i = 0; i < flat.size(); ++i) {
             EXPECT_THAT((sloped[i] - turn.transformPosition(flat[i])).length(), testing::Lt(1e-4))
@@ -1229,26 +1254,33 @@ TEST(TextDecorationStyle, PictureOfALineWithDx) {
   }
 }
 
-/// The middle of a 4 pixel wide underline is opaque over the whole text and ends with it.
+/// The underline of a text on a sloped path looks like one bar, turned with the path, that is as
+/// long as the text.
 TEST(TextDecorationStyle, UnderlineOnASlopedPathHasNoGaps) {
   for (const double degrees : {20.0, 45.0, 90.0, 135.0, 180.0, -60.0}) {
     SCOPED_TRACE(degrees);
-    const RendererBitmap bitmap = RenderDecorationScene(
-        "<g transform='translate(50 50)'>" + SlopedPath(degrees) +
-        "<text font-size='20' fill='red' letter-spacing='2' style='text-decoration:underline;"
-        "text-decoration-thickness:4px'><textPath href='#line'>XXXX</textPath></text></g>");
-    const Transform2d turn = Transform2d::Rotate(degrees * MathConstants<double>::kDegToRad);
+    const auto scene = [&](std::string_view bar, std::string_view style) {
+      return RenderDecorationScene(
+          "<g transform='translate(50.3 50.2)'>" + SlopedPath(degrees) + std::string(bar) +
+          "<text font-size='20' fill='red' letter-spacing='2' style='" + std::string(style) +
+          "'><textPath href='#line'>XXXX</textPath></text></g>");
+    };
     // The text is 46 units long: four advances of 10 units with 2 units between them.
-    for (int distance = -2; distance <= 48; ++distance) {
-      if (std::abs(distance) < 2 || std::abs(distance - 46) < 2) {
-        continue;
-      }
-      const Vector2d position = Vector2d(50, 50) + turn.transformPosition(Vector2d(distance, 2));
-      const auto pixel =
-          test::PixelAt(bitmap, static_cast<int>(position.x), static_cast<int>(position.y));
-      EXPECT_THAT(static_cast<int>(pixel[3]), testing::Eq(distance > 0 && distance < 46 ? 255 : 0))
-          << "at " << distance << " of 46 units";
+    const Transform2d turn = Transform2d::Rotate(degrees * MathConstants<double>::kDegToRad);
+    std::ostringstream bar;
+    bar << std::setprecision(17) << "<path fill='red' d='";
+    char command = 'M';
+    for (const Vector2d& corner :
+         {Vector2d(0, 0), Vector2d(46, 0), Vector2d(46, 4), Vector2d(0, 4)}) {
+      const Vector2d point = turn.transformPosition(corner);
+      bar << command << point.x << " " << point.y;
+      command = 'L';
     }
+    bar << "Z'/>";
+    editor::tests::CompareBitmapToBitmap(
+        scene("", "text-decoration:underline;text-decoration-thickness:4px"), scene(bar.str(), ""),
+        "underline_at_" + std::to_string(static_cast<int>(degrees)) + "_degrees",
+        editor::tests::PixelmatchIdentityParams());
   }
 }
 
