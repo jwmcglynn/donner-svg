@@ -23,9 +23,9 @@ public:
   /// Opaque token identifying one admitted branch's share of the budget; 0 means no reservation.
   using ReservationId = std::uint64_t;
 
-  /// Maximum shadow branches instantiated during one render-tree rebuild.
+  /// Maximum shadow branches that exist at the same time.
   static constexpr std::size_t kMaximumInstances = 4096;
-  /// Maximum generated shadow entities retained during one render-tree rebuild.
+  /// Maximum generated shadow entities that exist at the same time.
   static constexpr std::size_t kMaximumGeneratedEntities = 16 * 1024;
   /// Maximum acyclic href-reference nesting within one branch.
   static constexpr std::size_t kMaximumReferenceDepth = 64;
@@ -49,9 +49,9 @@ public:
   /// Latch rejection when preflight itself crosses a hard limit.
   void reject() { rejected_ = true; }
 
-  /// Shadow branches admitted in the current render-tree rebuild.
+  /// Admitted shadow branches that are not released yet.
   [[nodiscard]] std::size_t instances() const { return instances_; }
-  /// Generated shadow entities admitted in the current rebuild.
+  /// Generated shadow entities of the admitted branches that are not released yet.
   [[nodiscard]] std::size_t generatedEntities() const { return generatedEntities_; }
   /// Whether branch preflight exceeded a resource limit.
   [[nodiscard]] bool rejected() const { return rejected_; }
