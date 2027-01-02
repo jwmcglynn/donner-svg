@@ -30194,10 +30194,10 @@ TEST_F(RendererRegressionTests,
   ASSERT_THAT(PixelAt(firstFrame, 32, 16), testing::ElementsAre(255, 0, 0, 255));
 
   const std::vector<SVGDocumentHandle> files =
-      document.registry().ctx().get<components::SubDocumentCache>().documents();
+      document.unsafeRegistry().ctx().get<components::SubDocumentCache>().documents();
   ASSERT_THAT(files, testing::SizeIs(1));
   SVGDocument file = SVGDocument::CreateFromHandle(files.front());
-  auto* budget = file.registry().ctx().find<components::ShadowTreeResourceBudget>();
+  auto* budget = file.unsafeRegistry().ctx().find<components::ShadowTreeResourceBudget>();
   ASSERT_NE(budget, nullptr);
   ASSERT_TRUE(FillShadowBudgetExceptFor(*budget, kArtEntities));
   const std::size_t filledEntities = budget->generatedEntities();
