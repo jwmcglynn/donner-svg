@@ -11979,6 +11979,14 @@ void RendererGeode::setDashWorkBudgetForTesting(std::size_t maximumWorkUnits) {
   impl_->drawBudget->setDashWorkLimitForTesting(maximumWorkUnits);
 }
 
+void RendererGeode::setFrameStrokeOutputPointLimitForTesting(std::size_t maximumPoints) {
+  impl_->drawBudget->setStrokeOutputPointLimitForTesting(maximumPoints);
+}
+
+std::size_t RendererGeode::remainingStrokeOutputPointsForTesting() const {
+  return impl_->drawBudget->remainingStrokeOutputPoints();
+}
+
 void RendererGeode::setSurfaceBudgetForTesting(std::size_t maximumSurfaces,
                                                std::uint64_t maximumBytes) {
   impl_->surfaceBudget->setLimitsForTesting({.bytes = maximumBytes, .surfaces = maximumSurfaces});
