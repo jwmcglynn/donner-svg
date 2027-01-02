@@ -1,0 +1,127 @@
+load("//build_defs:rules.bzl", "donner_cc_fuzzer", "donner_cc_library", "donner_cc_test")
+
+donner_cc_library(
+    name = "gltf_types",
+    hdrs = [
+        "GltfError.h",
+        "GltfLimits.h",
+        "GltfTypes.h",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//donner/base",
+    ],
+)
+
+donner_cc_library(
+    name = "mesh_builder",
+    srcs = ["MeshBuilder.cc"],
+    hdrs = ["MeshBuilder.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":gltf_types",
+        "//donner/base",
+    ],
+)
+
+donner_cc_library(
+    name = "gltf_writer",
+    srcs = ["GltfWriter.cc"],
+    hdrs = ["GltfWriter.h"],
+    implementation_deps = [
+        ":mesh_builder",
+        "//donner/base/json",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":gltf_types",
+        "//donner/base",
+    ],
+)
+
+donner_cc_library(
+    name = "gltf_importer",
+    srcs = [
+        "GltfAccessor.cc",
+        "GltfAccessor.h",
+        "GltfImageDecode.cc",
+        "GltfImageDecode.h",
+        "GltfImporter.cc",
+        "GltfUri.cc",
+        "GltfUri.h",
+    ],
+    hdrs = ["GltfImporter.h"],
+    implementation_deps = [
+        ":mesh_builder",
+        "//donner/base/encoding:jpeg_decoder",
+        "//donner/base/encoding:png_decoder",
+        "//donner/base/encoding:url_decode",
+        "//donner/base/json",
+        "//donner/base/parser",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":gltf_types",
+        "//donner/base",
+    ],
+)
+
+donner_cc_library(
+    name = "gltf",
+    visibility = ["//visibility:public"],
+    deps = [
+        ":gltf_importer",
+        ":gltf_types",
+        ":gltf_writer",
+        ":mesh_builder",
+    ],
+)
+
+donner_cc_test(
+    name = "mesh_builder_tests",
+    srcs = ["tests/MeshBuilder_tests.cc"],
+    deps = [
+        ":mesh_builder",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "gltf_writer_tests",
+    srcs = ["tests/GltfWriter_tests.cc"],
+    deps = [
+        ":gltf_writer",
+        ":mesh_builder",
+        "//donner/base/encoding:png_decoder",
+        "//donner/base/json",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "gltf_importer_tests",
+    srcs = ["tests/GltfImporter_tests.cc"],
+    deps = [
+        ":gltf",
+        "//donner/base/encoding:base64",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "gltf_limits_tests",
+    srcs = ["tests/GltfLimits_tests.cc"],
+    deps = [
+        ":gltf",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_fuzzer(
+    name = "gltf_importer_fuzzer",
+    srcs = ["tests/GltfImporter_fuzzer.cc"],
+    corpus = "tests/gltf_corpus",
+    deps = [
+        ":gltf_importer",
+    ],
+)

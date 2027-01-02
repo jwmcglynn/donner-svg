@@ -415,6 +415,13 @@ public:
                        const std::optional<Box2d>& filterRegion) override;
   void popFilterLayer() override;
 
+  /// Sets how cached sprites are placed at fractional translations; see
+  /// \ref RendererInterface::setSpriteSubpixelPlacement.
+  void setSpriteSubpixelPlacement(SpriteSubpixelPlacement placement) override;
+
+  /// Current sprite sub-pixel placement mode.
+  [[nodiscard]] SpriteSubpixelPlacement spriteSubpixelPlacement() const;
+
   void pushMask(const std::optional<Box2d>& maskBounds) override {
     pushMask(maskBounds, MaskType::Luminance);
   }
@@ -585,6 +592,18 @@ public:
    * @param level How much to free.
    */
   void trimTexturePool(RendererGeodeTexturePoolTrim level);
+
+  /**
+   * Most frames an embedder that paces frames itself should keep in flight: one executing on the
+   * GPU while the next is recorded. Native backends bound their outstanding submissions
+   * themselves. A browser's thread never blocks on the GPU, so an embedder driving frames from
+   * `requestAnimationFrame` skips a tick while \ref framesInFlight is at this limit.
+   */
+  [[nodiscard]] uint32_t maxFramesInFlight() const;
+
+  /// This renderer's submitted frames whose GPU work has not completed yet, observed without
+  /// blocking. Zero once the device is lost, since nothing more will complete.
+  [[nodiscard]] uint32_t framesInFlight();
 
   /// Replace the clock the texture pool's idle decay reads, for a test.
   void setTexturePoolClockForTesting(std::function<std::chrono::steady_clock::time_point()> clock);

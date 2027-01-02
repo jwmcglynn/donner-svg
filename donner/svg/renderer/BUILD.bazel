@@ -646,6 +646,7 @@ _RENDERER_GEODE_IMPLEMENTATION_DEPS = [
     "//donner/svg/renderer/geode:geode_anchored_sampling",
     "//donner/svg/renderer/geode:geode_device",
     "//donner/svg/renderer/geode:geode_fill_tolerance",
+    "//donner/svg/renderer/geode:geode_frames_in_flight",
     "//donner/svg/renderer/geode:geode_glyph_residency",
     "//donner/svg/renderer/geode:geode_handle_retirement",
     "//donner/svg/renderer/geode:geode_outline_tiles",

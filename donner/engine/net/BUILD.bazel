@@ -1,0 +1,97 @@
+load("//build_defs:rules.bzl", "donner_cc_fuzzer", "donner_cc_library", "donner_cc_test")
+
+donner_cc_library(
+    name = "net",
+    srcs = [
+        "BrowserWebSocketClient.cc",
+        "Frame.cc",
+        "FramedConnection.cc",
+        "NetError.cc",
+        "Session.cc",
+        "WebSocketClientFactory.cc",
+    ] + select({
+        "@platforms//os:emscripten": [],
+        "//conditions:default": ["NativeWebSocketClient.cc"],
+    }),
+    hdrs = [
+        "BrowserWebSocketClient.h",
+        "Frame.h",
+        "FramedConnection.h",
+        "NativeWebSocketClient.h",
+        "NetError.h",
+        "Session.h",
+        "WebSocketClient.h",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//donner/base",
+    ],
+)
+
+donner_cc_test(
+    name = "frame_tests",
+    srcs = ["tests/Frame_tests.cc"],
+    deps = [
+        ":net",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "native_websocket_client_tests",
+    srcs = ["tests/NativeWebSocketClient_tests.cc"],
+    deps = [
+        ":net",
+        "//donner/base:stall_guard",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "framed_connection_tests",
+    srcs = ["tests/FramedConnection_tests.cc"],
+    deps = [
+        ":net",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "session_tests",
+    srcs = [
+        "tests/FakeWebSocketTransport.h",
+        "tests/Session_tests.cc",
+    ],
+    deps = [
+        ":net",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "relay_e2e_tests",
+    srcs = ["tests/RelayEndToEnd_tests.cc"],
+    deps = [
+        ":net",
+        "//donner/base:stall_guard",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_fuzzer(
+    name = "frame_fuzzer",
+    srcs = ["tests/Frame_fuzzer.cc"],
+    corpus = "tests/frame_corpus",
+    deps = [
+        ":net",
+    ],
+)
+
+donner_cc_fuzzer(
+    name = "session_fuzzer",
+    srcs = ["tests/Session_fuzzer.cc"],
+    corpus = "tests/session_corpus",
+    deps = [
+        ":net",
+    ],
+)

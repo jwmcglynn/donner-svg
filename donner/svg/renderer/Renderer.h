@@ -282,6 +282,9 @@ public:
   /// Returns true when \ref pushFilterLayer executes filter graphs rather than acting as a no-op.
   [[nodiscard]] bool supportsFilterLayers() const override;
 
+  /// Forwards \ref RendererInterface::setSpriteSubpixelPlacement to the active backend.
+  void setSpriteSubpixelPlacement(SpriteSubpixelPlacement placement) override;
+
   /**
    * Begins mask rendering.
    *

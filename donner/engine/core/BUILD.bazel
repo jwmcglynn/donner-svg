@@ -1,0 +1,52 @@
+load("//build_defs:rules.bzl", "donner_cc_library", "donner_cc_test")
+
+package(default_visibility = ["//visibility:public"])
+
+# Fused multiply-add would change results between CPUs; the simulation must give the same bits on
+# every platform.
+_DETERMINISTIC_COPTS = ["-ffp-contract=off"]
+
+donner_cc_library(
+    name = "core",
+    srcs = [
+        "GameLoop.cc",
+        "InputMap.cc",
+        "InputRecording.cc",
+        "Math3d.cc",
+        "Rng.cc",
+        "System.cc",
+        "World.cc",
+    ],
+    hdrs = [
+        "GameLoop.h",
+        "InputMap.h",
+        "InputRecording.h",
+        "Math3d.h",
+        "Rng.h",
+        "StateHash.h",
+        "System.h",
+        "Transforms.h",
+        "World.h",
+    ],
+    copts = _DETERMINISTIC_COPTS,
+    deps = [
+        "//donner/base",
+        "@entt",
+    ],
+)
+
+donner_cc_test(
+    name = "core_tests",
+    srcs = [
+        "tests/GameLoop_tests.cc",
+        "tests/InputMap_tests.cc",
+        "tests/Rng_tests.cc",
+        "tests/System_tests.cc",
+        "tests/World_tests.cc",
+    ],
+    copts = _DETERMINISTIC_COPTS,
+    deps = [
+        ":core",
+        "@com_google_gtest//:gtest_main",
+    ],
+)

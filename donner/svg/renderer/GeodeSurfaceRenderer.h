@@ -14,6 +14,7 @@
 namespace donner::svg {
 
 enum class RendererGeodeTexturePoolTrim : uint8_t;
+enum class SpriteSubpixelPlacement : uint8_t;
 
 class SVGDocument;
 
@@ -172,6 +173,22 @@ public:
    * @param level How much to free.
    */
   void trimTexturePool(RendererGeodeTexturePoolTrim level);
+
+  /// Sets how cached sprites are placed at fractional translations, as
+  /// \ref RendererGeode::setSpriteSubpixelPlacement does.
+  /// @param placement Sub-pixel placement mode.
+  void setSpriteSubpixelPlacement(SpriteSubpixelPlacement placement);
+
+  /**
+   * Most frames to keep in flight, as \ref RendererGeode::maxFramesInFlight says. Native surfaces
+   * bound their outstanding frames themselves. In WebAssembly builds nothing waits: skip a
+   * `requestAnimationFrame` tick while \ref framesInFlight is at this limit.
+   */
+  [[nodiscard]] uint32_t maxFramesInFlight() const;
+
+  /// Presented frames whose GPU work has not completed yet, observed without blocking. Zero once
+  /// the device is lost.
+  [[nodiscard]] uint32_t framesInFlight();
 
 private:
   struct Impl;
