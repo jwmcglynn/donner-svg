@@ -496,7 +496,8 @@ public:
    * If the document runs scripts, this also runs their timers and animation frames that waited for
    * the time, each at most once. They can change the document. With
    * \ref donner::svg::ThreadingMode::ConcurrentDom, they do not run while the thread holds access
-   * to the document, and \ref takeScriptDiagnostics reports that.
+   * to the document, and \ref takeScriptDiagnostics reports that. Do not call this from an event
+   * listener of a document that runs scripts.
    *
    * @param seconds Document time in seconds.
    */

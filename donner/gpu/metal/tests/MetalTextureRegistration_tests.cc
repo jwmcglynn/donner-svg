@@ -203,7 +203,7 @@ TEST_F(MetalTextureRegistrationTest, AConsumerReadWaitsOnTheDeviceForAGatedProdu
   EXPECT_THAT(producer_->isLost(), IsFalse());
 
   producer_->resumeSubmissionsForTest();
-  ASSERT_THAT(consumer_->waitForSerial(copied.result(), 5.0), IsTrue());
+  ASSERT_THAT(consumer_->waitForSerial(copied.result(), kHangGuardSeconds), IsTrue());
   EXPECT_THAT(Texels(MapTexels(*consumer_, readback)), Each(Eq(kGreen)));
 }
 
@@ -305,7 +305,7 @@ TEST_F(MetalTextureRegistrationTest, AQueuedWriteRefusesRegistrationUntilItIsSub
       << "the read ran before the gated submission that carried the write";
 
   producer_->resumeSubmissionsForTest();
-  ASSERT_THAT(consumer_->waitForSerial(copied, 5.0), IsTrue());
+  ASSERT_THAT(consumer_->waitForSerial(copied, kHangGuardSeconds), IsTrue());
   EXPECT_THAT(Texels(MapTexels(*consumer_, readback)), Each(Eq(kBlue)));
 }
 

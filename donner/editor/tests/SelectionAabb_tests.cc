@@ -30,6 +30,12 @@ auto BoxFromXYWHIs(double x, double y, double width, double height) {
   return BoxEq(Vector2d(x, y), Vector2d(x + width, y + height));
 }
 
+MATCHER_P(ContainsBox, inner,
+          std::string(negation ? "does not contain " : "contains ") +
+              testing::PrintToString(inner)) {
+  return arg.contains(inner.topLeft) && arg.contains(inner.bottomRight);
+}
+
 auto BoxNear(const Box2d& expected, double tolerance) {
   return BoxEq(Vector2Eq(testing::DoubleNear(expected.topLeft.x, tolerance),
                          testing::DoubleNear(expected.topLeft.y, tolerance)),
@@ -968,11 +974,8 @@ TEST(SelectionAabbTest, SelectionBoxOfALineHasOneSideWithoutExtent) {
     const std::array<svg::SVGElement, 1> selection{*element};
     EXPECT_THAT(SnapshotSelectionWorldBounds(selection),
                 testing::ElementsAre(BoxNear(shape, 1e-6)));
-    const std::vector<Box2d> painted =
-        SnapshotSelectionWorldBounds(selection, BoundsCoverage::Paint);
-    ASSERT_THAT(painted, testing::SizeIs(1u));
-    EXPECT_TRUE(painted.front().contains(paint.topLeft)) << painted.front();
-    EXPECT_TRUE(painted.front().contains(paint.bottomRight)) << painted.front();
+    EXPECT_THAT(SnapshotSelectionWorldBounds(selection, BoundsCoverage::Paint),
+                testing::ElementsAre(ContainsBox(paint)));
   };
   const Box2d horizontal(Vector2d(10, 20), Vector2d(60, 20));
   const Box2d horizontalPaint(Vector2d(10, 18), Vector2d(60, 22));

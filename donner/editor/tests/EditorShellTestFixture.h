@@ -51,7 +51,6 @@
 #include "donner/editor/EmbeddedSvgIcon.h"
 #include "donner/editor/FillStrokeWidget.h"
 #include "donner/editor/ImGuiInternalIncludes.h"
-#include "donner/editor/InMemoryClipboard.h"
 #include "donner/editor/LayersPanel.h"
 #include "donner/editor/PresentedFrameComposer.h"
 #include "donner/editor/gui/EditorWindow.h"
@@ -63,6 +62,8 @@
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/editor/tests/CompositorDebugPanelTestAccess.h"
 #include "donner/editor/tests/ImGuiPopupTestUtils.h"
+#include "donner/editor/tests/InMemoryClipboard.h"
+#include "donner/editor/tests/PreviewScriptTestUtils.h"
 #include "donner/editor/tests/RenderCoordinatorTestAccess.h"
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGRectElement.h"
@@ -189,8 +190,18 @@ class EditorShellTestAccess {
 public:
   using NativeSaveOutcome = EditorShell::NativeSaveOutcome;
 
+  /// Scripts get \ref PreviewScriptTestLimits.
   static void SetAnimationPreview(EditorShell& shell, bool enabled) {
+    shell.app_.document().setPreviewScriptLimits(PreviewScriptTestLimits());
     shell.setAnimationPreview(enabled);
+  }
+
+  /// The errors of the Preview scripts since the last call, for the message of a failed test. They
+  /// say if a limit ended the scripts.
+  static std::string PreviewScriptErrors(EditorShell& shell) {
+    return "Script errors: " +
+           testing::PrintToString(
+               shell.app_.document().presentedDocument().takeScriptDiagnostics());
   }
   static void SeekPausedPreview(EditorShell& shell, double seconds) {
     shell.previewPaused_ = true;

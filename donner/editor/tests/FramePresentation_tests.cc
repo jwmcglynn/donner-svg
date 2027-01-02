@@ -842,8 +842,11 @@ TEST(FramePresentationTest, SelectionBoxesWithAndWithoutTheStrokeFollowTheDrag) 
   SelectTool tool;
   tool.onMouseDown(app, Vector2d(20, 20), MouseModifiers{});
   const auto capture = Capture(app, 1);
-  const auto resources = FramePresentationTestAccess::resources(
-      capture, {RectTile(capture->selection().front(), 6, 0)});
+  GlTextureCache::TileView tile = RectTile(capture->selection().front(), 6, 0);
+  tile.canvasOffsetDoc = Vector2d(6, 6);
+  tile.bitmapDimsDoc = Vector2d(28, 28);
+  tile.bitmapDimsPx = Vector2i(28, 28);
+  const auto resources = FramePresentationTestAccess::resources(capture, {tile});
   tool.onMouseMove(app, Vector2d(45, 35), true);
 
   const auto frame = FramePresentation::Build(resources, Input(app, tool, 1)).frame;

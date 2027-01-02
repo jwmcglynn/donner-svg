@@ -3825,6 +3825,9 @@ void EditorShell::snapshotReproFrame() {
       .viewBoxH = vp.documentViewBox.size().y,
   };
   frameContext.wallClockDeltaSeconds = window_.lastWallClockDeltaSeconds();
+  if (GLFWwindow* const handle = window_.rawHandle()) {
+    frameContext.windowFocused = glfwGetWindowAttrib(handle, GLFW_FOCUSED) == GLFW_TRUE;
+  }
   reproRecorder_->snapshotFrame(frameContext);
 }
 #endif

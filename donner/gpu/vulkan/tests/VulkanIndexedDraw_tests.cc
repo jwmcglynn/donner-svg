@@ -154,7 +154,7 @@ protected:
     ASSERT_THAT(commands, HasResult());
     auto serial = device_->submit(std::move(commands).result());
     ASSERT_THAT(serial, HasResult()) << "device error: " << device_->lastErrorForTest();
-    ASSERT_THAT(device_->waitForSerial(serial.result(), 5.0), IsTrue())
+    ASSERT_THAT(device_->waitForSerial(serial.result(), kHangGuardSeconds), IsTrue())
         << "device error: " << device_->lastErrorForTest();
   }
 

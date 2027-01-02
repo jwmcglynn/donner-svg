@@ -1104,12 +1104,12 @@ TEST(EditorControlSessionTest, ClickLayerVisibilityButtonCannotRevealVisibilityH
       << "an element hidden by `visibility` starts with a closed eye";
   ASSERT_TRUE(click.body["after"].is_object()) << click.body.dump(2);
   EXPECT_FALSE(click.body["after"].value("visible", true))
-      << "Show writes `display`; it cannot clear a `visibility` hide, so the eye stays closed";
+      << "Show changes `display`; it cannot clear a `visibility` hide, so the eye stays closed";
 
   ToolCallResult source = session.handleToolCall("get_svg_source", json::object());
   ASSERT_TRUE(source.body.value("ok", false)) << source.body.dump(2);
-  EXPECT_NE(source.body.value("text", "").find(R"(display="inline")"), std::string::npos)
-      << "the click still wrote the `display` attribute it owns";
+  EXPECT_EQ(source.body.value("text", "").find("display="), std::string::npos)
+      << "a click that cannot show the element adds no attribute";
 }
 
 TEST(EditorControlSessionTest, HidingSplashBackgroundDropsGhostPixelsFromSettledFrame) {
