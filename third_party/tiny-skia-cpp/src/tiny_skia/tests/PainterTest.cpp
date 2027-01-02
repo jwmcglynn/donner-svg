@@ -1060,6 +1060,9 @@ TEST(PainterTest, DashedPointHasTheEntryThatEndsAtItsOffset) {
       // The ends are not exact in floats.
       {{0.1f, 0.1f}, 0.7f, true},
       {{0.1f, 0.1f}, 0.6f, true},
+      // A long entry does not blur the ends of short ones, or places near its own end.
+      {{1.0f, 1e9f}, 100.0f, false},
+      {{1.0f, 1e9f}, -100.0f, false},
   };
   for (const TestCase& testCase : testCases) {
     SCOPED_TRACE(::testing::Message() << "dashes " << ::testing::PrintToString(testCase.dashes)

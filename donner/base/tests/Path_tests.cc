@@ -2843,6 +2843,8 @@ TEST(Path, StrokeToFillDashedPointHasCapsOnlyInsideADash) {
       {"dash without a length before the point", {0, 5}, 1, false},
       {"end of a gap, then a dash without a length", {5, 5, 0, 5}, 10, false},
       {"gap without a length", {5, 0}, 2, true},
+      {"start of a very long gap", {1, 1e15}, 100, false},
+      {"end of a very long gap", {1, 1e15}, -100, false},
       {"path length, dash", {1, 1}, 0.5, true, 100},
       {"path length, gap", {1, 1}, 1.5, false, 100},
   };
@@ -2881,6 +2883,7 @@ TEST(StrokeStyle, GapAtStartReachesToTheNextDash) {
   EXPECT_THAT(gap({1, 3}, -0.5), isGapOf(0.5));
   EXPECT_THAT(gap({1, 2, 3, 4}, 3.0), isGapOf(0.0)) << "the end of a gap";
   EXPECT_THAT(gap({1, 2, 4}, 7.5), isGapOf(0.5)) << "the pattern is 1 2 4 1 2 4";
+  EXPECT_THAT(gap({1, 1e15}, -100.0), isGapOf(100.0));
   EXPECT_THAT(gap({}, 1.5), testing::Eq(std::nullopt));
   EXPECT_THAT(gap({0, 0}, 1.5), testing::Eq(std::nullopt));
 }
@@ -2903,6 +2906,14 @@ TEST(Path, WithoutSubpathsUpToKeepsLongerSubpaths) {
   EXPECT_THAT(countSubpaths(path.withoutSubpathsUpTo(2.0)), testing::Eq(2u)) << "the same length";
   EXPECT_THAT(countSubpaths(path.withoutSubpathsUpTo(0.0)), testing::Eq(3u));
   EXPECT_THAT(path.withoutSubpathsUpTo(1000.0).empty(), testing::IsTrue());
+}
+
+// A curve of 0.0006 that goes back to its start, so no vertex shows how long it is.
+TEST(Path, WithoutSubpathsUpToMeasuresSmallCurvesRelativeToTheLength) {
+  const Path curve = PathBuilder().moveTo({32, 32}).quadTo({32.0006, 32}, {32, 32}).build();
+  EXPECT_THAT(curve.withoutSubpathsUpTo(0.0), testing::Eq(curve));
+  EXPECT_THAT(curve.withoutSubpathsUpTo(0.00059), testing::Eq(curve));
+  EXPECT_THAT(curve.withoutSubpathsUpTo(0.00061).empty(), testing::IsTrue());
 }
 
 TEST(Path, StrokeToFillLeavesOutSubpathsInTheGapAtTheStart) {
