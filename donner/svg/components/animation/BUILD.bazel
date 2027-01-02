@@ -37,6 +37,7 @@ donner_cc_library(
         "AnimationValueSampler.h",
     ],
     visibility = ["//donner/svg:__subpackages__"],
+    implementation_deps = ["//donner/svg/properties:property_parsing"],
     deps = [
         ":components",
         "//donner/base",

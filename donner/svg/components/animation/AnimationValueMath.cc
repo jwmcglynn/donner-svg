@@ -21,6 +21,7 @@
 #include "donner/svg/parser/CssAttributeValue.h"
 #include "donner/svg/parser/LengthPercentageParser.h"
 #include "donner/svg/parser/ListParser.h"
+#include "donner/svg/properties/PropertyParsing.h"
 
 namespace donner::svg::components {
 
@@ -915,6 +916,47 @@ std::optional<double> TryCommaLayerCalcValueDistance(std::string_view first,
   return std::isfinite(distance) ? std::optional(distance) : std::nullopt;
 }
 
+/// Read a math function that is a number as a `line-height`, such as `calc(1 + 1)`.
+/// @param input Operand text. @param context Target that relative units refer to.
+/// @param isOffset Whether \p input is a displacement, which can be negative.
+/// @return The number, or nullopt for any other value, also for a math function that is a length.
+std::optional<double> ParseLineHeightMathNumber(std::string_view input,
+                                                const AnimationValueContext& context,
+                                                bool isOffset) {
+  if (input.size() > AnimationResourceBudget::kMaximumPathValueBytes) {
+    return std::nullopt;
+  }
+  const auto components = css::parser::ValueParser::Parse(StringUtils::TrimWhitespace(input));
+  if (components.size() != 1 || !css::parser::IsMathFunction(components.front())) {
+    return std::nullopt;
+  }
+  const auto lineHeight = parser::ParseLineHeightMath(
+      components.front(), isOffset ? -std::numeric_limits<double>::infinity() : 0.0);
+  if (lineHeight.hasError() || !lineHeight.result().isNumber()) {
+    return std::nullopt;
+  }
+  const CssMathScalar& number = lineHeight.result().number;
+  if (number.expr && number.expr->usesFontMetricUnit() && context.usedFallbackFontMetrics) {
+    *context.usedFallbackFontMetrics = true;
+  }
+  const double value = number.evaluate(context.viewBox, context.fontMetrics, context.extent);
+  return std::isfinite(value) ? std::optional(value) : std::nullopt;
+}
+
+/// Like \ref ParseAnimationOperandLengths, and a math function that is a number counts as one
+/// where \p context distinguishes numbers from lengths.
+std::optional<std::vector<Lengthd>> ParseLengthsOrMathNumber(std::string_view input,
+                                                             const AnimationValueContext& context,
+                                                             bool isOffset) {
+  auto lengths = ParseAnimationOperandLengths(input, context);
+  if (!lengths && context.distinguishUnitlessNumberAndLength) {
+    if (const auto number = ParseLineHeightMathNumber(input, context, isOffset)) {
+      lengths.emplace(1, Lengthd(*number));
+    }
+  }
+  return lengths;
+}
+
 bool IsUnitlessNumberOperand(const std::optional<std::vector<Lengthd>>& lengths) {
   return lengths.has_value() && lengths->size() == 1 &&
          lengths->front().unit == Lengthd::Unit::None;
@@ -932,8 +974,9 @@ std::optional<std::string> TryCombineLengthOrCalcValues(std::string_view first,
                                                         double secondWeight,
                                                         const AnimationValueContext& context,
                                                         bool secondIsOffset) {
-  auto a = ParseAnimationOperandLengths(first, context);
-  auto b = ParseAnimationOperandLengths(second, context);
+  auto a = ParseLengthsOrMathNumber(first, context, context.lengthValuesAreOffsets);
+  auto b =
+      ParseLengthsOrMathNumber(second, context, secondIsOffset || context.lengthValuesAreOffsets);
   if (HasUnitlessNumberLengthMismatch(a, b, context)) {
     return std::nullopt;
   }
@@ -1275,8 +1318,8 @@ std::optional<double> AnimationValueDistance(std::string_view first, std::string
   if (context.preserveCommaLayers) {
     return TryCommaLayerCalcValueDistance(first, second, context);
   }
-  auto a = ParseAnimationOperandLengths(first, context);
-  auto b = ParseAnimationOperandLengths(second, context);
+  auto a = ParseLengthsOrMathNumber(first, context, context.lengthValuesAreOffsets);
+  auto b = ParseLengthsOrMathNumber(second, context, context.lengthValuesAreOffsets);
   if (HasUnitlessNumberLengthMismatch(a, b, context)) {
     return std::nullopt;
   }
