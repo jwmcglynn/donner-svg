@@ -737,7 +737,9 @@ donner_cc_test(
     srcs = ["RendererDrawAccess_tests.cc"],
     data = ["//third_party/web-platform-tests:fonts/Ahem.ttf"],
     opens_gpu_device = True,
+    # Slow only on software Vulkan; the short Darwin run stays in one process.
     shard_count = 2,
+    tags = ["ci-darwin-unsharded"],
     target_compatible_with = select({
         "//donner/base:threading_disabled": ["@platforms//:incompatible"],
         "//conditions:default": [],
@@ -1449,7 +1451,9 @@ donner_cc_test(
     name = "nesting_limit_tests",
     srcs = ["NestingLimit_tests.cc"],
     opens_gpu_device = True,
+    # Slow only on software Vulkan; the short Darwin run stays in one process.
     shard_count = 8,
+    tags = ["ci-darwin-unsharded"],
     variants = [
         "tiny",
         "no_text",
@@ -1475,7 +1479,9 @@ donner_cc_test(
     name = "external_paint_server_tests",
     srcs = ["ExternalPaintServer_tests.cc"],
     opens_gpu_device = True,
+    # Slow only on software Vulkan; the short Darwin run stays in one process.
     shard_count = 3,
+    tags = ["ci-darwin-unsharded"],
     variants = [
         "tiny",
         "no_text",
@@ -3668,7 +3674,9 @@ donner_cc_test(
     name = "filter_function_region_tests",
     srcs = ["FilterFunctionRegion_tests.cc"],
     opens_gpu_device = True,
+    # Slow only on software Vulkan; the short Darwin run stays in one process.
     shard_count = 2,
+    tags = ["ci-darwin-unsharded"],
     variants = ["geode"],
     deps = [
         ":image_comparison_test_fixture",
