@@ -867,9 +867,17 @@ class ParityReportTests(unittest.TestCase):
     def test_goldens_must_be_listed_in_the_digest_table_with_their_digest(self) -> None:
         golden_root = self.fixture.root / parity_report.GOLDEN_ROOT
         (golden_root / "geode").mkdir(parents=True)
-        files = {"listed.png": b"listed", "geode/listed.png": b"geode listed",
-                 "elsewhere.png": b"elsewhere", "stale.png": b"regenerated",
-                 "unlisted.png": b"unlisted"}
+        files = {
+            "listed.png": b"listed",
+            "geode/listed.png": b"geode listed",
+            "elsewhere.png": b"elsewhere",
+            "stale.png": b"regenerated",
+            "unlisted.png": b"unlisted",
+            "wrong_digest.png": b"wrong",
+            "duplicate_in_table.png": b"dup",
+            "second_copy.png": b"second",
+            "prose_copy.png": b"prose",
+        }
         for name, data in files.items():
             (golden_root / name).write_bytes(data)
         (self.fixture.root / parity_report.GOLDEN_ROOT.parent / "escape.png").write_bytes(b"x")
@@ -877,25 +885,35 @@ class ParityReportTests(unittest.TestCase):
         def digest(name: str) -> str:
             return hashlib.sha256(files[name]).hexdigest()
 
+        stale_digest = hashlib.sha256(b"original").hexdigest()
         (golden_root / "README.md").write_text(
-            "Prose naming `unlisted.png` with " + digest("unlisted.png") + " is not a table row.\n\n"
+            "Prose naming `unlisted.png` with " + digest("unlisted.png") + " is not a table row.\n"
+            "Prose repeating " + digest("prose_copy.png") + " is also forbidden.\n\n"
             "## Another section\n\n| Golden | SHA-256 |\n| --- | --- |\n"
             f"| `elsewhere.png` | `{digest('elsewhere.png')}` |\n"
-            f"| `stale.png` | `{hashlib.sha256(b'original').hexdigest()}` |\n\n"
+            f"| `second_copy.png` | `{digest('second_copy.png')}` |\n"
+            f"| `stale.png` | `{stale_digest}` |\n\n"
             f"{parity_report.GOLDEN_DIGEST_HEADING}\n\n| Golden | SHA-256 |\n| --- | --- |\n"
             f"| `listed.png` | `{digest('listed.png')}` |\n"
             f"| `geode/listed.png` | `{digest('geode/listed.png')}` |\n"
-            f"| `stale.png` | `{digest('stale.png')}` |\n\n"
+            f"| `stale.png` | `{digest('stale.png')}` |\n"
+            f"| `wrong_digest.png` | `{stale_digest}` |\n"
+            f"| `duplicate_in_table.png` | `{digest('duplicate_in_table.png')}` |\n"
+            f"| `duplicate_in_table.png` | `{digest('duplicate_in_table.png')}` |\n"
+            f"| `second_copy.png` | `{digest('second_copy.png')}` |\n"
+            f"| `prose_copy.png` | `{digest('prose_copy.png')}` |\n\n"
             "## A later section\n\n"
             f"| `unlisted.png` | `{digest('unlisted.png')}` |\n",
             encoding="utf-8",
         )
-        names = ("a.svg", "b.svg", "c.svg", "d.svg", "e.svg", "f.svg")
+        names = ("a.svg", "b.svg", "c.svg", "d.svg", "e.svg", "f.svg",
+                 "g.svg", "h.svg", "i.svg", "j.svg")
         for name in names:
             self.fixture.add_case(f"painting/fill/{name}")
         prefix = parity_report.GOLDEN_ROOT.as_posix()
         goldens = ("listed.png", "stale.png", "unlisted.png", "missing.png", "elsewhere.png",
-                   "../escape.png")
+                   "../escape.png", "wrong_digest.png", "duplicate_in_table.png",
+                   "second_copy.png", "prose_copy.png")
         overrides = "".join(
             f'{{"{name}", Params::WithGoldenOverride("{prefix}/{golden}", 0.02f, "r")'
             + ('.withGeodeGoldenOverride("' + prefix + '/geode/listed.png")' if name == "a.svg"
@@ -910,19 +928,86 @@ class ParityReportTests(unittest.TestCase):
         readme = parity_report.GOLDEN_README
         section = repr(parity_report.GOLDEN_DIGEST_HEADING)
 
+        violations = parity_report.golden_documentation_violations(report, self.fixture.root)
         self.assertEqual(
-            parity_report.golden_documentation_violations(report, self.fixture.root),
+            violations,
             [
                 f"{prefix}/../escape.png: golden path is not a normalized repository path",
+                f"{prefix}/duplicate_in_table.png: has 2 rows in the {readme} {section} table; "
+                "keep one",
                 f"{prefix}/elsewhere.png: no row in the {readme} {section} table names it with "
                 "its SHA-256 " + digest("elsewhere.png"),
                 f"{prefix}/missing.png: referenced golden file is missing",
-                f"{prefix}/stale.png: a {readme} row names it without its current SHA-256 "
-                + digest("stale.png"),
+                f"{prefix}/prose_copy.png: its SHA-256 {digest('prose_copy.png')} also appears "
+                f"outside the {readme} {section} table",
+                f"{prefix}/second_copy.png: its SHA-256 {digest('second_copy.png')} also appears "
+                f"outside the {readme} {section} table",
+                f"{prefix}/stale.png: a {readme} row outside {section} names it with a SHA-256",
                 f"{prefix}/unlisted.png: no row in the {readme} {section} table names it with "
                 "its SHA-256 " + digest("unlisted.png"),
+                f"{prefix}/wrong_digest.png: the {readme} {section} row does not carry its "
+                "current SHA-256 " + digest("wrong_digest.png"),
             ],
         )
+
+    def test_update_golden_digests_rewrites_listed_rows_only(self) -> None:
+        golden_root = self.fixture.root / parity_report.GOLDEN_ROOT
+        (golden_root / "geode").mkdir(parents=True)
+        files = {
+            "listed.png": b"new bytes",
+            "geode/listed.png": b"geode bytes",
+            "unlisted.png": b"do not add",
+        }
+        for name, data in files.items():
+            (golden_root / name).write_bytes(data)
+
+        def digest(name: str) -> str:
+            return hashlib.sha256(files[name]).hexdigest()
+
+        old_digest = hashlib.sha256(b"old bytes").hexdigest()
+        readme_path = golden_root / "README.md"
+        before = (
+            "## Notes\n\nKeep this section untouched.\n\n"
+            f"{parity_report.GOLDEN_DIGEST_HEADING}\n\n"
+            "| Golden | SHA-256 | Provenance |\n"
+            "| --- | --- | --- |\n"
+            f"| `listed.png` | `{old_digest}` | Notes |\n"
+            f"| `geode/listed.png` | `{digest('geode/listed.png')}` | Notes |\n\n"
+            "## Trailing\n\nStill here.\n"
+        )
+        expected = before.replace(old_digest, digest("listed.png"))
+        readme_path.write_text(before, encoding="utf-8")
+
+        exit_code = parity_report.main(
+            ["--repo-root", str(self.fixture.root), "--update-golden-digests"]
+        )
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(readme_path.read_text(encoding="utf-8"), expected)
+
+        missing_readme = (
+            f"{parity_report.GOLDEN_DIGEST_HEADING}\n\n"
+            "| Golden | SHA-256 | Provenance |\n| --- | --- | --- |\n"
+            f"| `missing.png` | `{old_digest}` | Notes |\n"
+        )
+        with self.assertRaisesRegex(parity_report.ParityReportError, "missing"):
+            parity_report.update_golden_digests(missing_readme, self.fixture.root)
+
+        dup_readme = (
+            f"{parity_report.GOLDEN_DIGEST_HEADING}\n\n"
+            "| Golden | SHA-256 | Provenance |\n| --- | --- | --- |\n"
+            f"| `listed.png` | `{old_digest}` | Notes |\n"
+            f"| `listed.png` | `{old_digest}` | Notes |\n"
+        )
+        with self.assertRaisesRegex(parity_report.ParityReportError, "duplicate"):
+            parity_report.update_golden_digests(dup_readme, self.fixture.root)
+
+        escape_readme = (
+            f"{parity_report.GOLDEN_DIGEST_HEADING}\n\n"
+            "| Golden | SHA-256 | Provenance |\n| --- | --- | --- |\n"
+            f"| `../escape.png` | `{old_digest}` | Notes |\n"
+        )
+        with self.assertRaisesRegex(parity_report.ParityReportError, "normalized"):
+            parity_report.update_golden_digests(escape_readme, self.fixture.root)
 
     def test_golden_readme_needs_one_digest_section(self) -> None:
         golden_root = self.fixture.root / parity_report.GOLDEN_ROOT
