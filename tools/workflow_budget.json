@@ -1,8 +1,8 @@
 {
   "tree": {
-    "lines": 5979,
-    "comment_lines": 611,
-    "multiline_runs": 70,
+    "lines": 6042,
+    "comment_lines": 615,
+    "multiline_runs": 71,
     "longest_run": 225,
     "run_expressions": 9,
     "longest_if": 369
@@ -65,8 +65,8 @@
       "longest_if": 342
     },
     ".github/workflows/editor_wasm.yml": {
-      "lines": 253,
-      "comment_lines": 28,
+      "lines": 264,
+      "comment_lines": 30,
       "multiline_runs": 1,
       "longest_run": 3,
       "run_expressions": 0,
@@ -105,8 +105,8 @@
       "longest_if": 166
     },
     ".github/workflows/main.yml": {
-      "lines": 999,
-      "comment_lines": 157,
+      "lines": 1009,
+      "comment_lines": 159,
       "multiline_runs": 7,
       "longest_run": 52,
       "run_expressions": 6,
@@ -269,6 +269,14 @@
       "comment_lines": 0,
       "multiline_runs": 1,
       "longest_run": 28,
+      "run_expressions": 0,
+      "longest_if": 0
+    },
+    ".github/actions/upload-webkit-crash-reports/action.yml": {
+      "lines": 42,
+      "comment_lines": 0,
+      "multiline_runs": 1,
+      "longest_run": 20,
       "run_expressions": 0,
       "longest_if": 0
     }
