@@ -39,7 +39,6 @@ import subprocess
 import sys
 import threading
 import time
-import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -153,65 +152,79 @@ def _label_to_path(repo_root: Path, label: str) -> Optional[Path]:
     return repo_root / package / rel if package else repo_root / rel
 
 
-def parse_declared_corpora_xml(repo_root: Path, xml_output: str) -> dict[str, list[Path]]:
-    """Parse `bazel query --output=xml` output mapping binary labels to declared corpus files."""
-    if not xml_output.strip():
-        return {}
-    try:
-        root = ET.fromstring(xml_output)
-    except ET.ParseError:
-        return {}
+def _extract_rule_entry(target: object) -> Optional[tuple[str, dict]]:
+    """Extract (label, rule summary) from one streamed_jsonproto target object."""
+    rule = target.get("rule") if isinstance(target, dict) else None
+    if not isinstance(rule, dict) or not rule.get("name"):
+        return None
+    attrs = {
+        attr["name"]: attr
+        for attr in rule.get("attribute", [])
+        if isinstance(attr, dict) and "name" in attr
+    }
+    entry = {
+        "class": rule.get("ruleClass", ""),
+        "binary": attrs.get("binary", {}).get("stringValue"),
+        "corpus": attrs.get("corpus", {}).get("stringValue"),
+        "srcs": [s for s in attrs.get("srcs", {}).get("stringListValue", []) if s],
+    }
+    return rule["name"], entry
 
-    soak_corpora: dict[str, str] = {}
-    filegroups: dict[str, list[str]] = {}
-    source_files: set[str] = set()
 
-    for elem in root:
-        if elem.tag == "source-file":
-            name = elem.attrib.get("name")
-            if name:
-                source_files.add(name)
-        elif elem.tag == "rule":
-            rule_class = elem.attrib.get("class")
-            rule_name = elem.attrib.get("name", "")
-            if rule_class == "_fuzzer_soak_test":
-                binary_label = None
-                corpus_label = None
-                for child in elem:
-                    if child.tag == "label" and child.attrib.get("name") == "binary":
-                        binary_label = child.attrib.get("value")
-                    elif child.tag == "label" and child.attrib.get("name") == "corpus":
-                        corpus_label = child.attrib.get("value")
-                if binary_label and corpus_label:
-                    soak_corpora[binary_label] = corpus_label
-            elif rule_class == "filegroup" and rule_name:
-                srcs: list[str] = []
-                for child in elem:
-                    if child.tag == "list" and child.attrib.get("name") == "srcs":
-                        for item in child:
-                            val = item.attrib.get("value")
-                            if val:
-                                srcs.append(val)
-                filegroups[rule_name] = srcs
+def _parse_rules_jsonproto(jsonproto_output: str) -> dict[str, dict]:
+    """Parse streamed_jsonproto lines into a dictionary from label to rule summary."""
+    rules: dict[str, dict] = {}
+    for line in jsonproto_output.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            target = json.loads(line)
+        except json.JSONDecodeError:
+            return {}
+        extracted = _extract_rule_entry(target)
+        if extracted is not None:
+            label, entry = extracted
+            rules[label] = entry
+    return rules
 
-    def _expand(label: str, visited: set[str]) -> list[Path]:
+
+def _expand_corpus_labels(
+    repo_root: Path, rules: dict[str, dict], root_label: str
+) -> list[Path]:
+    """Follow filegroup srcs from root_label and return sorted existing corpus file paths."""
+    files: set[Path] = set()
+    visited: set[str] = set()
+    pending = [root_label]
+    while pending:
+        label = pending.pop()
         if label in visited:
-            return []
+            continue
         visited.add(label)
-        if label in filegroups:
-            files: list[Path] = []
-            for src in filegroups[label]:
-                files.extend(_expand(src, visited))
-            return files
-        if label in source_files or label.startswith("//"):
-            path = _label_to_path(repo_root, label)
-            if path is not None and path.is_file():
-                return [path]
-        return []
+        rule = rules.get(label)
+        if rule is not None and rule["class"] == "filegroup":
+            pending.extend(rule["srcs"])
+            continue
+        path = _label_to_path(repo_root, label)
+        if path is not None and path.is_file():
+            files.add(path)
+    return sorted(files)
 
+
+def parse_declared_corpora_jsonproto(
+    repo_root: Path, jsonproto_output: str
+) -> dict[str, list[Path]]:
+    """Parse `bazel query --output=streamed_jsonproto` output into binary -> corpus files."""
+    rules = _parse_rules_jsonproto(jsonproto_output)
     resolved: dict[str, list[Path]] = {}
-    for binary_label, corpus_label in soak_corpora.items():
-        files = sorted(set(_expand(corpus_label, set())))
+    for rule in rules.values():
+        if rule["class"] != "_fuzzer_soak_test":
+            continue
+        binary_label = rule["binary"]
+        corpus_label = rule["corpus"]
+        if not binary_label or not corpus_label:
+            continue
+        files = _expand_corpus_labels(repo_root, rules, corpus_label)
         if files:
             resolved[binary_label] = files
     return resolved
@@ -224,7 +237,7 @@ def discover_declared_corpora(repo_root: Path) -> dict[str, list[Path]]:
         '$s + deps(labels(corpus, $s))'
     )
     result = subprocess.run(
-        ["bazel", "query", query, "--output=xml"],
+        ["bazel", "query", query, "--output=streamed_jsonproto"],
         cwd=repo_root,
         capture_output=True,
         text=True,
@@ -236,7 +249,7 @@ def discover_declared_corpora(repo_root: Path) -> dict[str, list[Path]]:
             file=sys.stderr,
         )
         return {}
-    corpora = parse_declared_corpora_xml(repo_root, result.stdout)
+    corpora = parse_declared_corpora_jsonproto(repo_root, result.stdout)
     if not corpora:
         print("WARNING: No fuzzer declares corpus files.", file=sys.stderr)
     return corpora
