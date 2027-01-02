@@ -3,7 +3,9 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
@@ -89,6 +91,23 @@ TEST(ElementDependentsTest, AnimatedHrefValuesCount) {
       </use>
     </svg>)svg";
   EXPECT_THAT(DependentsOf(kSvg, {"#b"}), testing::Eq(Complete(6u)));
+}
+
+TEST(ElementDependentsTest, AnimatedHrefCountsWithAnyPrefixOfXLink) {
+  const std::pair<std::string_view, std::size_t> cases[] = {
+      {R"(attributeName="xlink:href")", 1u},
+      {R"(attributeName="x:href" xmlns:x="http://www.w3.org/1999/xlink")", 1u},
+      {R"(attributeName="x:href" xmlns:x="urn:test")", 0u},
+      {R"(attributeName="x:href")", 0u},
+      {R"(attributeName="xlink:href" xmlns:xlink="urn:test")", 0u},
+  };
+  for (const auto& [attributes, expected] : cases) {
+    SCOPED_TRACE(attributes);
+    const std::string source =
+        R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="b"/><use><animate )" +
+        std::string(attributes) + R"( from="#b"/></use></svg>)";
+    EXPECT_THAT(DependentsOf(source, {"#b"}), testing::Eq(Complete(expected)));
+  }
 }
 
 TEST(ElementDependentsTest, PaintAttributesAndStyleAttributeCount) {

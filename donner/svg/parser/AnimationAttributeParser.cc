@@ -1,10 +1,12 @@
 #include "donner/svg/parser/AnimationAttributeParser.h"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <string>
 #include <vector>
 
+#include "donner/base/StringUtils.h"
 #include "donner/base/parser/NumberParser.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
@@ -51,27 +53,30 @@ bool ParseAnimationHref(EntityHandle handle, Href& href, const XMLQualifiedNameR
   return true;
 }
 
-/// Parse a semicolon-separated list of values, trimming whitespace.
-ParseResult<std::vector<std::string>> parseSemicolonList(std::string_view str) {
+/// What \ref parseSemicolonList does with an empty item that is not the last one.
+enum class EmptyItems {
+  Skip,  ///< Leave it out of the result.
+  Keep,  ///< Add it to the result as an empty string.
+};
+
+/// Parse a semicolon-separated list of values, trimming whitespace. The last item is left out if it
+/// is empty, so the list can end with a semicolon.
+ParseResult<std::vector<std::string>> parseSemicolonList(std::string_view str,
+                                                         EmptyItems emptyItems) {
   std::vector<std::string> result;
   size_t consumed = 0;
   while (!str.empty()) {
     const auto pos = str.find(';');
-    std::string_view item = (pos != std::string_view::npos) ? str.substr(0, pos) : str;
-    while (!item.empty() && (item.front() == ' ' || item.front() == '\t')) {
-      item.remove_prefix(1);
-    }
-    while (!item.empty() && (item.back() == ' ' || item.back() == '\t')) {
-      item.remove_suffix(1);
-    }
-    if (!item.empty()) {
+    const bool isLast = pos == std::string_view::npos;
+    const std::string_view item = StringUtils::TrimWhitespace(str.substr(0, pos));
+    if (!item.empty() || (!isLast && emptyItems == EmptyItems::Keep)) {
       if (result.size() >= ListParser::kMaximumItems) {
         return ParseDiagnostic::Error("Animation list item limit exceeded",
                                       FileOffset::Offset(consumed));
       }
       result.emplace_back(item);
     }
-    if (pos == std::string_view::npos) {
+    if (isLast) {
       break;
     }
     str.remove_prefix(pos + 1);
@@ -80,10 +85,38 @@ ParseResult<std::vector<std::string>> parseSemicolonList(std::string_view str) {
   return result;
 }
 
+/// Parse the whitespace/comma-separated numbers of one list item and add them to \p result.
+std::optional<ParseDiagnostic> AppendDoubles(std::string_view item, size_t itemOffset,
+                                             std::vector<double>& result) {
+  std::string_view remaining = item;
+  while (!remaining.empty()) {
+    if (remaining.front() == ' ' || remaining.front() == '\t' || remaining.front() == ',') {
+      remaining.remove_prefix(1);
+      continue;
+    }
+
+    const auto maybeNumber = donner::parser::NumberParser::Parse(remaining);
+    if (maybeNumber.hasError()) {
+      return ParseDiagnostic::Error("Invalid animation numeric list",
+                                    FileOffset::Offset(itemOffset));
+    }
+    if (result.size() >= ListParser::kMaximumItems) {
+      return ParseDiagnostic::Error(
+          "Animation numeric list item limit exceeded",
+          FileOffset::Offset(itemOffset + item.size() - remaining.size()));
+    }
+    result.push_back(maybeNumber.result().number);
+    remaining.remove_prefix(maybeNumber.result().consumedChars);
+  }
+  return std::nullopt;
+}
+
 /// Parse a semicolon-separated list of doubles. Each semicolon group may contain multiple
-/// whitespace/comma-separated numbers (e.g., keyTimes "0; 0.5; 1").
-ParseResult<std::vector<double>> parseDoubleList(std::string_view str) {
-  auto itemResult = parseSemicolonList(str);
+/// whitespace/comma-separated numbers (e.g., keyTimes "0; 0.5; 1"). With \p numbersPerItem, each
+/// group must have exactly that many.
+ParseResult<std::vector<double>> parseDoubleList(
+    std::string_view str, std::optional<size_t> numbersPerItem = std::nullopt) {
+  auto itemResult = parseSemicolonList(str, numbersPerItem ? EmptyItems::Keep : EmptyItems::Skip);
   if (itemResult.hasError()) {
     return std::move(itemResult.error());
   }
@@ -96,25 +129,13 @@ ParseResult<std::vector<double>> parseDoubleList(std::string_view str) {
       itemOffset = searchOffset;
     }
     searchOffset = std::min(str.size(), itemOffset + item.size());
-    std::string_view remaining = item;
-    while (!remaining.empty()) {
-      if (remaining.front() == ' ' || remaining.front() == '\t' || remaining.front() == ',') {
-        remaining.remove_prefix(1);
-        continue;
-      }
-
-      const auto maybeNumber = donner::parser::NumberParser::Parse(remaining);
-      if (maybeNumber.hasError()) {
-        return ParseDiagnostic::Error("Invalid animation numeric list",
-                                      FileOffset::Offset(itemOffset));
-      }
-      if (result.size() >= ListParser::kMaximumItems) {
-        return ParseDiagnostic::Error(
-            "Animation numeric list item limit exceeded",
-            FileOffset::Offset(itemOffset + item.size() - remaining.size()));
-      }
-      result.push_back(maybeNumber.result().number);
-      remaining.remove_prefix(maybeNumber.result().consumedChars);
+    const size_t previousCount = result.size();
+    if (auto error = AppendDoubles(item, itemOffset, result)) {
+      return std::move(*error);
+    }
+    if (numbersPerItem && result.size() - previousCount != *numbersPerItem) {
+      return ParseDiagnostic::Error("Wrong number count in animation list item",
+                                    FileOffset::Offset(itemOffset));
     }
   }
   return result;
@@ -137,14 +158,15 @@ void ParseCalculationMode(components::AnimationInterpolation& options, std::stri
 void ParseInterpolationList(AnimationParseContext& context,
                             components::AnimationInterpolation& options,
                             const XMLQualifiedNameRef& name, std::string_view value) {
-  auto result = parseDoubleList(value);
-  auto& destination =
-      name == XMLQualifiedNameRef("keyTimes") ? options.keyTimes : options.keySplines;
+  constexpr size_t kNumbersPerSpline = 4;
+  const bool isKeyTimes = name == XMLQualifiedNameRef("keyTimes");
+  auto result = isKeyTimes ? parseDoubleList(value) : parseDoubleList(value, kNumbersPerSpline);
+  auto& destination = isKeyTimes ? options.keyTimes : options.keySplines;
   if (result.hasResult() && !result.result().empty()) {
     destination = std::move(result.result());
   } else {
     destination.clear();
-    options.valid = false;
+    (isKeyTimes ? options.valid : options.keySplinesValid) = false;
     if (result.hasError()) {
       context.diagnostic = std::move(result.error());
     }
@@ -178,7 +200,7 @@ bool ParseAnimationInterpolation(AnimationParseContext& context,
 
 ParseResult<std::optional<components::ClockValue>> ParseEarliestOffset(std::string_view listValue) {
   std::optional<components::ClockValue> bestOffset;
-  auto itemResult = parseSemicolonList(listValue);
+  auto itemResult = parseSemicolonList(listValue, EmptyItems::Skip);
   if (itemResult.hasError()) {
     return std::move(itemResult.error());
   }
@@ -293,7 +315,7 @@ bool ParseAnimationValues(EntityHandle handle, AnimationParseContext& context, C
   } else if (ParseAnimationHref(handle, component.href, name, value)) {
     return true;
   } else if (name == XMLQualifiedNameRef("values")) {
-    auto parsed = parseSemicolonList(value);
+    auto parsed = parseSemicolonList(value, EmptyItems::Keep);
     if (parsed.hasResult()) {
       component.values = std::move(parsed.result());
     } else {
@@ -348,11 +370,47 @@ bool ParseMotionAttribute(EntityHandle handle, AnimationParseContext& context,
   return true;
 }
 
+std::optional<RcString> ResolveNamespacePrefix(const Registry& registry, Entity entity,
+                                               const xml::components::XMLNamespaceContext* nsCtx,
+                                               std::string_view prefix) {
+  if (prefix.empty() || nsCtx == nullptr) {
+    return std::nullopt;
+  }
+  return nsCtx->getNamespaceUri(registry, entity, RcString(prefix));
+}
+
+/// The part of \p name before its first colon, or an empty string if it has no colon.
+std::string_view QualifiedNamePrefix(std::string_view name) {
+  const std::size_t colon = name.find(':');
+  return colon == std::string_view::npos ? std::string_view() : name.substr(0, colon);
+}
+
+/// Resolve the prefix in the `attributeName` of the animation \p handle.
+/// @return `xlink:href` for `href` in the XLink namespace with any prefix, and \p value for other
+///   names. Empty if \p value is `xlink:href` with a prefix of another namespace.
+std::string ResolveAnimatedAttributeName(EntityHandle handle, std::string_view value) {
+  constexpr std::string_view kCanonicalXLinkHref = "xlink:href";
+  const std::string_view prefix = QualifiedNamePrefix(value);
+  if (prefix.empty()) {
+    return std::string(value);
+  }
+  const Registry& registry = *handle.registry();
+  const XMLQualifiedNameRef name(prefix, value.substr(prefix.size() + 1));
+  if (xml::components::IsXLinkAttribute(registry, handle.entity(), name, "href")) {
+    return std::string(kCanonicalXLinkHref);
+  }
+  const auto* nsCtx = registry.ctx().find<xml::components::XMLNamespaceContext>();
+  const bool isForeign =
+      value == kCanonicalXLinkHref &&
+      ResolveNamespacePrefix(registry, handle.entity(), nsCtx, prefix).has_value();
+  return isForeign ? std::string() : std::string(value);
+}
+
 bool ParseSpecificAnimationAttribute(EntityHandle handle, AnimationParseContext& context,
                                      const XMLQualifiedNameRef& name, std::string_view value) {
   if (auto* component = handle.try_get<components::AnimateValueComponent>()) {
     if (name == XMLQualifiedNameRef("attributeName")) {
-      component->attributeName = std::string(value);
+      component->attributeName = ResolveAnimatedAttributeName(handle, value);
       return true;
     }
     return ParseAnimationValues(handle, context, *component, name, value);
@@ -371,7 +429,7 @@ bool ParseSpecificAnimationAttribute(EntityHandle handle, AnimationParseContext&
   }
   if (auto* component = handle.try_get<components::SetAnimationComponent>()) {
     if (name == XMLQualifiedNameRef("attributeName")) {
-      component->attributeName = std::string(value);
+      component->attributeName = ResolveAnimatedAttributeName(handle, value);
     } else if (name == XMLQualifiedNameRef("to")) {
       component->to = std::string(value);
     } else if (ParseAnimationHref(handle, component->href, name, value)) {
@@ -388,6 +446,34 @@ bool ParseSpecificAnimationAttribute(EntityHandle handle, AnimationParseContext&
     return true;
   }
   return false;
+}
+
+/// Make an `<animate>` invalid if its `values` list has an empty item that is not a value of the
+/// target attribute. The other animation elements check this when they parse their values.
+void RejectEmptyAnimationValues(EntityHandle handle) {
+  auto* animate = handle.try_get<components::AnimateValueComponent>();
+  if (animate && !components::AcceptsEmptyAnimationValue(animate->attributeName) &&
+      std::ranges::any_of(animate->values,
+                          [](const std::string& value) { return value.empty(); })) {
+    animate->valid = false;
+  }
+}
+
+/// Make an animation invalid if its `keySplines` are malformed and its `calcMode` uses them.
+template <typename Component>
+void RejectMalformedKeySplines(EntityHandle handle) {
+  auto* component = handle.try_get<Component>();
+  if (component && component->calcMode == components::CalcMode::Spline) {
+    component->valid &= component->keySplinesValid;
+  }
+}
+
+/// Check the rules that depend on more than one attribute.
+void ValidateAnimationElement(EntityHandle handle) {
+  RejectEmptyAnimationValues(handle);
+  RejectMalformedKeySplines<components::AnimateValueComponent>(handle);
+  RejectMalformedKeySplines<components::AnimateTransformComponent>(handle);
+  RejectMalformedKeySplines<components::AnimateMotionComponent>(handle);
 }
 
 struct AnimationAttributeRevision {
@@ -430,13 +516,21 @@ void MixHashBytes(uint64_t& hash, std::string_view value) {
   hash *= 1099511628211ULL;
 }
 
-std::optional<RcString> ResolveAttributeNamespaceUri(
+/// Returns the namespace URI of the prefix in the value of `attributeName`, and std::nullopt for
+/// other attributes.
+std::optional<RcString> ResolveAnimatedAttributeNamespaceUri(
     const Registry& registry, Entity entity, const xml::components::XMLNamespaceContext* nsCtx,
-    const XMLQualifiedNameRef& name) {
-  if (name.namespacePrefix.empty() || nsCtx == nullptr) {
+    const XMLQualifiedNameRef& name, const std::optional<RcString>& value) {
+  if (!value || name != XMLQualifiedNameRef("attributeName")) {
     return std::nullopt;
   }
-  return nsCtx->getNamespaceUri(registry, entity, name.namespacePrefix);
+  return ResolveNamespacePrefix(registry, entity, nsCtx,
+                                QualifiedNamePrefix(std::string_view(*value)));
+}
+
+void MixHashOptional(uint64_t& hash, const std::optional<RcString>& value) {
+  MixHashBytes(hash, value ? "1" : "0");
+  MixHashBytes(hash, value ? std::string_view(*value) : std::string_view());
 }
 
 bool HashAnimationAttribute(const Registry& registry, Entity entity,
@@ -444,17 +538,20 @@ bool HashAnimationAttribute(const Registry& registry, Entity entity,
                             const xml::components::XMLNamespaceContext* nsCtx,
                             const XMLQualifiedNameRef& name, std::size_t& total, uint64_t& hash) {
   const auto value = attributes.getAttribute(name);
-  const auto nsUri = ResolveAttributeNamespaceUri(registry, entity, nsCtx, name);
+  const auto nsUri = ResolveNamespacePrefix(registry, entity, nsCtx, name.namespacePrefix);
+  const auto valueNsUri =
+      ResolveAnimatedAttributeNamespaceUri(registry, entity, nsCtx, name, value);
   const std::size_t bytes = name.name.size() + name.namespacePrefix.size() +
-                            (value ? value->size() : 0) + (nsUri ? nsUri->size() : 0);
+                            (value ? value->size() : 0) + (nsUri ? nsUri->size() : 0) +
+                            (valueNsUri ? valueNsUri->size() : 0);
   if (bytes > components::AnimationResourceBudget::kMaximumSourceBytes - total) {
     return false;
   }
   total += bytes;
   MixHashBytes(hash, name.namespacePrefix);
   MixHashBytes(hash, name.name);
-  MixHashBytes(hash, nsUri ? "1" : "0");
-  MixHashBytes(hash, nsUri ? std::string_view(*nsUri) : std::string_view());
+  MixHashOptional(hash, nsUri);
+  MixHashOptional(hash, valueNsUri);
   MixHashBytes(hash, value ? std::string_view(*value) : std::string_view());
   return true;
 }
@@ -472,6 +569,7 @@ void ReparseAnimationElement(EntityHandle handle,
       (void)ParseAnimationAttribute(handle, name, std::string_view(*value));
     }
   }
+  ValidateAnimationElement(handle);
 }
 
 bool RefreshAnimationAttributes(Registry& registry, std::span<const Entity> animations) {

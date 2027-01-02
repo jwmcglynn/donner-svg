@@ -135,10 +135,14 @@ public:
    *
    * @param document The document.
    * @param limits What the scripts can use.
-   * @return The object, or null if the limits are too low for an engine.
+   * @return The object, which has not \ref started if the limits are too low for an engine or this
+   *     thread has too little free stack. For the stack, it has a diagnostic.
    */
   static std::shared_ptr<DocumentScripts> Create(svg::SVGDocument& document,
                                                  const ScriptLimits& limits);
+
+  /// Whether there is an engine. If not, only \ref takeDiagnostics may be called.
+  bool started() const { return bindings_ != nullptr; }
 
   void runEventAttribute(svg::DomEvent& event, std::string_view code) override;
   void setTime(double seconds) override;
@@ -173,7 +177,7 @@ std::shared_ptr<DocumentScripts> DocumentScripts::Create(svg::SVGDocument& docum
                                            [self = scripts.get()](const ScriptError& error) {
                                              self->addDiagnostic(ToDiagnostic(error, NoLocation()));
                                            });
-  return scripts->bindings_ != nullptr ? scripts : nullptr;
+  return scripts;
 }
 
 void DocumentScripts::runElements(const svg::SVGDocument& document, const ScriptLimits& limits,
@@ -258,16 +262,18 @@ void DocumentScripts::addDiagnostic(ParseDiagnostic diagnostic) {
 void RunDocumentScripts(svg::SVGDocument& document, const ScriptLimits& limits,
                         const AddLineNumbers& addLineNumbers, ParseWarningSink& warnings) {
   const std::shared_ptr<DocumentScripts> scripts = DocumentScripts::Create(document, limits);
-  if (scripts == nullptr) {
+  if (scripts->started()) {
+    document.handle()->setScriptHost(scripts);
+    scripts->runElements(document, limits, addLineNumbers);
+    svg::DomEvent load("load");
+    std::ignore = document.svgElement().dispatchEvent(load);
+  }
+  std::vector<ParseDiagnostic> diagnostics = scripts->takeDiagnostics();
+  if (!scripts->started() && diagnostics.empty()) {
     warnings.add(ParseDiagnostic::Warning("Scripts need a higher memory or time limit to start",
                                           NoLocation()));
-    return;
   }
-  document.handle()->setScriptHost(scripts);
-  scripts->runElements(document, limits, addLineNumbers);
-  svg::DomEvent load("load");
-  std::ignore = document.svgElement().dispatchEvent(load);
-  for (ParseDiagnostic& diagnostic : scripts->takeDiagnostics()) {
+  for (ParseDiagnostic& diagnostic : diagnostics) {
     warnings.add(std::move(diagnostic));
   }
 }

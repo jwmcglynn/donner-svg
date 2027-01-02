@@ -1918,17 +1918,23 @@ TEST_F(GeodePerfTest, RefusedStrokes_FrameStopsAtTheFirst) {
   ASSERT_TRUE(device) << "GeodeDevice::CreateHeadless failed";
   struct RefusedStroke {
     const char* label;
-    const char* element;
+    std::string element;
     std::uint64_t refusedOutlines;
   };
+  // All of this line is in view, so the outline of its stroke has every dash.
+  std::string foldedLine = "M0 50";
+  for (int i = 0; i < 300; ++i) {
+    foldedLine += "H100H0";
+  }
   for (const RefusedStroke& refused :
        {RefusedStroke{"too many dashes",
                       R"svg(<path d="M-1000000 50H1000000" stroke="red" stroke-width="2"
-                                  stroke-linecap="round" stroke-dasharray="0.05"/>)svg",
+                                  stroke-linecap="round" stroke-dasharray="0.1"/>)svg",
                       0u},
         RefusedStroke{"too many outline points",
-                      R"svg(<path d="M0 50H60000" stroke="red" stroke-width="40"
-                                  stroke-linecap="round" stroke-dasharray="1"/>)svg",
+                      R"svg(<path fill="none" stroke="red" stroke-width="40" stroke-linecap="round"
+                                  stroke-dasharray="1" d=")svg" +
+                          foldedLine + R"svg("/>)svg",
                       1u}}) {
     SCOPED_TRACE(refused.label);
     std::string source =

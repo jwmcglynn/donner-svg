@@ -1,8 +1,8 @@
 {
   "tree": {
-    "lines": 5855,
-    "comment_lines": 592,
-    "multiline_runs": 69,
+    "lines": 6059,
+    "comment_lines": 629,
+    "multiline_runs": 70,
     "longest_run": 225,
     "run_expressions": 9,
     "longest_if": 369
@@ -33,28 +33,28 @@
       "longest_if": 27
     },
     ".github/workflows/cmake.yml": {
-      "lines": 289,
-      "comment_lines": 24,
+      "lines": 303,
+      "comment_lines": 29,
       "multiline_runs": 2,
       "longest_run": 8,
       "run_expressions": 0,
       "longest_if": 369
     },
     ".github/workflows/codeql.yml": {
-      "lines": 116,
-      "comment_lines": 31,
+      "lines": 131,
+      "comment_lines": 36,
       "multiline_runs": 1,
       "longest_run": 13,
       "run_expressions": 0,
-      "longest_if": 29
+      "longest_if": 91
     },
     ".github/workflows/coverage.yml": {
-      "lines": 182,
-      "comment_lines": 47,
+      "lines": 196,
+      "comment_lines": 51,
       "multiline_runs": 2,
       "longest_run": 8,
       "run_expressions": 0,
-      "longest_if": 48
+      "longest_if": 70
     },
     ".github/workflows/deploy_docs.yaml": {
       "lines": 350,
@@ -81,12 +81,12 @@
       "longest_if": 9
     },
     ".github/workflows/gcc_consumer.yml": {
-      "lines": 90,
-      "comment_lines": 9,
+      "lines": 104,
+      "comment_lines": 15,
       "multiline_runs": 0,
       "longest_run": 0,
       "run_expressions": 0,
-      "longest_if": 0
+      "longest_if": 91
     },
     ".github/workflows/github_hosted_nightly.yml": {
       "lines": 123,
@@ -105,12 +105,20 @@
       "longest_if": 166
     },
     ".github/workflows/main.yml": {
-      "lines": 991,
-      "comment_lines": 154,
+      "lines": 1007,
+      "comment_lines": 159,
       "multiline_runs": 7,
-      "longest_run": 50,
+      "longest_run": 52,
       "run_expressions": 6,
       "longest_if": 271
+    },
+    ".github/workflows/main_settle.yml": {
+      "lines": 42,
+      "comment_lines": 9,
+      "multiline_runs": 0,
+      "longest_run": 0,
+      "run_expressions": 0,
+      "longest_if": 25
     },
     ".github/workflows/perf.yml": {
       "lines": 179,
@@ -193,9 +201,9 @@
       "longest_if": 116
     },
     ".github/workflows/sanitizers.yml": {
-      "lines": 289,
-      "comment_lines": 24,
-      "multiline_runs": 3,
+      "lines": 378,
+      "comment_lines": 27,
+      "multiline_runs": 4,
       "longest_run": 22,
       "run_expressions": 0,
       "longest_if": 81

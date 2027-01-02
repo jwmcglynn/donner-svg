@@ -112,7 +112,7 @@ TEST_F(MetalSerialWaitTest, AWaitForHeldWorkLooksOnlyWhenCompletionStateChanges)
     releasedAt = std::chrono::steady_clock::now();
     device_->releasePausedCommandBuffersForTest(1);
   });
-  const bool completed = device_->waitForSerial(serial, /*timeoutSeconds=*/5.0);
+  const bool completed = device_->waitForSerial(serial, kHangGuardSeconds);
   const auto returnedAt = std::chrono::steady_clock::now();
   releaser.join();
   const uint64_t looks = device_->serialWaitLooksForTest() - looksBefore;

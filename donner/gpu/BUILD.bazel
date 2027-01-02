@@ -233,6 +233,7 @@ donner_cc_library(
     visibility = donner_internal_visibility(),
     deps = [
         ":gpu",
+        "//donner/base:stall_guard",
         "@com_google_gtest//:gtest",
     ],
 )

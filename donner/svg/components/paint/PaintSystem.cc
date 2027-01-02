@@ -12,6 +12,7 @@
 #include "donner/svg/components/EvaluatedReferenceComponent.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
 #include "donner/svg/components/ReferenceResolutionBudget.h"
+#include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/TransformComponent.h"
 #include "donner/svg/components/layout/ViewBoxComponent.h"
@@ -270,13 +271,13 @@ bool IsTemplateOverLimit(Registry& registry, const std::vector<Entity>& inherita
          std::ranges::find(inheritanceChain, target->handle.entity()) == inheritanceChain.end();
 }
 
-/// Whether a limit refused style values of an element in \p inheritanceChain, or the last of them
-/// names a template that lost its id or is too far away.
+/// Whether a limit refused style values or an animation of an element in \p inheritanceChain, or
+/// the last of them names a template that lost its id or is too far away.
 template <typename Component>
 bool LacksChainValues(Registry& registry, const std::vector<Entity>& inheritanceChain) {
   if (std::ranges::any_of(inheritanceChain, [&registry](Entity entity) {
         const auto* style = registry.try_get<ComputedStyleComponent>(entity);
-        return style != nullptr && style->isRefused();
+        return (style != nullptr && style->isRefused()) || HasLostAnimation(registry, entity);
       })) {
     return true;
   }
@@ -298,9 +299,9 @@ void AppendGradientStops(EntityHandle stopSource, ComputedGradientComponent& com
           GradientStop{stop->properties.offset, stop->properties.stopColor.get().value(),
                        NarrowToFloat(stop->properties.stopOpacity.get().value())});
       const auto* style = registry.try_get<ComputedStyleComponent>(cur);
-      computedGradient.lacksRefusedValues = computedGradient.lacksRefusedValues ||
-                                            registry.all_of<NoAttributeRoomComponent>(cur) ||
-                                            (style != nullptr && style->isRefused());
+      computedGradient.lacksRefusedValues =
+          computedGradient.lacksRefusedValues || registry.all_of<NoAttributeRoomComponent>(cur) ||
+          HasLostAnimation(registry, cur) || (style != nullptr && style->isRefused());
     }
   }
 }
