@@ -2142,6 +2142,136 @@ TEST(SVGAnimationElementTests, CssOnlyLineHeightZeroLengthAndEscapedEmphasisStri
   EXPECT_THAT(escapedSecond->text, Eq(RcString("x")));
 }
 
+TEST(SVGAnimationElementTests, CssOnlyLineHeightMathNumbersInterpolateAsNumbers) {
+  const std::string_view svg = R"svg(
+    <text id="mathToPlain">a
+      <animate attributeName="line-height" from="calc(1 + 1)" to="4" dur="2s"/>
+    </text>
+    <text id="mathToMath">a
+      <animate attributeName="line-height" from="calc(1 + 1)" to="calc(2 * 2)" dur="2s"/>
+    </text>
+    <text id="ratioOfLengths" style="font-size: 10px">a
+      <animate attributeName="line-height" from="calc(2em / 10px)" to="4" dur="2s"/>
+    </text>
+    <text id="negativeFrom">a
+      <animate attributeName="line-height" from="calc(0 - 2)" to="4" dur="2s"/>
+    </text>
+    <text id="toOnly" style="line-height: 2">a
+      <animate attributeName="line-height" to="calc(2 * 2)" dur="2s"/>
+    </text>
+    <text id="byOnly" style="line-height: 2">a
+      <animate attributeName="line-height" by="calc(1 + 1)" dur="2s"/>
+    </text>
+    <text id="negativeBy" style="line-height: 4">a
+      <animate attributeName="line-height" by="calc(1 - 3)" dur="2s"/>
+    </text>)svg";
+
+  for (const std::string_view selector :
+       {"#mathToPlain", "#mathToMath", "#ratioOfLengths", "#toOnly", "#byOnly", "#negativeBy"}) {
+    EXPECT_THAT(SampleAnimatedCssStyle(svg, selector, 1.0).lineHeight.get(),
+                Optional(LineHeight::Number(3.0)))
+        << selector;
+  }
+  // The range of the property applies to the value of the function: from 0 to 4.
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#negativeFrom", 1.0).lineHeight.get(),
+              Optional(LineHeight::Number(2.0)));
+}
+
+TEST(SVGAnimationElementTests, CssOnlyLineHeightMathNumbersHavePacedDistances) {
+  const std::string_view svg = R"svg(
+    <text id="paced">a
+      <animate attributeName="line-height" values="calc(1 + 1); 3; 6" calcMode="paced" dur="4s"/>
+    </text>)svg";
+
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#paced", 0.5).lineHeight.get(),
+              Optional(LineHeight::Number(2.5)));
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#paced", 2.5).lineHeight.get(),
+              Optional(LineHeight::Number(4.5)));
+}
+
+TEST(SVGAnimationElementTests, CssOnlyLineHeightMathNumberAndLengthStepDiscretely) {
+  const std::string_view svg = R"svg(
+    <text id="mathToPx">a
+      <animate attributeName="line-height" from="calc(1 + 1)" to="20px" dur="2s"/>
+    </text>)svg";
+
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#mathToPx", 0.5).lineHeight.get(),
+              Optional(LineHeight::Number(2.0)));
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#mathToPx", 1.5).lineHeight.get(),
+              Optional(LineHeight::Length(Lengthd(20.0, Lengthd::Unit::Px))));
+}
+
+TEST(SVGAnimationElementTests, CssOnlyPacedPercentagesOfTextReferToTheFontSize) {
+  const std::string_view svg = R"svg(
+    <svg width="100" height="100" viewBox="0 0 100 100">
+      <text id="target" style="font-size: 10px">a
+        <animate attributeName="line-height" values="100%; 20px; 30px" calcMode="paced" dur="2s"/>
+        <animate attributeName="text-decoration-thickness" values="100%; 20px; 30px"
+                 calcMode="paced" dur="2s"/>
+        <animate attributeName="text-underline-offset" values="100%; 20px; 30px"
+                 calcMode="paced" dur="2s"/>
+      </text>
+    </svg>)svg";
+
+  // 100% is 10px, so that both steps have a length of 10px.
+  const PropertyRegistry middle = SampleAnimatedCssStyle(svg, "#target", 1.0);
+  const Lengthd expected(20.0, Lengthd::Unit::Px);
+  EXPECT_THAT(middle.lineHeight.get(), Optional(LineHeight::Length(expected)));
+  EXPECT_THAT(middle.textDecorationThickness.get(),
+              Optional(TextDecorationThickness{TextDecorationThickness::Kind::Length, expected}));
+  EXPECT_THAT(middle.textUnderlineOffset.get(),
+              Optional(TextUnderlineOffset{TextUnderlineOffset::Kind::Length, expected}));
+}
+
+TEST(SVGAnimationElementTests, CssOnlyPacedTextIndentPercentagesReferToTheInlineSize) {
+  const std::string_view svg = R"svg(
+    <svg width="100" height="100" viewBox="0 0 100 100">
+      <text id="wrapped" style="font-size: 10px; inline-size: 50px">a
+        <animate attributeName="text-indent" values="100%; 60px; 70px" calcMode="paced" dur="2s"/>
+      </text>
+      <text id="unwrapped" style="font-size: 10px">a
+        <animate attributeName="text-indent" values="100%; 20px; 40px" calcMode="paced" dur="2s"/>
+      </text>
+    </svg>)svg";
+
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#wrapped", 1.0).textIndent.get(),
+              Optional(Lengthd(60.0, Lengthd::Unit::Px)));
+  // Without an inline size there is no wrapping area, and layout resolves percentages to 0.
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#unwrapped", 1.0).textIndent.get(),
+              Optional(Lengthd(20.0, Lengthd::Unit::Px)));
+}
+
+TEST(SVGAnimationElementTests, PacedStrokePercentagesReferToTheViewport) {
+  const std::string_view svg = R"svg(
+    <svg width="100" height="100" viewBox="0 0 100 100">
+      <rect id="target" width="10" height="10" style="font-size: 10px">
+        <animate attributeName="stroke-width" values="100%; 110px; 120px" calcMode="paced"
+                 dur="2s"/>
+        <animate attributeName="stroke-dashoffset" values="100%; 110px; 120px" calcMode="paced"
+                 dur="2s"/>
+      </rect>
+    </svg>)svg";
+
+  const PropertyRegistry middle = SampleAnimatedCssStyle(svg, "#target", 1.0);
+  EXPECT_THAT(middle.strokeWidth.get(), Optional(Lengthd(110.0, Lengthd::Unit::Px)));
+  EXPECT_THAT(middle.strokeDashoffset.get(), Optional(Lengthd(110.0, Lengthd::Unit::Px)));
+}
+
+TEST(SVGAnimationElementTests, CssOnlyColorSchemeBaseKeepsEscapedNames) {
+  const std::string_view svg = R"svg(
+    <g id="single" style="color-scheme: custom\ dark">
+      <animate attributeName="color-scheme" to="light" dur="2s"/>
+    </g>
+    <g id="list" style="color-scheme: custom\ dark light only">
+      <animate attributeName="color-scheme" to="light" dur="2s"/>
+    </g>)svg";
+
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#single", 0.5).colorScheme.get(),
+              Optional(SupportedColorSchemes::FromNames({"custom dark"}, /*only=*/false)));
+  EXPECT_THAT(SampleAnimatedCssStyle(svg, "#list", 0.5).colorScheme.get(),
+              Optional(SupportedColorSchemes::FromNames({"custom dark", "light"}, /*only=*/true)));
+}
+
 /// Sets a shorthand and one of its longhands on the same element, in both orders in the document.
 TEST(SVGAnimationElementTests, LonghandWinsOverItsShorthandInAnyOrder) {
   struct Case {
