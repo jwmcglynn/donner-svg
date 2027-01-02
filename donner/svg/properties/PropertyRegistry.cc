@@ -2608,26 +2608,30 @@ ParseResult<FilterEffect> ParseFilterFunction(const css::Function& function, boo
 
 ParseResult<std::vector<FilterEffect>> ParseFilter(std::span<const css::ComponentValue> components,
                                                    bool allowUserUnits) {
-  if (components.empty()) {
+  std::span<const css::ComponentValue> remaining = components;
+  SkipWhitespace(remaining);
+  if (remaining.empty()) {
     ParseDiagnostic err;
     err.reason = "Invalid filter value";
     return err;
   }
 
-  std::span<const css::ComponentValue> remaining = components;
-  SkipWhitespace(remaining);
-
-  // Check for "none" keyword.
-  if (remaining.size() == 1 || (remaining.size() >= 1 && remaining.front().is<css::Token>())) {
-    const auto& first = remaining.front();
-    if (const auto* ident = first.tryGetToken<css::Token::Ident>()) {
-      if (ident->value.equalsLowercase("none")) {
-        return std::vector<FilterEffect>();
-      }
+  // SPEC: Filter Effects 1, section 3 (The 'filter' Property): `filter` is `none` alone or a
+  // whitespace-separated list of filter functions and URLs, with no commas.
+  if (const auto* ident = remaining.front().tryGetToken<css::Token::Ident>();
+      ident && ident->value.equalsLowercase("none")) {
+    remaining = remaining.subspan(1);
+    SkipWhitespace(remaining);
+    if (remaining.empty()) {
+      return std::vector<FilterEffect>();
     }
+
+    ParseDiagnostic err;
+    err.reason = "Invalid filter value";
+    err.range.start = remaining.front().sourceOffset();
+    return err;
   }
 
-  // Parse list of filter functions and/or url() references.
   std::vector<FilterEffect> effects;
   while (!remaining.empty()) {
     SkipWhitespace(remaining);
@@ -2645,12 +2649,10 @@ ParseResult<std::vector<FilterEffect>> ParseFilter(std::span<const css::Componen
         remaining = remaining.subspan(1);
         continue;
       }
-      // url("...") with quotes is parsed as a function token.
     }
 
     if (component.is<css::Function>()) {
       const auto& function = component.get<css::Function>();
-      // Handle url("...") with quoted argument.
       if (function.name.equalsLowercase("url")) {
         if (!function.values.empty()) {
           std::span<const css::ComponentValue> funcValues = function.values;
@@ -2670,12 +2672,6 @@ ParseResult<std::vector<FilterEffect>> ParseFilter(std::span<const css::Componen
         return std::move(result.error());
       }
       effects.push_back(std::move(result.result()));
-      remaining = remaining.subspan(1);
-      continue;
-    }
-
-    // Skip comma separators if present.
-    if (component.isToken<css::Token::Comma>()) {
       remaining = remaining.subspan(1);
       continue;
     }
