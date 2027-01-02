@@ -1172,6 +1172,173 @@ TEST(ImageLoader, MultiFrameGifAttachesAnimationAndSingleFrameLeavesNull) {
   }
 }
 
+/// Returns a valid 2x2 RGBA PNG (74 bytes encoded, 16 bytes decoded).
+std::vector<uint8_t> GoodTinyPng() {
+  return {
+      0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+      0x52, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x08, 0x06, 0x00, 0x00, 0x00, 0x72,
+      0xB6, 0x0D, 0x24, 0x00, 0x00, 0x00, 0x11, 0x49, 0x44, 0x41, 0x54, 0x78, 0xDA, 0x63, 0xF8,
+      0xCF, 0xC0, 0xF0, 0x1F, 0x84, 0x19, 0x60, 0x0C, 0x00, 0x47, 0xCA, 0x07, 0xF9, 0x1A, 0xB6,
+      0xF1, 0xA9, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+  };
+}
+
+/// Checks that \p good decodes once and charges its encoded and decoded bytes, and that \p damaged
+/// fails with `DataCorrupt` after admission while deducting both encoded bytes and
+/// `expectedWidth * expectedHeight * 4` from the shared budget.
+void VerifyDamagedAfterHeaderChargesDecodedBytes(std::string_view label,
+                                                 const std::vector<uint8_t>& good,
+                                                 const std::vector<uint8_t>& damaged,
+                                                 int expectedWidth, int expectedHeight) {
+  SCOPED_TRACE(testing::Message() << label);
+  const size_t expectedDecodedBytes =
+      static_cast<size_t>(expectedWidth) * static_cast<size_t>(expectedHeight) * 4u;
+  constexpr size_t kHeadroom = 64u;
+
+  {
+    size_t remainingBytes = good.size() + expectedDecodedBytes + kHeadroom;
+    StaticResourceLoader resourceLoader(good);
+    ImageLoader loader(resourceLoader, UrlLoader::kDefaultMaximumResourceSize, &remainingBytes);
+    EXPECT_THAT(
+        loader.fromUri("good.bin"),
+        testing::VariantWith<ImageResource>(testing::AllOf(
+            testing::Field("width", &ImageResource::width, expectedWidth),
+            testing::Field("height", &ImageResource::height, expectedHeight),
+            testing::Field("data", &ImageResource::data, testing::SizeIs(expectedDecodedBytes)))))
+        << "input=" << label << " good file failed to decode";
+    EXPECT_THAT(remainingBytes, testing::Eq(kHeadroom))
+        << "input=" << label << " good file encodedBytes=" << good.size()
+        << " decodedBytes=" << expectedDecodedBytes;
+  }
+
+  {
+    size_t remainingBytes = damaged.size() + expectedDecodedBytes + kHeadroom;
+    size_t admittedBytes = 0;
+    StaticResourceLoader resourceLoader(damaged);
+    ImageLoader loader(resourceLoader, UrlLoader::kDefaultMaximumResourceSize, &remainingBytes,
+                       ImageLoader::kDefaultMaximumDecodedImageSize, [&](size_t bytes) {
+                         admittedBytes = bytes;
+                         return true;
+                       });
+    EXPECT_THAT(loader.fromUri("damaged.bin"),
+                testing::VariantWith<UrlLoaderError>(UrlLoaderError::DataCorrupt))
+        << "input=" << label;
+    EXPECT_THAT(admittedBytes, testing::Eq(expectedDecodedBytes)) << "input=" << label;
+    EXPECT_THAT(remainingBytes, testing::Eq(kHeadroom))
+        << "input=" << label << " encodedBytes=" << damaged.size()
+        << " decodedBytes=" << expectedDecodedBytes;
+  }
+}
+
+TEST(ImageLoader, DamagedRasterAfterHeaderChargesDecodedBytes) {
+  {
+    const std::vector<uint8_t> goodPng = GoodTinyPng();
+    std::vector<uint8_t> damagedPng = goodPng;
+    // Corrupt the zlib stream header inside IDAT while leaving IHDR and chunk lengths valid.
+    ASSERT_GT(damagedPng.size(), 41u);
+    damagedPng[41] ^= 0xFFu;
+    VerifyDamagedAfterHeaderChargesDecodedBytes("png", goodPng, damagedPng, 2, 2);
+  }
+  {
+    const std::vector<uint8_t> goodJpeg =
+        Concatenate({JpegHeader(kSequentialJpeg, 16, 8, 1), kGrayJpegScan, {0xFF, 0xD9}});
+    std::vector<uint8_t> damagedJpeg = goodJpeg;
+    // Change the SOS component ID to one not declared in the frame header.
+    ASSERT_EQ(damagedJpeg[damagedJpeg.size() - 8u], 1u);
+    damagedJpeg[damagedJpeg.size() - 8u] = 9u;
+    VerifyDamagedAfterHeaderChargesDecodedBytes("jpeg", goodJpeg, damagedJpeg, 16, 8);
+  }
+  {
+    const std::vector<uint8_t> goodGif = BuildPartialFirstFrameGif(/*backgroundIndex=*/1);
+    std::vector<uint8_t> damagedGif = goodGif;
+    // Corrupt the LZW payload near the end while keeping the sub-block framing intact.
+    ASSERT_GT(damagedGif.size(), 4u);
+    damagedGif[damagedGif.size() - 4u] = 0xFFu;
+    VerifyDamagedAfterHeaderChargesDecodedBytes("gif", goodGif, damagedGif, 8, 8);
+  }
+}
+
+TEST_F(ImageLoaderWebp, DamagedWebpAfterHeaderChargesDecodedBytes) {
+  const std::vector<uint8_t> goodWebp = ReadWebpCorpusBytes("valid-1x1-lossless-alpha.webp");
+  ASSERT_GT(goodWebp.size(), 6u);
+  std::vector<uint8_t> damagedWebp = goodWebp;
+  // Cut off the end of the VP8L bitstream after the dimensions header.
+  damagedWebp.resize(damagedWebp.size() - 6u);
+  VerifyDamagedAfterHeaderChargesDecodedBytes("webp", goodWebp, damagedWebp, 1, 1);
+}
+
+TEST(ImageLoader, SecondDamagedImageOverSharedLimitIsRefusedBeforeDecode) {
+  std::vector<uint8_t> damagedGif = BuildPartialFirstFrameGif(/*backgroundIndex=*/1);
+  ASSERT_GT(damagedGif.size(), 4u);
+  damagedGif[damagedGif.size() - 4u] = 0xFFu;
+
+  constexpr size_t kDecodedBytes = 8u * 8u * 4u;
+  // Budget fits encoded bytes for two images plus 1.5x one decoded image.
+  size_t remainingBytes = 2u * damagedGif.size() + kDecodedBytes + kDecodedBytes / 2u;
+  size_t admissionCalls = 0;
+  StaticResourceLoader resourceLoader(damagedGif);
+  ImageLoader imageLoader(resourceLoader, UrlLoader::kDefaultMaximumResourceSize, &remainingBytes,
+                          ImageLoader::kDefaultMaximumDecodedImageSize, [&](size_t) {
+                            ++admissionCalls;
+                            return true;
+                          });
+
+  EXPECT_THAT(imageLoader.fromUri("first-damaged.gif"),
+              testing::VariantWith<UrlLoaderError>(UrlLoaderError::DataCorrupt))
+      << "input=first-damaged.gif";
+  EXPECT_THAT(admissionCalls, testing::Eq(1u)) << "input=first-damaged.gif";
+  EXPECT_THAT(remainingBytes, testing::Eq(damagedGif.size() + kDecodedBytes / 2u))
+      << "input=first-damaged.gif";
+
+  EXPECT_THAT(imageLoader.fromUri("second-damaged.gif"),
+              testing::VariantWith<UrlLoaderError>(UrlLoaderError::ResourceTooLarge))
+      << "input=second-damaged.gif";
+  EXPECT_THAT(admissionCalls, testing::Eq(1u))
+      << "input=second-damaged.gif must be refused before admission and decode";
+  EXPECT_THAT(remainingBytes, testing::Eq(0u)) << "input=second-damaged.gif";
+}
+
+TEST(ImageLoader, DamagedHeaderAndRefusedAdmissionChargeNoDecodedBytes) {
+  constexpr size_t kHeadroom = 256u;
+  const std::vector<std::pair<std::string_view, std::vector<uint8_t>>> damagedHeaders = {
+      {"png-truncated-header", {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00}},
+      {"png-zero-width", PngHeaderWithDimensions(0, 1)},
+      {"jpeg-missing-sof", {0xFF, 0xD8, 0xFF, 0xD9}},
+      {"gif-truncated-after-screen", {'G', 'I', 'F', '8', '9', 'a', 8, 0, 8, 0, 0x81, 1, 0}},
+  };
+  for (const auto& [label, bytes] : damagedHeaders) {
+    SCOPED_TRACE(testing::Message() << label);
+    size_t remainingBytes = bytes.size() + kHeadroom;
+    bool admissionCalled = false;
+    StaticResourceLoader resourceLoader(bytes);
+    ImageLoader loader(resourceLoader, UrlLoader::kDefaultMaximumResourceSize, &remainingBytes,
+                       ImageLoader::kDefaultMaximumDecodedImageSize, [&](size_t) {
+                         admissionCalled = true;
+                         return true;
+                       });
+    EXPECT_THAT(loader.fromUri("bad-header.bin"),
+                testing::VariantWith<UrlLoaderError>(UrlLoaderError::DataCorrupt))
+        << "input=" << label;
+    EXPECT_THAT(admissionCalled, testing::IsFalse()) << "input=" << label;
+    EXPECT_THAT(remainingBytes, testing::Eq(kHeadroom))
+        << "input=" << label << " encodedBytes=" << bytes.size();
+  }
+
+  // Admission callback refusal also leaves decoded bytes uncharged and does not zero the budget.
+  const std::vector<uint8_t> goodPng = GoodTinyPng();
+  size_t remainingBytes = goodPng.size() + kHeadroom;
+  StaticResourceLoader resourceLoader(goodPng);
+  ImageLoader refusingLoader(resourceLoader, UrlLoader::kDefaultMaximumResourceSize,
+                             &remainingBytes, ImageLoader::kDefaultMaximumDecodedImageSize,
+                             [](size_t) { return false; });
+  EXPECT_THAT(refusingLoader.fromUri("refused.png"),
+              testing::VariantWith<UrlLoaderError>(UrlLoaderError::ResourceTooLarge))
+      << "input=refused.png";
+  EXPECT_THAT(refusingLoader.decodedImageAdmissionRefused(), testing::IsTrue());
+  EXPECT_THAT(remainingBytes, testing::Eq(kHeadroom))
+      << "input=refused.png encodedBytes=" << goodPng.size();
+}
+
 TEST(RasterImageDecoder, DecodesAJpegOfTheAdmittedSize) {
   constexpr std::size_t kMaximumBytes = 16u * 8u * 4u;
   const std::vector<uint8_t> jpeg =

@@ -957,6 +957,88 @@ TEST(ResourceManagerContextAggregateBudgetTest, IncludesDecodedImageBytes) {
   EXPECT_TRUE(warnings.hasWarnings());
 }
 
+TEST(ResourceManagerContextAggregateBudgetTest, DamagedImageSharesBudgetWithGoodImagesInDocument) {
+  NullResourceLoader nullLoader;
+  UrlLoader urlLoader(nullLoader);
+  auto loaded = urlLoader.fromUri(kTinyPngDataUrl);
+  ASSERT_THAT(loaded, testing::VariantWith<UrlLoader::Result>(testing::_));
+  const std::vector<uint8_t> goodPng = std::get<UrlLoader::Result>(std::move(loaded)).data;
+  ASSERT_GT(goodPng.size(), 41u);
+  std::vector<uint8_t> damagedPng = goodPng;
+  damagedPng[41] ^= 0xFFu;
+
+  constexpr size_t kDecodedBytes = 2u * 2u * 4u;
+  const size_t perImageBytes = goodPng.size() + kDecodedBytes;
+
+  struct Case {
+    std::string_view name;
+    size_t budget;
+    bool expectLastLoaded;
+  };
+  const std::array<Case, 2> cases = {{
+      {"fits-all-three", 3u * perImageBytes, true},
+      {"too-small-for-all-three", 3u * perImageBytes - 1u, false},
+  }};
+
+  for (const Case& testCase : cases) {
+    for (const bool prefetches : {false, true}) {
+      SCOPED_TRACE(testing::Message() << "case=" << testCase.name << " prefetches=" << prefetches);
+      Registry registry;
+      auto& resourceManager =
+          registry.ctx().emplace<ResourceManagerContext>(registry, testCase.budget);
+      auto loader = std::make_unique<TestResourceLoader>();
+      loader->addFile("damaged.png", damagedPng);
+      loader->addFile("good-1.png", goodPng);
+      loader->addFile("good-2.png", goodPng);
+      resourceManager.setResourceLoader(std::move(loader));
+
+      ParseWarningSink warnings;
+      const auto addAndLoad = [&](std::string_view href) {
+        const Entity entity = registry.create();
+        registry.emplace<ImageComponent>(entity, ImageComponent{RcString(href)});
+        if (prefetches) {
+          FetchFiles(resourceManager, {});
+        }
+        resourceManager.loadResources(warnings, AcceptAnyFont);
+        return entity;
+      };
+
+      const Entity damagedEntity = addAndLoad("damaged.png");
+      const Entity firstGood = addAndLoad("good-1.png");
+      const Entity secondGood = addAndLoad("good-2.png");
+
+      EXPECT_THAT(
+          registry.try_get<LoadedImageComponent>(damagedEntity),
+          testing::Pointee(testing::AllOf(
+              testing::Field("image", &LoadedImageComponent::image, testing::Eq(std::nullopt)),
+              testing::Field("refusedByLimit", &LoadedImageComponent::refusedByLimit,
+                             testing::IsFalse()))))
+          << "input=damaged.png";
+      EXPECT_THAT(
+          registry.try_get<LoadedImageComponent>(firstGood),
+          testing::Pointee(testing::AllOf(
+              testing::Field("image", &LoadedImageComponent::image, testing::Optional(testing::_)),
+              testing::Field("refusedByLimit", &LoadedImageComponent::refusedByLimit,
+                             testing::IsFalse()))))
+          << "input=good-1.png";
+      EXPECT_THAT(registry.try_get<LoadedImageComponent>(secondGood),
+                  testing::Pointee(testing::AllOf(
+                      testing::Field("image", &LoadedImageComponent::image,
+                                     testCase.expectLastLoaded
+                                         ? testing::Matcher<const std::optional<ImageResource>&>(
+                                               testing::Optional(testing::_))
+                                         : testing::Matcher<const std::optional<ImageResource>&>(
+                                               testing::Eq(std::nullopt))),
+                      testing::Field("refusedByLimit", &LoadedImageComponent::refusedByLimit,
+                                     testing::Eq(!testCase.expectLastLoaded)))))
+          << "input=good-2.png budget=" << testCase.budget;
+      EXPECT_THAT(ResourceManagerContextTestPeer::remainingResourceBytes(resourceManager),
+                  testing::Eq(0u))
+          << "case=" << testCase.name << " prefetches=" << prefetches;
+    }
+  }
+}
+
 TEST(ResourceManagerContextAggregateBudgetTest,
      SvgzImageSucceedsAtExactRawAndExpandedBoundaryAndCachesWithoutRecharging) {
   constexpr size_t kExactBudget = kGzipSvg.size() + kExpandedSvg.size();
