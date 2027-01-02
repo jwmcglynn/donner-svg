@@ -184,14 +184,19 @@ std::vector<uint8_t> MakeSeedWithTableInDirectory() {
   return bytes;
 }
 
-/// Returns the variable face that \p selector names, or null when it names none. 'V' is the plain
-/// face, 'I' has as many named instances as a document font may have, and 'O' has a table in the
-/// directory.
-const std::vector<uint8_t>* FindVariableSeed(uint8_t selector) {
+/// Returns the variable face that the first byte of \p input names, or null when it names none. 'V'
+/// is the plain face, 'I' has as many named instances as a document font may have, and 'O' has a
+/// table in the directory. A font file with CFF outlines starts with "OTTO" and names none.
+const std::vector<uint8_t>* FindVariableSeed(std::span<const uint8_t> input) {
+  constexpr std::string_view kCffFont = "OTTO";
   static const std::vector<uint8_t> kVariable = MakeVariableSeed(0);
   static const std::vector<uint8_t> kManyInstances = MakeVariableSeed(1004);
   static const std::vector<uint8_t> kTableInDirectory = MakeSeedWithTableInDirectory();
-  switch (selector) {
+  if (input.empty() ||
+      std::ranges::equal(input.first(std::min(input.size(), kCffFont.size())), kCffFont)) {
+    return nullptr;
+  }
+  switch (input.front()) {
     case 'V': return &kVariable;
     case 'I': return &kManyInstances;
     case 'O': return &kTableInDirectory;
@@ -517,7 +522,7 @@ void ExerciseVariableSeed(uint8_t selector, std::span<const uint8_t> bytes) {
 
 /// Exercises the variable face that \p input names. Returns false when it names none.
 bool ExerciseNamedVariableSeed(std::span<const uint8_t> input) {
-  const std::vector<uint8_t>* seed = input.empty() ? nullptr : FindVariableSeed(input.front());
+  const std::vector<uint8_t>* seed = FindVariableSeed(input);
   if (!seed) {
     return false;
   }
