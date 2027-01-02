@@ -79,6 +79,32 @@ donner_cc_library(
     ],
 )
 
+donner_cc_library(
+    name = "embedded_svg_editor",
+    srcs = [
+        "EmbeddedSvgEditor.cc",
+    ],
+    hdrs = [
+        "EmbeddedSvgEditor.h",
+    ],
+    deps = [
+        ":editor_model",
+        ":scene_viewport",
+        "//donner/base",
+        "//donner/editor:document_sync_controller",
+        "//donner/editor:editor_app",
+        "//donner/editor:editor_theme",
+        "//donner/editor:imgui_headers",
+        "//donner/editor:layers_panel",
+        "//donner/editor:select_tool",
+        "//donner/editor:text_editor",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "//donner/svg/renderer",
+        "@imgui",
+    ],
+)
+
 donner_cc_test(
     name = "editor_model_tests",
     srcs = [
@@ -123,5 +149,19 @@ donner_cc_test(
     deps = [
         ":tile_painter",
         "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "embedded_svg_editor_tests",
+    srcs = [
+        "tests/EmbeddedSvgEditor_tests.cc",
+    ],
+    deps = [
+        ":embedded_svg_editor",
+        "//donner/editor:editor_theme",
+        "//donner/editor:imgui_headers",
+        "@com_google_gtest//:gtest_main",
+        "@imgui",
     ],
 )
