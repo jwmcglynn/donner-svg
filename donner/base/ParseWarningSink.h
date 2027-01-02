@@ -29,10 +29,11 @@ namespace donner {
  */
 class ParseWarningSink {
 public:
-  /// Maximum warning objects retained by one sink.
+  /// Maximum warning objects retained by one sink, without those of \ref addBeyondLimits.
   static constexpr std::size_t kMaximumWarnings = 1024;
 
-  /// Maximum aggregate warning-reason bytes retained by one sink.
+  /// Maximum aggregate warning-reason bytes retained by one sink, without those of
+  /// \ref addBeyondLimits.
   static constexpr std::size_t kMaximumWarningBytes = 1024 * 1024;
 
   /// Construct a sink that collects warnings.
