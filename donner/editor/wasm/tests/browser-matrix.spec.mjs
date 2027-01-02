@@ -395,6 +395,9 @@ function assertCommonBrowserLane({ lane, laneName, specFiles }) {
   // Start from every module the lane names, its specs included: the Playwright config and the
   // web server it starts load package files of their own.
   assertListsLoadedFiles(laneName, lane);
+  // Bazel splits each argument at its spaces: the words after the first become file filters, and
+  // the lane selects other cases than it names.
+  assert.doesNotMatch(lane, /^ *"--[^"$]* [^"]*",$/m, `${laneName} has an argument with a space`);
   assert.match(
     lane,
     /target_compatible_with = \[[\s\S]*?"@platforms\/\/cpu:aarch64"[\s\S]*?"@platforms\/\/os:macos"[\s\S]*?\]/,
@@ -2776,7 +2779,7 @@ test("catalog browser gate admits resource failure and warm update acceptance wi
 
 // Firefox runs these cases only in firefox_editor_compatibility_test. Chromium runs every smoke
 // case in its default lane. A skip inside a case would pass both lanes without running it.
-test("animation preview and page capture cases run first in Firefox, and in Chromium", () => {
+test("animation, page capture and page leaving cases run first in Firefox, and in Chromium", () => {
   const lane = editorLaneProjects("firefox-geode-resize");
   assert.deepEqual(lane.map((project) => project.name), [
     "firefox-animation",
@@ -2799,9 +2802,12 @@ test("animation preview and page capture cases run first in Firefox, and in Chro
     .filter((project) => project.use.browserName === "firefox");
   const spec = readFileSync(path.join(testDirectory, "smoke.spec.ts"), "utf8");
   const declarations = [...spec.matchAll(/^test(?:\.\w+)?\(\s*"([^"]+)"/gm)];
-  for (
-    const [title, count] of [["animation preview ", 5], ["page screenshots keep the canvas", 1]]
-  ) {
+  const expectedCases = [
+    ["animation preview ", 5],
+    ["page screenshots keep the canvas", 1],
+    ["leaving the page asks ", 2],
+  ];
+  for (const [title, count] of expectedCases) {
     const cases = declarations.filter((match) => match[1].startsWith(title));
     assert.equal(cases.length, count, `${title} cases in smoke.spec.ts`);
     for (const match of cases) {

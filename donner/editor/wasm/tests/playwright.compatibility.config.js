@@ -23,6 +23,7 @@ module.exports = defineConfig({
       grep: [
         /animation preview plays/,
         /page screenshots keep the canvas/,
+        /leaving the page asks/,
       ],
       use: {
         ...devices["Desktop Firefox"],
