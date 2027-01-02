@@ -895,6 +895,20 @@ std::vector<std::pair<std::string, std::string>> FeImageUses(const std::string& 
       {"marker", with("<marker id=\"k\" markerUnits=\"userSpaceOnUse\" markerWidth=\"32\" "
                       "markerHeight=\"32\">" +
                       painted + "</marker><path id=\"s\" d=\"M0 0H9\" marker-start=\"url(#k)\"/>")},
+      // A `<use>` or a pattern shows what is hidden only because of its own place.
+      {"hidden_place", with("<g visibility=\"hidden\">" + painted +
+                            "</g><g id=\"s\"><use href=\"#r\" x=\"4\"/></g>")},
+      {"hidden_and_used", with("<g id=\"s\"><g visibility=\"hidden\">" + painted +
+                               "</g><use href=\"#r\" x=\"4\"/></g>")},
+      {"template_in_hidden",
+       with("<g visibility=\"hidden\"><pattern id=\"q\">" + painted +
+            "</pattern></g><pattern id=\"p\" href=\"#q\" patternUnits=\"userSpaceOnUse\"" + square +
+            "/><rect id=\"s\"" + square + " fill=\"url(#p)\"/>")},
+      {"visible_in_hidden", with("<g id=\"s\" visibility=\"hidden\" fill=\"" + paint +
+                                 "\"><rect visibility=\"visible\" " + shape + "/></g>")},
+      {"visible_target_of_hidden_use",
+       with("<rect id=\"r\" visibility=\"visible\" " + shape +
+            "/><use id=\"s\" href=\"#r\" visibility=\"hidden\" fill=\"" + paint + "\"/>")},
   };
   if (ActiveRendererSupportsFeature(RendererBackendFeature::Text)) {
     result.emplace_back("first_letter",
@@ -1213,6 +1227,14 @@ TEST(ExternalPaintServerFileTests, AUseThatOnlyFeImageDrawsRequestsNoHiddenPaint
       {"other language", "<g id=\"s\"><g systemLanguage=\"xx\">" + unseen + "</g></g>"},
       {"definitions in the target",
        "<g id=\"s\"><defs>" + unseen + "</defs><mask id=\"m\">" + unseen + "</mask></g>"},
+      {"hidden group", "<g id=\"s\" visibility=\"hidden\">" + unseen + "</g>"},
+      {"hidden shape of a use",
+       "<rect id=\"r\" visibility=\"hidden\" width=\"9\" height=\"9\" "
+       "fill=\"url(unseen.svg#g)\"/><g id=\"s\"><use href=\"#r\"/></g>"},
+      {"pattern of a hidden shape",
+       "<pattern id=\"p\" width=\"1\" height=\"1\">" + unseen +
+           "</pattern><rect id=\"s\" visibility=\"collapse\" width=\"9\" height=\"9\" "
+           "fill=\"url(#p)\"/>"},
       {"clip path",
        "<clipPath id=\"c\">" + unseen +
            "</clipPath><rect id=\"s\" width=\"9\" height=\"9\" clip-path=\"url(#c)\"/>"},
