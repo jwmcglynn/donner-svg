@@ -326,6 +326,23 @@ donner_cc_test(
     ],
 )
 
+# Header-only count of a renderer's frames still executing on the GPU. Tracks submission serials
+# only, so it builds and is tested regardless of the enable_geode flag.
+donner_cc_library(
+    name = "geode_frames_in_flight",
+    hdrs = ["GeodeFramesInFlight.h"],
+    visibility = ["//donner/svg/renderer:__subpackages__"],
+)
+
+donner_cc_test(
+    name = "geode_frames_in_flight_tests",
+    srcs = ["tests/GeodeFramesInFlight_tests.cc"],
+    deps = [
+        ":geode_frames_in_flight",
+        "//donner/base:gtest_timeout_main",
+    ],
+)
+
 donner_cc_library(
     name = "geode_fill_tolerance",
     hdrs = ["GeodeFillTolerance.h"],

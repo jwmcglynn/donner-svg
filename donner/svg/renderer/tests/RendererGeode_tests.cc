@@ -14016,6 +14016,31 @@ TEST_F(RendererGeodeTest, TrimTexturePoolFreesFreeTextures) {
   EXPECT_THAT(renderer.deviceLost(), testing::IsFalse());
 }
 
+// A browser embedder skips a frame while the GPU is behind, so the count must cover each submitted
+// frame until its work completes, and no more.
+TEST_F(RendererGeodeTest, FramesInFlightCountsSubmittedFramesUntilTheyComplete) {
+  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  ASSERT_THAT(device, testing::NotNull());
+  RendererGeode renderer(device);
+  EXPECT_THAT(renderer.maxFramesInFlight(), testing::Eq(2u));
+  EXPECT_THAT(renderer.framesInFlight(), testing::Eq(0u));
+
+  RenderViewport viewport;
+  viewport.size = Vector2d(64, 64);
+  viewport.devicePixelRatio = 1.0;
+  for (int frame = 0; frame < 3; ++frame) {
+    renderer.beginFrame(viewport);
+    renderer.setPaint(solidFill(css::RGBA(200, 40, 40, 255)));
+    renderer.drawRect(Box2d({16, 16}, {48, 48}), StrokeParams{});
+    renderer.endFrame();
+    EXPECT_THAT(renderer.framesInFlight(), testing::Le(frame + 1u)) << "frame " << frame;
+  }
+
+  ASSERT_THAT(device->waitForQueueIdle(), testing::Eq(geode::GpuWaitResult::Complete));
+  EXPECT_THAT(renderer.framesInFlight(), testing::Eq(0u));
+  EXPECT_THAT(renderer.deviceLost(), testing::IsFalse());
+}
+
 // A trim forgets the heavy frame's working set even when rendering resumes before the idle decay:
 // the textures that frame returned after it submitted must not raise the budget again at the next
 // frame. Which textures the pool keeps does not depend on their pixels, so a recording device is

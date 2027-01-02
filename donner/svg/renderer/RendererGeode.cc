@@ -64,6 +64,7 @@
 #include "donner/svg/renderer/geode/GeodeDevice.h"
 #include "donner/svg/renderer/geode/GeodeFillTolerance.h"
 #include "donner/svg/renderer/geode/GeodeFilterEngine.h"
+#include "donner/svg/renderer/geode/GeodeFramesInFlight.h"
 #include "donner/svg/renderer/geode/GeodeGlyphResidency.h"
 #include "donner/svg/renderer/geode/GeodeImagePipeline.h"
 #include "donner/svg/renderer/geode/GeodeOutlineTiles.h"
@@ -3311,6 +3312,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     if (submittedSerial != nullptr) {
       *submittedSerial = submitted.result();
     }
+    frameLastSubmittedSerial = std::max(frameLastSubmittedSerial, submitted.result());
     return true;
   }
 
@@ -3845,6 +3847,15 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// through it instead of re-creating them each frame. Companion to
   /// `texturePool` on the buffer side.
   geode::GeodeBufferPool arenaBufferPool;
+
+  /// This renderer's submitted frames whose GPU work has not completed; see
+  /// `RendererGeode::framesInFlight`.
+  geode::GeodeFramesInFlight framesInFlight;
+
+  /// Serial of this renderer's last submission in the open frame, mid-frame splits included; zero
+  /// until the frame submits. A frame is counted on its own work, not on the device's last serial,
+  /// which on a shared device can be another renderer's.
+  uint64_t frameLastSubmittedSerial = 0;
 
   /// Apply the renderer-wide encoder configuration shared by every encoder
   /// this renderer constructs: arena buffer recycling and the antialias mode.
@@ -11653,6 +11664,19 @@ void RendererGeode::trimTexturePool(RendererGeodeTexturePoolTrim level) {
   }
 }
 
+uint32_t RendererGeode::maxFramesInFlight() const {
+  return geode::GeodeFramesInFlight::kRecommendedMaxFramesInFlight;
+}
+
+uint32_t RendererGeode::framesInFlight() {
+  if (!impl_->device || impl_->device->isDeviceLost() ||
+      !impl_->device->physicalDeviceOwner()->hasBackendDevice()) {
+    impl_->framesInFlight.clear();
+    return 0;
+  }
+  return impl_->framesInFlight.count(impl_->device->runtimeDevice().completedSerial());
+}
+
 void RendererGeode::setTexturePoolClockForTesting(
     std::function<std::chrono::steady_clock::time_point()> clock) {
   if (impl_->texturePool) {
@@ -12036,6 +12060,9 @@ void RendererGeode::endFrame() {
     if (!submitted) {
       impl_->device->markDeviceLost("the frame's command buffers could not be submitted");
     }
+    // INVARIANT: Record the frame even when its last submission failed: submissions it split off
+    // earlier may have reached the queue.
+    impl_->framesInFlight.frameSubmitted(std::exchange(impl_->frameLastSubmittedSerial, 0));
     impl_->frameRecordingOpen = false;
     impl_->frameGpuEncoders.clear();
     impl_->frameFinishedEncoders.clear();
