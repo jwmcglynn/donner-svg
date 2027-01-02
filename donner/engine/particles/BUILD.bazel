@@ -1,0 +1,80 @@
+load("//build_defs:rules.bzl", "donner_cc_binary", "donner_cc_library", "donner_cc_test")
+
+donner_cc_library(
+    name = "particles",
+    srcs = [
+        "ParticleJson.cc",
+        "ParticlePreview.cc",
+        "ParticleRenderer.cc",
+        "ParticleSimulator.cc",
+        "ParticleSvgAttributes.cc",
+        "ParticleTypes.cc",
+    ],
+    hdrs = [
+        "ParticleJson.h",
+        "ParticleLimits.h",
+        "ParticlePreview.h",
+        "ParticleRenderer.h",
+        "ParticleSimulator.h",
+        "ParticleSvgAttributes.h",
+        "ParticleTypes.h",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//donner/base",
+        "//donner/css",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "//donner/svg/renderer",
+    ],
+)
+
+donner_cc_binary(
+    name = "particle_preview",
+    srcs = ["ParticlePreviewMain.cc"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":particles",
+        "//donner/base",
+        "//donner/svg/parser",
+    ],
+)
+
+donner_cc_test(
+    name = "particle_curves_tests",
+    srcs = ["tests/ParticleCurves_tests.cc"],
+    deps = [
+        ":particles",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "particle_parser_tests",
+    srcs = ["tests/ParticleParser_tests.cc"],
+    deps = [
+        ":particles",
+        "//donner/svg/parser",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "particle_simulator_tests",
+    srcs = ["tests/ParticleSimulator_tests.cc"],
+    deps = [
+        ":particles",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "particle_renderer_tests",
+    srcs = ["tests/ParticleRenderer_tests.cc"],
+    deps = [
+        ":particles",
+        "//donner/svg/parser",
+        "//donner/svg/renderer",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
