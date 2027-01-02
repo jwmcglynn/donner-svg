@@ -26,6 +26,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -22103,10 +22104,16 @@ TEST_F(RendererRegressionTests, MaskWithAnInvisibleTextThatIsNotLaidOutShowsItsC
 /// has Latin letters.
 void AddFacesBeforeYellowtail(SVGDocument& document, int count) {
   const auto makeFace = [](std::string_view file, const std::string& family, std::size_t padding) {
-    std::ifstream stream(ResvgResourceRoot() / "fonts" / file, std::ios::binary);
-    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(stream)),
-                               std::istreambuf_iterator<char>());
-    EXPECT_THAT(bytes, testing::Not(testing::IsEmpty())) << file;
+    const std::filesystem::path path = ResvgResourceRoot() / "fonts" / file;
+    std::error_code error;
+    const std::uintmax_t size = std::filesystem::file_size(path, error);
+    EXPECT_FALSE(error) << path << ": " << error.message();
+    // Read at once: one byte at a time takes longer than all drawing of the test.
+    std::vector<uint8_t> bytes(error ? 0u : static_cast<std::size_t>(size));
+    std::ifstream stream(path, std::ios::binary);
+    EXPECT_TRUE(stream.read(reinterpret_cast<char*>(bytes.data()),
+                            static_cast<std::streamsize>(bytes.size())))
+        << path;
     bytes.resize(bytes.size() + padding, 0);
     css::FontFaceSource source;
     source.kind = css::FontFaceSource::Kind::Data;
@@ -22117,7 +22124,7 @@ void AddFacesBeforeYellowtail(SVGDocument& document, int count) {
     face.sources.push_back(std::move(source));
     return face;
   };
-  // A font of 26 KB without letters. It is loaded many times, and a larger one makes the test slow.
+  // A small font without letters, because it is loaded many times.
   constexpr std::string_view kSmallFont =
       "case-scoped/text/color-font/svg-font/TwitterColorEmoji.subset.ttf";
   std::vector<css::FontFace> faces;
