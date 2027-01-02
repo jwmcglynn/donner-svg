@@ -5972,8 +5972,8 @@ async function openAnimatedPreview(
   };
 }
 
-// Declared first so that, in the single-worker animation target, each browser's one-time first-boot
-// cost (browser startup, GPU adapter creation, first shader compiles) lands here, not in the probes.
+// Declared first so that, in the single-worker Firefox lane, the browser's one-time first-boot cost
+// (browser startup, GPU adapter creation, first shader compiles) lands here, not in the probes.
 test(
   "animation preview plays on the browser's first boot",
   async ({ page, browserName }, testInfo) => {
@@ -6186,7 +6186,7 @@ test("page screenshots keep the canvas while hover changes the cursor", async ({
   });
   const box = await page.locator("canvas#canvas").boundingBox();
   if (!box) throw new Error("the editor canvas has no bounds");
-  // Open the sample the animation lane uses; its document area sets the editor's own cursor and
+  // Open the sample the animation cases use; its document area sets the editor's own cursor and
   // the inspector panel on the right leaves the cursor to ImGui.
   await page.mouse.click(box.x + box.width * 0.76, box.y + 390);
   const canvasCursor = () =>
