@@ -121,7 +121,7 @@ each subsequent line is one frame.
 | `f` | int | Monotonic frame index (0-based) |
 | `t` | float | Seconds since recording started |
 | `dt` | float | `ImGuiIO::DeltaTime` this frame, in **milliseconds** |
-| `mx`, `my` | float | Mouse position in logical window coordinates |
+| `mx`, `my` | float | Mouse position in logical window coordinates; the last one while there is none, and -1 before the first one |
 | `btn` | int | Bitmask of held mouse buttons (bit N = button N down) |
 | `mod` | int | Modifier bitmask: `1<<0`=Ctrl, `1<<1`=Shift, `1<<2`=Alt, `1<<3`=Super |
 | `e` | `[Event, …]` | Optional list of discrete events that fired during this frame |
@@ -173,10 +173,12 @@ state from GLFW and before any widget has consumed it. It reads:
 - `io.MouseWheel / MouseWheelH` → wheel deltas (emitted as discrete
   `wheel` event when non-zero)
 - `ImGui::IsKeyPressed/Released` for a curated watchlist of keys →
-  `kdown`/`kup` events
+  `kdown`/`kup` events. A key that is held when the window loses the focus
+  gets its `kup` in that frame, because ImGui never reports its release.
 - `io.InputQueueCharacters` → `chr` events
 - `io.DisplaySize` vs previous-frame size → `resize` event
-- `io.AppFocusLost` vs previous-frame focus state → `focus` event
+- The focus of the GLFW window vs previous-frame focus state → `focus` event.
+  `io.AppFocusLost` does not work here: ImGui sets it for one frame only.
 
 All bookkeeping lives in the recorder's own private prev-frame state;
 no side effects on ImGui. The recorder is small, pure, and fast: a
