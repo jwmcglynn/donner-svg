@@ -425,17 +425,17 @@ TEST_F(SelectToolTest, NestedUseFocusBoundsExcludeDistantSiblingForEveryCopy) {
 
   const auto bounds = app.editingFocusBounds();
   ASSERT_THAT(bounds, testing::SizeIs(2));
-  EXPECT_NEAR(bounds[0].width(), 26.0, 1e-6);
-  EXPECT_NEAR(bounds[0].height(), 26.0, 1e-6);
-  EXPECT_NEAR(bounds[1].width(), 30.0, 1e-6);
-  EXPECT_NEAR(bounds[1].height(), 30.0, 1e-6);
+  EXPECT_NEAR(bounds[0].width(), 20.0, 1e-6);
+  EXPECT_NEAR(bounds[0].height(), 20.0, 1e-6);
+  EXPECT_NEAR(bounds[1].width(), 20.0, 1e-6);
+  EXPECT_NEAR(bounds[1].height(), 20.0, 1e-6);
   const auto stationary = SnapshotStationaryScopeBoundsForUse(
       *app.editingScope(), {}, app.focusedUse()->cast<svg::SVGGraphicsElement>());
   ASSERT_THAT(stationary, testing::SizeIs(2));
   ASSERT_THAT(stationary[0], testing::Ne(std::nullopt));
   ASSERT_THAT(stationary[1], testing::Ne(std::nullopt));
-  EXPECT_NEAR(stationary[0]->width(), 26.0, 1e-6);
-  EXPECT_NEAR(stationary[1]->width(), 30.0, 1e-6);
+  EXPECT_NEAR(stationary[0]->width(), 20.0, 1e-6);
+  EXPECT_NEAR(stationary[1]->width(), 20.0, 1e-6);
 }
 
 TEST_F(SelectToolTest, MissingActiveFocusBoundsDoNotPromoteVisibleCopy) {
@@ -1486,7 +1486,8 @@ TEST_F(SelectToolTest, TryRedragOnSelectedStartsDragWhenClickIsInsideSelectedBou
   // the worker is currently rendering).
   const auto bounds =
       SnapshotSelectionWorldBounds(std::span<const svg::SVGElement>(app.selectedElements()));
-  EXPECT_TRUE(tool.tryStartRedragOnSelected(app, Vector2d(20.0, 20.0), MouseModifiers{}, bounds));
+  EXPECT_TRUE(
+      tool.tryStartRedragOnSelected(app, Vector2d(20.0, 20.0), MouseModifiers{}, {bounds, bounds}));
   EXPECT_TRUE(tool.isDragging());
   EXPECT_TRUE(selectionIs("#r1"));
 }
@@ -1499,7 +1500,7 @@ TEST_F(SelectToolTest, TryRedragOnSelectedAllowsScreenPixelRoundingSlop) {
   MouseModifiers modifiers;
   modifiers.pixelsPerDocUnit = 10.0;
 
-  EXPECT_TRUE(tool.tryStartRedragOnSelected(app, Vector2d(20.0, 9.9), modifiers, bounds))
+  EXPECT_TRUE(tool.tryStartRedragOnSelected(app, Vector2d(20.0, 9.9), modifiers, {bounds, bounds}))
       << "high-zoom screen-to-document rounding should not defer a selected-object re-drag";
   EXPECT_TRUE(tool.isDragging());
 }
@@ -1515,7 +1516,8 @@ TEST_F(SelectToolTest, DragPreviewGenerationChangesForRedragOnSameSelection) {
 
   const auto bounds =
       SnapshotSelectionWorldBounds(std::span<const svg::SVGElement>(app.selectedElements()));
-  ASSERT_TRUE(tool.tryStartRedragOnSelected(app, Vector2d(20.0, 20.0), MouseModifiers{}, bounds));
+  ASSERT_TRUE(
+      tool.tryStartRedragOnSelected(app, Vector2d(20.0, 20.0), MouseModifiers{}, {bounds, bounds}));
   ASSERT_TRUE(tool.activeDragPreview().has_value());
 
   EXPECT_GT(tool.activeDragPreview()->dragGeneration, firstDragGeneration)
@@ -1532,7 +1534,7 @@ TEST_F(SelectToolTest, TryRedragOnSelectedReturnsFalseOnShiftClick) {
       SnapshotSelectionWorldBounds(std::span<const svg::SVGElement>(app.selectedElements()));
   // Shift-click must NOT start a re-drag - it toggles selection
   // membership, which requires the full hitTest path.
-  EXPECT_FALSE(tool.tryStartRedragOnSelected(app, Vector2d(20.0, 20.0), shift, bounds));
+  EXPECT_FALSE(tool.tryStartRedragOnSelected(app, Vector2d(20.0, 20.0), shift, {bounds, bounds}));
   EXPECT_FALSE(tool.isDragging());
 }
 
@@ -1544,7 +1546,8 @@ TEST_F(SelectToolTest, TryRedragOnSelectedRefusesTheDocumentRoot) {
       SnapshotSelectionWorldBounds(std::span<const svg::SVGElement>(app.selectedElements()));
   ASSERT_FALSE(bounds.empty());
 
-  EXPECT_FALSE(tool.tryStartRedragOnSelected(app, Vector2d(60.0, 60.0), MouseModifiers{}, bounds));
+  EXPECT_FALSE(
+      tool.tryStartRedragOnSelected(app, Vector2d(60.0, 60.0), MouseModifiers{}, {bounds, bounds}));
   EXPECT_FALSE(tool.isDragging());
 }
 
@@ -1560,8 +1563,8 @@ TEST_F(SelectToolTest, PressOnEmptyCanvasWithRootSelectedClearsTheSelection) {
 TEST_F(SelectToolTest, TryRedragOnSelectedReturnsFalseWhenNothingSelected) {
   // No prior selection.
   EXPECT_FALSE(app.selectedElement().has_value());
-  EXPECT_FALSE(tool.tryStartRedragOnSelected(app, Vector2d(15.0, 15.0), MouseModifiers{},
-                                             std::span<const Box2d>{}));
+  EXPECT_FALSE(
+      tool.tryStartRedragOnSelected(app, Vector2d(15.0, 15.0), MouseModifiers{}, SelectionBoxes{}));
   EXPECT_FALSE(tool.isDragging());
 }
 
@@ -1574,8 +1577,8 @@ TEST_F(SelectToolTest, TryRedragOnSelectedReturnsFalseWhenClickIsOutsideSelected
   const auto bounds =
       SnapshotSelectionWorldBounds(std::span<const svg::SVGElement>(app.selectedElements()));
   // Click on r2's territory (well outside r1).
-  EXPECT_FALSE(
-      tool.tryStartRedragOnSelected(app, Vector2d(110.0, 110.0), MouseModifiers{}, bounds));
+  EXPECT_FALSE(tool.tryStartRedragOnSelected(app, Vector2d(110.0, 110.0), MouseModifiers{},
+                                             {bounds, bounds}));
   EXPECT_FALSE(tool.isDragging());
 }
 
@@ -1592,8 +1595,8 @@ TEST_F(SelectToolTest, TryRedragOnSelectedReturnsFalseOnEmptyCachedBounds) {
 
   // Empty bounds span - the EditorShell hits this when the cache's
   // `lastSelection` doesn't match the current selection (cache stale).
-  EXPECT_FALSE(tool.tryStartRedragOnSelected(app, Vector2d(20.0, 20.0), MouseModifiers{},
-                                             std::span<const Box2d>{}));
+  EXPECT_FALSE(
+      tool.tryStartRedragOnSelected(app, Vector2d(20.0, 20.0), MouseModifiers{}, SelectionBoxes{}));
   EXPECT_FALSE(tool.isDragging());
 }
 
@@ -1617,8 +1620,8 @@ TEST_F(SelectToolTest, TryRedragOnSelectedHitsTransparentInteriorOfFiltergroup) 
   // path during busy renders.
   const auto anchorBounds =
       SnapshotSelectionWorldBounds(std::span<const svg::SVGElement>(app.selectedElements()));
-  EXPECT_TRUE(
-      tool.tryStartRedragOnSelected(app, Vector2d(15.0, 20.0), MouseModifiers{}, anchorBounds));
+  EXPECT_TRUE(tool.tryStartRedragOnSelected(app, Vector2d(15.0, 20.0), MouseModifiers{},
+                                            {anchorBounds, anchorBounds}));
   EXPECT_TRUE(tool.isDragging());
   EXPECT_TRUE(selectionIs("#anchor"));
 }
@@ -1647,9 +1650,10 @@ TEST_F(SelectToolTest, RedragFastPathDoesNotStealClickFromFrontOverlappingObject
   ASSERT_FALSE(boundsCache.displayedOccludingBoundsDoc.empty());
   ASSERT_TRUE(boundsCache.displayedOccludingBoundsDoc.front().contains(overlapPoint));
 
-  EXPECT_FALSE(tool.tryStartRedragOnSelected(app, overlapPoint, MouseModifiers{},
-                                             boundsCache.displayedBoundsDoc,
-                                             boundsCache.displayedOccludingBoundsDoc))
+  EXPECT_FALSE(tool.tryStartRedragOnSelected(
+      app, overlapPoint, MouseModifiers{},
+      {boundsCache.displayedBoundsDoc, boundsCache.displayedPaintBoundsDoc},
+      boundsCache.displayedOccludingBoundsDoc))
       << "a busy-frame re-drag fast path must not preempt a topmost hit-test candidate";
   EXPECT_FALSE(tool.isDragging());
 
@@ -1761,6 +1765,98 @@ TEST_F(SelectToolTest, CornerHandleResizesSelectionFromOppositeCorner) {
   EXPECT_NEAR(bounds.height(), 30.0, 1e-6);
   ASSERT_TRUE(app.undoTimeline().nextUndoLabel().has_value());
   EXPECT_EQ(*app.undoTimeline().nextUndoLabel(), "Resize element");
+}
+
+TEST_F(SelectToolTest, CornerHandleOfAStrokedShapeIsOnTheShape) {
+  loadSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120">
+    <rect id="target" x="30" y="30" width="40" height="20" stroke="black" stroke-width="24"/>
+  </svg>)svg");
+  app.setSelection(elementById("#target"));
+
+  drag(Vector2d(70.0, 50.0), Vector2d(90.0, 60.0));
+  ASSERT_TRUE(app.flushFrame());
+
+  const Box2d bounds = worldBoundsOf("#target");
+  EXPECT_THAT(bounds.topLeft, Vector2NearExact(30.0, 30.0));
+  EXPECT_THAT(bounds.bottomRight, Vector2NearExact(90.0, 60.0));
+}
+
+TEST_F(SelectToolTest, StrokeCornerDragsTheShapeInsteadOfResizingIt) {
+  loadSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120">
+    <rect id="target" x="30" y="30" width="40" height="20" stroke="black" stroke-width="24"/>
+  </svg>)svg");
+  app.setSelection(elementById("#target"));
+
+  drag(Vector2d(82.0, 62.0), Vector2d(92.0, 67.0));
+  ASSERT_TRUE(app.flushFrame());
+
+  const Box2d bounds = worldBoundsOf("#target");
+  EXPECT_THAT(bounds.topLeft, Vector2NearExact(40.0, 35.0));
+  EXPECT_THAT(bounds.bottomRight, Vector2NearExact(80.0, 55.0));
+}
+
+TEST_F(SelectToolTest, RedragByTheStrokeStartsFromTheShapeBox) {
+  app.setSelection(elementById("#r1"));
+  const std::array<Box2d, 1> shape{Box2d::FromXYWH(10.0, 10.0, 20.0, 20.0)};
+  const std::array<Box2d, 1> paint{Box2d::FromXYWH(0.0, 0.0, 40.0, 40.0)};
+
+  EXPECT_FALSE(
+      tool.tryStartRedragOnSelected(app, Vector2d(36.0, 20.0), MouseModifiers{}, {shape, shape}));
+  ASSERT_TRUE(
+      tool.tryStartRedragOnSelected(app, Vector2d(36.0, 20.0), MouseModifiers{}, {shape, paint}));
+  const auto gesture = tool.activeGesturePreview();
+  ASSERT_THAT(gesture, testing::Optional(testing::_));
+  EXPECT_EQ(gesture->kind, SelectTool::ActiveGestureKind::Move);
+  EXPECT_EQ(gesture->startBoundsDoc, shape.front());
+}
+
+TEST_F(SelectToolTest, LineEndHandleStretchesTheLineAlongItself) {
+  struct Case {
+    std::string_view name;
+    std::string_view element;
+    Vector2d grabbedEnd;
+    Vector2d pointer;
+    Box2d expected;
+  };
+  const Box2d horizontal(Vector2d(20, 50), Vector2d(110, 50));
+  const Box2d vertical(Vector2d(50, 20), Vector2d(50, 110));
+  const Case cases[] = {
+      {"horizontal line", R"(<line id="target" x1="20" y1="50" x2="80" y2="50")", Vector2d(80, 50),
+       Vector2d(110, 70), horizontal},
+      {"horizontal path", R"(<path id="target" d="M20 50 H80")", Vector2d(80, 50),
+       Vector2d(110, 70), horizontal},
+      {"vertical line", R"(<line id="target" x1="50" y1="20" x2="50" y2="80")", Vector2d(50, 80),
+       Vector2d(70, 110), vertical},
+      {"vertical path", R"(<path id="target" d="M50 20 V80")", Vector2d(50, 80), Vector2d(70, 110),
+       vertical},
+      {"rotated line",
+       R"svg(<line id="target" x1="20" y1="50" x2="80" y2="50" transform="rotate(90 50 50)")svg",
+       Vector2d(50, 80), Vector2d(70, 110), vertical},
+  };
+  for (const bool preserveAspect : {false, true}) {
+    for (const Case& testCase : cases) {
+      SCOPED_TRACE(testing::Message() << testCase.name << " preserveAspect=" << preserveAspect);
+      loadSvg(R"(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160">)" +
+              std::string(testCase.element) + R"( stroke="black" stroke-width="2"/></svg>)");
+      app.setSelection(elementById("#target"));
+      MouseModifiers modifiers;
+      modifiers.shift = preserveAspect;
+
+      tool.onMouseDown(app, testCase.grabbedEnd, modifiers);
+      const auto gesture = tool.activeGesturePreview();
+      ASSERT_THAT(gesture, testing::Optional(testing::_));
+      EXPECT_EQ(gesture->kind, SelectTool::ActiveGestureKind::Resize);
+      tool.onMouseMove(app, testCase.pointer, /*buttonHeld=*/true, modifiers);
+      tool.onMouseUp(app, testCase.pointer);
+      ASSERT_TRUE(app.flushFrame());
+
+      const Box2d bounds = worldBoundsOf("#target");
+      EXPECT_THAT(bounds.topLeft,
+                  Vector2NearExact(testCase.expected.topLeft.x, testCase.expected.topLeft.y));
+      EXPECT_THAT(bounds.bottomRight, Vector2NearExact(testCase.expected.bottomRight.x,
+                                                       testCase.expected.bottomRight.y));
+    }
+  }
 }
 
 TEST_F(SelectToolTest, CornerHandleResizeInsideTransformedAncestorUsesDocumentSpace) {

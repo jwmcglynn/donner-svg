@@ -36,6 +36,13 @@ std::optional<Box2d> SVGUseElement::worldBounds() const {
   return components::RenderingContext(*handle_.registry()).useWorldBounds(handle_.entity());
 }
 
+std::optional<Box2d> SVGUseElement::worldFillBounds() const {
+  [[maybe_unused]] const auto access = handle_.writeAccess();
+  restoreStandaloneState();
+  return components::RenderingContext(*handle_.registry())
+      .useWorldBounds(handle_.entity(), /*includeStroke=*/false);
+}
+
 std::vector<Box2d> SVGUseElement::sharedInstanceWorldBounds() const {
   [[maybe_unused]] const auto access = handle_.writeAccess();
   restoreStandaloneState();

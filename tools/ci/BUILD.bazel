@@ -706,6 +706,19 @@ py_test(
     ],
 )
 
+py_library(
+    name = "main_settle",
+    srcs = ["main_settle.py"],
+    visibility = ["//tools:__pkg__"],
+)
+
+py_test(
+    name = "main_settle_tests",
+    size = "small",
+    srcs = ["main_settle_tests.py"],
+    deps = [":main_settle"],
+)
+
 py_test(
     name = "remote_priority_tests",
     size = "small",
