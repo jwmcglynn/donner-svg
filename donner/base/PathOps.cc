@@ -83,23 +83,54 @@ struct CubicSlice {
   double t1 = 1.0;
 };
 
+/// Work to prepare one command of a path for a test, see \ref PathWorkBudget.
+constexpr std::size_t kPrepareWork = 64;
+
+/// Work to compare the four corners of a rectangle with a line of a path.
+constexpr std::size_t kCornersToLineWork = 16;
+
+/// Work to compare the four corners of a rectangle with a curve of a path.
+constexpr std::size_t kCornersToCurveWork = 400;
+
+/// Work of one step in the search for the intersections of two curves.
+constexpr std::size_t kSearchStepWork = 24;
+
+/// Work to compare two segments whose bounds overlap, apart from a search.
+constexpr std::size_t kSegmentPairWork = 256;
+
+/// Work to find the crossings of a curve with a ray, if the curve is at the height of the ray.
+constexpr std::size_t kCurveCrossingWork = 64;
+
 struct IntersectionSearchBudget {
   std::size_t maxSteps = 0;
   std::size_t steps = 0;
+  PathWorkBudget* query = nullptr;  ///< Work that is left for the whole query, or null.
+
+  bool step() {
+    if (steps >= maxSteps || (query != nullptr && !query->spend(kSearchStepWork))) {
+      return false;
+    }
+    ++steps;
+    return true;
+  }
 };
 
 struct ClassificationWorkBudget {
   std::size_t maxWork = 0;
   std::size_t work = 0;
+  PathWorkBudget* query = nullptr;  ///< Work that is left for the whole query, or null.
 
   bool consume(std::size_t units = 1) {
-    if (units > maxWork || work > maxWork - units) {
+    if (units > maxWork || work > maxWork - units || !consumeOfQuery(units)) {
       work = maxWork;
       return false;
     }
     work += units;
     return true;
   }
+
+  /// Charge work that only the limit of the query counts.
+  bool consumeOfQuery(std::size_t units) { return query == nullptr || query->spend(units); }
 };
 
 enum class EdgeClassificationStatus : std::uint8_t {
@@ -211,6 +242,28 @@ int WindingNumberContributionCurve(const Vector2d& p0, const Vector2d& p1, const
          WindingNumberContributionCurve(p0123, p123, p23, p3, point, tolerance, depth + 1);
 }
 
+/// Adds up the crossings of the curves of a path with the ray from a point.
+struct CurveCrossings {
+  Vector2d point;
+  double tolerance = 0.0;
+  ClassificationWorkBudget* budget = nullptr;
+  int windingNumber = 0;
+  bool isOverBudget = false;  ///< True if curves are missing, because the budget is used up.
+
+  /// Add the cubic from \p p0 to \p p3.
+  void add(const Vector2d& p0, const Vector2d& p1, const Vector2d& p2, const Vector2d& p3) {
+    const auto [lowest, highest] = std::minmax({p0.y, p1.y, p2.y, p3.y});
+    if (lowest > point.y || highest < point.y || isOverBudget) {
+      return;
+    }
+    if (budget != nullptr && !budget->consumeOfQuery(kCurveCrossingWork)) {
+      isOverBudget = true;
+      return;
+    }
+    windingNumber += WindingNumberContributionCurve(p0, p1, p2, p3, point, tolerance);
+  }
+};
+
 std::optional<bool> StrictPathContains(const Path& path, const Vector2d& point, FillRule fillRule,
                                        double tolerance, ClassificationWorkBudget* budget) {
   if (budget != nullptr && !budget->consume(std::max<std::size_t>(1u, path.commands().size()))) {
@@ -219,6 +272,7 @@ std::optional<bool> StrictPathContains(const Path& path, const Vector2d& point, 
   int windingNumber = 0;
   Vector2d currentPoint;
   Vector2d subpathStart;
+  CurveCrossings curves{.point = point, .tolerance = tolerance, .budget = budget};
 
   path.forEach([&](Path::Verb verb, std::span<const Vector2d> points) {
     switch (verb) {
@@ -233,14 +287,12 @@ std::optional<bool> StrictPathContains(const Path& path, const Vector2d& point, 
       case Path::Verb::QuadTo: {
         const Vector2d c1 = currentPoint + (points[0] - currentPoint) * (2.0 / 3.0);
         const Vector2d c2 = points[1] + (points[0] - points[1]) * (2.0 / 3.0);
-        windingNumber +=
-            WindingNumberContributionCurve(currentPoint, c1, c2, points[1], point, tolerance);
+        curves.add(currentPoint, c1, c2, points[1]);
         currentPoint = points[1];
         break;
       }
       case Path::Verb::CurveTo:
-        windingNumber += WindingNumberContributionCurve(currentPoint, points[0], points[1],
-                                                        points[2], point, tolerance);
+        curves.add(currentPoint, points[0], points[1], points[2]);
         currentPoint = points[2];
         break;
       case Path::Verb::ClosePath:
@@ -249,12 +301,11 @@ std::optional<bool> StrictPathContains(const Path& path, const Vector2d& point, 
         break;
     }
   });
-
-  switch (fillRule) {
-    case FillRule::NonZero: return windingNumber != 0;
-    case FillRule::EvenOdd: return (windingNumber % 2) != 0;
+  if (curves.isOverBudget) {
+    return std::nullopt;
   }
-  return false;
+  windingNumber += curves.windingNumber;
+  return fillRule == FillRule::EvenOdd ? (windingNumber % 2) != 0 : windingNumber != 0;
 }
 
 bool PathsNearEqual(const Path& lhs, const Path& rhs, double tolerance) {
@@ -1056,11 +1107,10 @@ bool RefineCubicIntersection(const CubicSlice& lhs, const CubicSlice& rhs, doubl
 bool IntersectCubicRecursive(const CubicSlice& lhs, const CubicSlice& rhs, double tolerance,
                              int depth, CubicIntersectionSearch* search) {
   constexpr int kMaxDepth = 26;
-  if (search->budget->steps >= search->budget->maxSteps) {
+  if (!search->budget->step()) {
     return false;
   }
 
-  ++search->budget->steps;
   const Box2d lhsBounds = CubicBoundsOf(lhs.points);
   const Box2d rhsBounds = CubicBoundsOf(rhs.points);
   if (!BoxesOverlap(lhsBounds, rhsBounds, tolerance)) {
@@ -1827,6 +1877,7 @@ std::optional<PathBooleanResult> ComputeSegmentIntersections(
 
   IntersectionSearchBudget intersectionSearchBudget{
       .maxSteps = MaxIntersectionSearchSteps(options, segments->size()),
+      .query = classificationBudget->query,
   };
   for (std::size_t i = 0; i < segments->size(); ++i) {
     if (std::optional<PathBooleanResult> error =
@@ -1836,6 +1887,9 @@ std::optional<PathBooleanResult> ComputeSegmentIntersections(
     for (std::size_t j = i + 1; j < segments->size(); ++j) {
       if (!BoxesOverlap(segmentBounds[i], segmentBounds[j], tolerance)) {
         continue;
+      }
+      if (!classificationBudget->consumeOfQuery(kSegmentPairWork)) {
+        return PathBooleanResult{.status = PathBooleanStatus::TooComplex};
       }
       if (std::optional<PathBooleanResult> error =
               RecordSegmentPairIntersections(&(*segments)[i], &(*segments)[j], options, tolerance,
@@ -1947,6 +2001,31 @@ bool PathEndpointIntersectsRect(const Path& path, const Transform2d& documentFro
   return intersects;
 }
 
+/// How far outside the fill a corner of the rectangle still counts as inside.
+double CornerTolerance(const Box2d& pathBounds) {
+  constexpr double kRelativeBoundaryTolerance = 1e-5;
+  return kRelativeBoundaryTolerance * BoxMaxExtent(pathBounds);
+}
+
+/// Whether an edge of the path may be near enough to a rectangle that the rectangle is neither
+/// wholly inside nor wholly outside the fill. Looks as far as \ref CornerTolerance.
+bool EdgeMayDivideRect(const Path& path, const Transform2d& documentFromPath,
+                       const Box2d& documentRect) {
+  const double cornerTolerance = CornerTolerance(documentFromPath.transformBox(path.bounds()));
+  return IsFinite(documentRect.topLeft) && IsFinite(documentRect.bottomRight) &&
+         AnySegmentMayTouchRect(path, documentFromPath, documentRect.inflatedBy(cornerTolerance));
+}
+
+/// Work of \ref CountRectCornersInsidePath, see \ref PathWorkBudget.
+std::size_t CornerTestWork(const Path& path) {
+  std::size_t work = 0;
+  for (const Path::Command& command : path.commands()) {
+    const bool isCurve = command.verb == Path::Verb::QuadTo || command.verb == Path::Verb::CurveTo;
+    work += isCurve ? kCornersToCurveWork : kCornersToLineWork;
+  }
+  return work;
+}
+
 int CountRectCornersInsidePath(const Path& path, FillRule fillRule,
                                const Transform2d& documentFromPath, const Box2d& documentRect) {
   if (std::abs(documentFromPath.determinant()) < 1e-12) {
@@ -1955,9 +2034,8 @@ int CountRectCornersInsidePath(const Path& path, FillRule fillRule,
 
   // INVARIANT: Test in the space of the rectangle. In the space of the path, the transform would
   // magnify the tolerance and count corners outside the fill as inside.
-  constexpr double kRelativeBoundaryTolerance = 1e-5;
   const Path pathInDocument = path.transformed(documentFromPath);
-  const double tolerance = kRelativeBoundaryTolerance * BoxMaxExtent(pathInDocument.bounds());
+  const double tolerance = CornerTolerance(pathInDocument.bounds());
   int insideCount = 0;
   const std::array corners{
       documentRect.topLeft,
@@ -2051,41 +2129,11 @@ Path FilterContoursOverlappingRect(const Path& transformedPath, const Box2d& doc
   return out.build();
 }
 
-bool OverlappingContoursIntersectRect(const Path& path, FillRule fillRule,
-                                      const Transform2d& documentFromPath,
-                                      const Box2d& documentRect) {
-  if (!IsFinite(documentRect.topLeft) || !IsFinite(documentRect.bottomRight)) {
-    return false;
-  }
-
-  constexpr double kTolerance = 1e-6;
-  const Path transformedPath = path.transformed(documentFromPath);
-  const Path overlappingContours =
-      FilterContoursOverlappingRect(transformedPath, documentRect, kTolerance);
-  if (overlappingContours.empty()) {
-    return false;
-  }
-
-  const std::array<PathBooleanInput, 2> inputs = {
-      PathBooleanInput{
-          .path = overlappingContours,
-          .fillRule = fillRule,
-          .outputFromPath = Transform2d(),
-      },
-      PathBooleanInput{
-          .path = PathBuilder().addRect(documentRect).build(),
-          .fillRule = FillRule::NonZero,
-          .outputFromPath = Transform2d(),
-      },
-  };
-  const PathBooleanResult result = ApplyPathBoolean(PathBooleanOp::Intersect, inputs);
-  return result.status == PathBooleanStatus::Ok;
-}
-
 }  // namespace
 
 bool FilledPathIntersectsRect(const Path& path, FillRule fillRule,
-                              const Transform2d& documentFromPath, const Box2d& documentRect) {
+                              const Transform2d& documentFromPath, const Box2d& documentRect,
+                              PathWorkBudget* queryBudget) {
   if (path.empty()) {
     return false;
   }
@@ -2095,17 +2143,25 @@ bool FilledPathIntersectsRect(const Path& path, FillRule fillRule,
   if (PathEndpointIntersectsRect(path, documentFromPath, documentRect)) {
     return true;
   }
+  if (!EdgeMayDivideRect(path, documentFromPath, documentRect)) {
+    return false;
+  }
+  if (queryBudget != nullptr && !queryBudget->spend(CornerTestWork(path))) {
+    return true;
+  }
 
   const int insideCornerCount =
       CountRectCornersInsidePath(path, fillRule, documentFromPath, documentRect);
   if (insideCornerCount == 4) {
     return false;
   }
-  if (insideCornerCount > 0) {
+  if (insideCornerCount > 0 || SampledEdgeHasFill(path, fillRule, documentFromPath, documentRect,
+                                                  RectSide::Inside, queryBudget)) {
     return true;
   }
-
-  return OverlappingContoursIntersectRect(path, fillRule, documentFromPath, documentRect);
+  const FilledArea area = FindFilledArea(path, fillRule, documentFromPath, documentRect,
+                                         PathBooleanOptions().maxIntersections, queryBudget);
+  return area.tooComplex || area.bounds.has_value();
 }
 
 namespace {
@@ -2138,10 +2194,28 @@ bool SegmentMayTouchRect(const Segment& segment, const Box2d& rect, double toler
 
 }  // namespace
 
+bool AnySegmentMayTouchRect(const Path& path, const Transform2d& targetFromPath,
+                            const Box2d& rect) {
+  const double tolerance = PathBooleanOptions().geometricTolerance;
+  std::vector<Segment> segments;
+  // INVARIANT: A path with coordinates that are not finite fills nothing.
+  return AppendSegmentsForPath(path.transformed(targetFromPath), /*inputIndex=*/0, tolerance,
+                               &segments) &&
+         std::any_of(segments.begin(), segments.end(), [&](const Segment& segment) {
+           return SegmentMayTouchRect(segment, rect, tolerance);
+         });
+}
+
 FilledArea FindFilledArea(const Path& path, FillRule fillRule, const Transform2d& targetFromPath,
-                          const Box2d& rect, std::size_t maxIntersections) {
+                          const Box2d& rect, std::size_t maxIntersections,
+                          PathWorkBudget* queryBudget) {
   const PathBooleanOptions options{.maxIntersections = maxIntersections};
   const double tolerance = options.geometricTolerance;
+  ClassificationWorkBudget budget{.maxWork = options.maxPairClassificationWork,
+                                  .query = queryBudget};
+  if (!budget.consumeOfQuery(kPrepareWork * path.commands().size())) {
+    return {.tooComplex = true};
+  }
   const Path contours =
       FilterContoursOverlappingRect(path.transformed(targetFromPath), rect, tolerance);
   if (contours.empty()) {
@@ -2154,7 +2228,6 @@ FilledArea FindFilledArea(const Path& path, FillRule fillRule, const Transform2d
   };
   std::vector<InputPath> transformedInputs;
   std::vector<Segment> segments;
-  ClassificationWorkBudget budget{.maxWork = options.maxPairClassificationWork};
   std::size_t intersectionCount = 0;
   std::vector<Edge> edges;
 
@@ -2218,10 +2291,15 @@ bool MiddleIsFilled(const Box2d& rect, const InputPath& input, double tolerance,
 }  // namespace
 
 bool SampledEdgeHasFill(const Path& path, FillRule fillRule, const Transform2d& targetFromPath,
-                        const Box2d& rect, RectSide side) {
+                        const Box2d& rect, RectSide side, PathWorkBudget* queryBudget) {
   const PathBooleanOptions options;
   const double tolerance = options.geometricTolerance;
   const bool inside = side == RectSide::Inside;
+  ClassificationWorkBudget budget{.maxWork = options.maxPairClassificationWork,
+                                  .query = queryBudget};
+  if (!budget.consumeOfQuery(kPrepareWork * path.commands().size())) {
+    return false;
+  }
   // INVARIANT: StrictPathContains does not close open contours, so close them here as filling does.
   // Contours outside the rectangle do not affect the area inside it.
   const Path contours = FilterContoursOverlappingRect(
@@ -2234,7 +2312,6 @@ bool SampledEdgeHasFill(const Path& path, FillRule fillRule, const Transform2d& 
   if (CollectTransformedSegments(inputs, options, tolerance, &transformedInputs, &segments)) {
     return false;
   }
-  ClassificationWorkBudget budget{.maxWork = options.maxPairClassificationWork};
 
   if (inside && MiddleIsFilled(rect, transformedInputs[0], tolerance, &budget)) {
     return true;

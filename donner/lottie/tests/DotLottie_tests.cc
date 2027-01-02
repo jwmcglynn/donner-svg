@@ -247,6 +247,26 @@ TEST(DotLottieTest, RejectsEncryptedMissingManifestAndLimits) {
                        DotLottieError::Code::TotalSizeExceeded, {}, totalLimit);
 }
 
+/// A manifest over a limit is not wrong. The archive can have the animation.
+TEST(DotLottieTest, TellsAManifestOverALimitFromAWrongOne) {
+  const auto archive = [](const std::string& more) {
+    return BuildZip({
+        {.path = "manifest.json", .data = R"({"animations":[{"id":"a"}],"x":)" + more + "}"},
+        {.path = "animations/a.json", .data = "{}"},
+    });
+  };
+  const auto nested = [](std::size_t depth) {
+    return std::string(depth, '[') + std::string(depth, ']');
+  };
+  const std::size_t depth = DotLottieLimits().maxJsonDepth;
+  EXPECT_THAT(ExtractDotLottieAnimation(archive(nested(depth - 2))),
+              testing::VariantWith<DotLottieContent>(testing::_));
+  ExpectDotLottieError(archive(nested(depth + 1)), DotLottieError::Code::ManifestTooComplex);
+  ExpectDotLottieError(archive("\"" + std::string(2000, 'x') + "\""),
+                       DotLottieError::Code::ManifestTooComplex);
+  ExpectDotLottieError(archive("["), DotLottieError::Code::AnimationNotFound);
+}
+
 TEST(DotLottieTest, HonorsManifestInitialAnimationWhenNoIdRequested) {
   const std::vector<std::uint8_t> archive = BuildZip({
       {.path = "manifest.json",
