@@ -43,6 +43,7 @@ filegroup(
 
 donner_cc_test(
     name = "nested_svg_font_resources_tests_impl",
+    opens_gpu_device = True,
     # Compatible only in the full text tier, where it is backend-neutral.
     variant_neutral = "text_full",
     srcs = ["NestedSvgFontResources_tests.cc"],
@@ -605,6 +606,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "open_type_svg_glyph_renderer_tests_impl",
+    opens_gpu_device = True,
     srcs = ["OpenTypeSvgGlyphRenderer_tests.cc"],
     data = ["//third_party/resvg-test-suite:fonts"],
     tags = ["manual"],
@@ -1184,7 +1186,6 @@ donner_cc_test(
         "//donner/svg/renderer:renderer_driver",
         "//donner/svg/renderer:renderer_tiny_skia",
         "//donner/svg/renderer:renderer_utils",
-        "//donner/svg/renderer/geode:test_gpu_wait_limit",
         "//donner/svg/renderer/tests:rgba_test_matchers",
         "//donner/svg/resources:font_manager",
         "//donner/svg/source:source_view",
@@ -1876,6 +1877,7 @@ donner_variant_cc_test(
 
 donner_cc_test(
     name = "bitmap_glyph_paint_order_tests_impl",
+    opens_gpu_device = True,
     srcs = ["BitmapGlyphPaintOrder_tests.cc"],
     data = ["//third_party/resvg-test-suite:fonts"],
     tags = ["manual"],
@@ -1920,6 +1922,7 @@ donner_variant_cc_test(
 
 donner_cc_test(
     name = "bitmap_glyph_clip_tests_impl",
+    opens_gpu_device = True,
     # Compatible only in the full text tier, where it is backend-neutral.
     variant_neutral = "text_full",
     srcs = ["BitmapGlyphClip_tests.cc"],
@@ -2056,6 +2059,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "vertical_text_path_precision_tests_impl",
+    opens_gpu_device = True,
     # Compatible only in the full text tier, where it is backend-neutral.
     variant_neutral = "text_full",
     srcs = ["VerticalTextPathPrecision_tests.cc"],
@@ -2103,6 +2107,7 @@ donner_variant_cc_test(
 
 donner_cc_test(
     name = "text_bidi_convergence_tests_impl",
+    opens_gpu_device = True,
     # Compatible only in the full text tier, where it is backend-neutral.
     variant_neutral = "text_full",
     srcs = ["TextBidiConvergence_tests.cc"],
@@ -2148,6 +2153,7 @@ donner_variant_cc_test(
 
 donner_cc_test(
     name = "mixed_vertical_text_convergence_tests_impl",
+    opens_gpu_device = True,
     # Compatible only in the full text tier, where it is backend-neutral.
     variant_neutral = "text_full",
     srcs = ["MixedVerticalTextConvergence_tests.cc"],
@@ -2280,6 +2286,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "text_path_geode_tests_impl",
+    opens_gpu_device = True,
     srcs = ["TextPathGeode_tests.cc"],
     data = [
         "//donner/svg/renderer/testdata",
@@ -2318,6 +2325,7 @@ donner_variant_cc_test(
 
 donner_cc_test(
     name = "geode_text_budget_tests_impl",
+    opens_gpu_device = True,
     # Compatible only with Geode enabled.
     variant_neutral = False,
     srcs = [
@@ -2354,6 +2362,7 @@ donner_variant_cc_test(
 
 donner_cc_test(
     name = "vertical_text_geode_tests_impl",
+    opens_gpu_device = True,
     srcs = ["VerticalTextGeode_tests.cc"],
     data = ["//third_party/resvg-test-suite:fonts"],
     tags = ["manual"],
@@ -2402,6 +2411,7 @@ donner_variant_cc_test(
 
 donner_cc_test(
     name = "glyph_ink_area_tests_impl",
+    opens_gpu_device = True,
     srcs = ["GlyphInkArea_tests.cc"],
     data = ["//third_party/resvg-test-suite:fonts"],
     tags = ["manual"],
@@ -2451,6 +2461,7 @@ donner_variant_cc_test(
 
 donner_cc_test(
     name = "renderer_geode_golden_tests_impl",
+    opens_gpu_device = True,
     srcs = ["RendererGeodeGolden_tests.cc"],
     data = [
         "//donner/svg/renderer/testdata",
@@ -2497,6 +2508,7 @@ donner_multi_transitioned_test(
 
 donner_cc_test(
     name = "renderer_geode_tests_impl",
+    opens_gpu_device = True,
     # Compatible only with Geode enabled.
     variant_neutral = False,
     # The full suite exceeds the default 60-second small-test limit with Vulkan
@@ -2539,7 +2551,6 @@ donner_cc_test(
         "//donner/svg/renderer/geode:geode_resident_image_component",
         "//donner/svg/renderer/geode:geode_test_contexts",
         "//donner/svg/renderer/geode:shared_geode_test_device",
-        "//donner/svg/renderer/geode:test_gpu_wait_limit",
         "//donner/svg/renderer/tests:rgba_test_matchers",
         "//donner/svg/resources:image_resource",
         "//donner/svg/tests:parser_test_utils",
@@ -2573,6 +2584,7 @@ donner_cc_library(
 
 donner_cc_test(
     name = "foreign_object_host_texture_tests_impl",
+    opens_gpu_device = True,
     # Compatible only with Geode enabled.
     variant_neutral = False,
     srcs = ["ForeignObjectHostTexture_tests.cc"],
@@ -2706,6 +2718,7 @@ objc_library(
 
 donner_cc_test(
     name = "renderer_geode_surface_target_tests_impl",
+    opens_gpu_device = True,
     # Compatible only with Geode enabled.
     variant_neutral = False,
     target_compatible_with = ["@platforms//os:macos"] + select({
@@ -2754,6 +2767,7 @@ objc_library(
 
 donner_cc_test(
     name = "geode_surface_renderer_tests_impl",
+    opens_gpu_device = True,
     # Compatible only with Geode enabled.
     variant_neutral = False,
     target_compatible_with = ["@platforms//os:macos"] + select({
@@ -3025,6 +3039,7 @@ donner_cc_library(
 [donner_cc_test(
     name = name,
     size = "large",
+    opens_gpu_device = True,
     data = [
         "//donner/svg/renderer/testdata",
         "//third_party/resvg-test-suite:fonts",
@@ -3141,6 +3156,7 @@ donner_variant_cc_test(
 
 donner_cc_test(
     name = "wpt_svg_reftests_impl",
+    opens_gpu_device = True,
     srcs = ["wpt_svg_reftests.cc"],
     data = ["//third_party/web-platform-tests:svg_reftests"],
     tags = ["manual"],
@@ -3232,6 +3248,7 @@ donner_multi_transitioned_test(
 # selects it explicitly.
 donner_cc_test(
     name = "resvg_test_suite_wgpu_reference_linux_impl",
+    opens_gpu_device = True,
     # Compatible only with Geode enabled.
     variant_neutral = False,
     size = "large",
@@ -3625,7 +3642,6 @@ donner_cc_test(
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg",
         "//donner/svg/parser",
-        "//donner/svg/renderer/geode:test_gpu_wait_limit",
         "@com_google_gtest//:gtest_main",
     ] + select({
         "//donner/svg/renderer:renderer_backend_geode": [
@@ -4131,7 +4147,6 @@ donner_cc_test(
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_driver",
         "//donner/svg/renderer:renderer_tiny_skia",
-        "//donner/svg/renderer/geode:test_gpu_wait_limit",
         "//donner/svg/text:text_tier_test_utils",
         "@com_google_gtest//:gtest_main",
     ],
@@ -4217,6 +4232,7 @@ donner_perf_cc_test(
 
 donner_cc_test(
     name = "lottie_image_svg_tests_impl",
+    opens_gpu_device = True,
     srcs = ["LottieImageSvg_tests.cc"],
     # Runs only in the transitioned variants below, which enable Lottie.
     tags = ["manual"],

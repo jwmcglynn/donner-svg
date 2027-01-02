@@ -35,6 +35,7 @@ donner_cc_test(
 donner_cc_test(
     name = "draw_cpu_benchmark_impl_wallclock",
     size = "large",
+    opens_gpu_device = True,
     srcs = [
         "DrawCpuWallclock_tests.cc",
         "DrawCpuWorkload.h",

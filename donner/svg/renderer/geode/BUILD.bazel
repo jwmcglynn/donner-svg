@@ -770,8 +770,15 @@ donner_cc_library(
     }),
     visibility = [
         "//donner/editor/tests:__pkg__",
+        "//donner/lottie:__pkg__",
+        "//donner/script:__pkg__",
+        "//donner/svg/components/resources/tests:__pkg__",
+        "//donner/svg/compositor:__pkg__",
         "//donner/svg/renderer:__subpackages__",
+        "//donner/svg/source/tests:__pkg__",
+        "//donner/svg/tests:__pkg__",
         "//examples:__pkg__",
+        "//tools/mcp-servers/editor-control:__pkg__",
     ],
     alwayslink = True,
 )
@@ -797,6 +804,8 @@ donner_cc_library(
 donner_cc_test(
     name = "geode_device_tests_impl",
     srcs = ["tests/GeodeDevice_tests.cc"],
+    opens_gpu_device = True,
+    product_gpu_wait_limits = "Tests GeodeDevice default queue-idle and snapshot readback wait limits against product constants.",
     target_compatible_with = _GEODE_ONLY,
     deps = [
         ":checkerboard_pipeline",
@@ -845,6 +854,7 @@ donner_multi_transitioned_test(
 # catches callback delivery that requires a nonblocking wgpu poll after the final submission.
 donner_cc_test(
     name = "geode_idle_retirement_native_test_impl",
+    opens_gpu_device = True,
     srcs = ["tests/GeodeIdleRetirement_tests.cc"],
     target_compatible_with = _GEODE_ONLY,
     deps = [
@@ -895,6 +905,7 @@ donner_cc_library(
 
 donner_cc_test(
     name = "geode_shaders_tests_impl",
+    opens_gpu_device = True,
     # Six native-runtime cases: the dynamic Slug endpoint WGSL cases run in pinned Chromium under
     # //donner/gpu/shader/browser_tests:slug_endpoint_chromium_tests.
     srcs = ["tests/GeodeShaders_tests.cc"],
@@ -1036,6 +1047,7 @@ donner_cc_library(
 
 donner_cc_test(
     name = "geo_encoder_tests_impl",
+    opens_gpu_device = True,
     srcs = ["tests/GeoEncoder_tests.cc"],
     target_compatible_with = _GEODE_ONLY,
     deps = [
@@ -1073,6 +1085,7 @@ donner_multi_transitioned_test(
 # unnoticed drift.
 donner_cc_test(
     name = "geode_perf_tests_impl",
+    opens_gpu_device = True,
     srcs = ["tests/GeodePerf_tests.cc"],
     data = [
         "//donner/svg/renderer/testdata",
@@ -1084,7 +1097,6 @@ donner_cc_test(
         ":geode_device",
         ":geode_fill_variants",
         ":shared_geode_test_device",
-        ":test_gpu_wait_limit",
         "//donner/base",
         "//donner/base:base_test_utils",
         "//donner/base:gtest_timeout_main",
@@ -1120,6 +1132,7 @@ donner_multi_transitioned_test(
 # that do not hold them yet.
 donner_cc_test(
     name = "geode_counter_corpus_tests_impl",
+    opens_gpu_device = True,
     # Sized on the impl as well as on the wrapper: under `--config=geode` this
     # target is what runs, and it does the same full serial sweep over the
     # corpus. A few seconds on hardware, minutes on a software adapter, so
@@ -1180,6 +1193,7 @@ donner_multi_transitioned_test(
 
 donner_cc_test(
     name = "geode_glyph_instancing_tests_impl",
+    opens_gpu_device = True,
     srcs = ["tests/GeodeGlyphInstancing_tests.cc"],
     data = ["//third_party/resvg-test-suite:fonts"],
     tags = ["resources:local_gpu:1"],
@@ -1220,6 +1234,7 @@ donner_multi_transitioned_test(
 
 donner_cc_test(
     name = "geode_target_texture_tests_impl",
+    opens_gpu_device = True,
     srcs = ["tests/GeodeTargetTexture_tests.cc"],
     target_compatible_with = _GEODE_ONLY,
     deps = [
@@ -1248,6 +1263,7 @@ donner_multi_transitioned_test(
 # readback path and the CPU copy reference path.
 donner_cc_test(
     name = "geode_snapshot_readback_tests_impl",
+    opens_gpu_device = True,
     srcs = ["tests/GeodeSnapshotReadback_tests.cc"],
     target_compatible_with = _GEODE_ONLY,
     deps = [
@@ -1281,6 +1297,7 @@ donner_multi_transitioned_test(
 # stop producing exact snapshot pixels on Vulkan.
 donner_cc_test(
     name = "geode_snapshot_readback_vulkan_tests_impl",
+    opens_gpu_device = True,
     srcs = ["tests/GeodeSnapshotReadback_tests.cc"],
     env = {
         "DONNER_GPU_BACKEND": "vulkan",
@@ -1316,6 +1333,7 @@ donner_multi_transitioned_test(
 # //build_defs:private_driver_cache.sh, or if the Mesa driver stops using it.
 donner_cc_test(
     name = "geode_driver_cache_tests_impl",
+    opens_gpu_device = True,
     srcs = ["tests/GeodeDriverCache_tests.cc"],
     env = {
         "DONNER_GPU_BACKEND": "vulkan",
@@ -1346,6 +1364,7 @@ donner_multi_transitioned_test(
 # root wireframe pass, preserved batching, and clean toggling.
 donner_cc_test(
     name = "geode_debug_overlay_tests_impl",
+    opens_gpu_device = True,
     srcs = ["tests/GeodeDebugOverlay_tests.cc"],
     target_compatible_with = _GEODE_ONLY,
     deps = [
@@ -1377,6 +1396,7 @@ donner_multi_transitioned_test(
 # the same document that must not repaint an outer frame's recorded gradient.
 donner_cc_test(
     name = "geode_shared_device_frame_tests_impl",
+    opens_gpu_device = True,
     srcs = ["tests/GeodeSharedDeviceFrame_tests.cc"],
     target_compatible_with = _GEODE_ONLY,
     deps = [
@@ -1408,6 +1428,7 @@ donner_multi_transitioned_test(
 # A native Metal root only exists on macOS, so the case is macOS-only on top of the Geode gate.
 donner_cc_test(
     name = "geode_native_counters_tests_impl",
+    opens_gpu_device = True,
     srcs = ["tests/GeodeNativeCounters_tests.cc"],
     # The gate fails closed on an automated lane rather than skipping, so the lane markers have to
     # reach the test through Bazel's scrubbed environment.
@@ -1446,6 +1467,7 @@ donner_multi_transitioned_test(
 # exceed the small target's 60-second limit under Vulkan synchronization validation.
 donner_cc_test(
     name = "geode_document_residency_tests_impl",
+    opens_gpu_device = True,
     size = "medium",
     srcs = ["tests/GeodeDocumentResidency_tests.cc"],
     data = ["//third_party/resvg-test-suite:fonts"],
@@ -1487,6 +1509,7 @@ donner_multi_transitioned_test(
 
 donner_cc_test(
     name = "geode_filter_engine_tests_impl",
+    opens_gpu_device = True,
     # Filter graphs built and executed on a real device: 54 s uninstrumented on a
     # software-rasterizer lane, and 113 to 117 s under the sanitizers, against the 60 s
     # the implicit "small" allows. The uninstrumented number passes today only by a tenth
