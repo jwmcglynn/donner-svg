@@ -1852,6 +1852,14 @@ void SizeShadowTrees(LayoutSystem& layoutSystem, Registry& registry,
   }
 }
 
+/// Clear the transform reference box visit-limit flag before a full layout pass, because an edit
+/// may have removed the nesting that an earlier query or pass encountered.
+void ClearTransformBoxLimitExceeded(Registry& registry) {
+  if (auto* boxes = registry.ctx().find<TransformReferenceBoxes>()) {
+    boxes->limitExceeded = false;
+  }
+}
+
 }  // namespace
 
 void LayoutSystem::instantiateAllComputedComponents(Registry& registry,
@@ -1907,6 +1915,7 @@ void LayoutSystem::instantiateAllComputedComponents(Registry& registry,
 }
 
 void LayoutSystem::computeLocalTransforms(Registry& registry, ParseWarningSink& warningSink) {
+  ClearTransformBoxLimitExceeded(registry);
   const ScopedTransformReferenceBoxPass referenceBoxPass(registry);
   for (auto view = registry.view<TransformComponent, ComputedStyleComponent>();
        auto entity : view) {
@@ -1920,6 +1929,7 @@ void LayoutSystem::computeLocalTransforms(Registry& registry, ParseWarningSink& 
 
 void LayoutSystem::recomputeBoxDependentTransforms(Registry& registry,
                                                    ParseWarningSink& warningSink) {
+  ClearTransformBoxLimitExceeded(registry);
   SmallVector<Entity, 8> boxDependentEntities;
   const auto collectIfBoxDependent = [&](Entity entity, const ComputedStyleComponent& style) {
     if (!style.properties() ||

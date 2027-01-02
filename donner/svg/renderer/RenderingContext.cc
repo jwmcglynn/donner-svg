@@ -3906,6 +3906,18 @@ std::optional<DetachedNodeCollectionDeferral> DeferDetachedNodeCollection(Regist
                             : std::nullopt;
 }
 
+/// Warn once per document if measuring transform reference boxes exceeded the visit limit.
+void ReportTransformBoxLimitOnce(Registry& registry, ParseWarningSink& warningSink) {
+  auto* boxes = registry.ctx().find<TransformReferenceBoxes>();
+  if (boxes == nullptr || !boxes->limitExceeded || boxes->limitReported ||
+      !warningSink.isEnabled()) {
+    return;
+  }
+  boxes->limitReported = true;
+  warningSink.add(ParseDiagnostic::Warning("Transform reference box visit limit exceeded",
+                                           FileOffset::Offset(0)));
+}
+
 }  // namespace
 
 void RenderingContext::instantiateRenderTree(bool verbose, ParseWarningSink& warningSink,
@@ -3936,6 +3948,7 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
   if (IsRenderTreeCurrent(renderState, hasDirtyEntities)) {
     renderState.counters.contentFrameOnlyPrepares += contentFrames.any() ? 1 : 0;
     ReportOmittedFilters(registry_, warningSink);
+    ReportTransformBoxLimitOnce(registry_, warningSink);
     return true;
   }
   const StyleResourceBudget::ScopedOccurrenceWork preparationStyleWork(registry_);
@@ -3964,6 +3977,7 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
   renderState.hasBeenBuilt = true;
   renderState.markPreRenderQueriesCurrent();
   ReportOmittedFilters(registry_, warningSink);
+  ReportTransformBoxLimitOnce(registry_, warningSink);
   return true;
 }
 
@@ -6591,6 +6605,12 @@ void ForgetMissingFallbackFontReport(Registry& registry) {
   registry.ctx().erase<MissingFallbackFontReported>();
 }
 
+void ForgetTransformReferenceBoxLimitReport(Registry& registry) {
+  if (auto* boxes = registry.ctx().find<TransformReferenceBoxes>()) {
+    boxes->limitReported = false;
+  }
+}
+
 namespace {
 
 bool ComputeFrameStyles(Registry& registry, ParseWarningSink& warningSink,
@@ -6911,11 +6931,16 @@ std::optional<RenderingContext::FeImageSubtreeResult> RenderingContext::createFe
     return std::nullopt;
   }
 
-  LayoutSystem().cacheAbsoluteTransforms(registry_, trees.back());
-  RenderingContextImpl impl(registry_, verbose, disabledSink);
-  impl.beginFeImageFragment();
   Entity lastEntity = entt::null;
-  impl.traverseTree(shadowRoot, &lastEntity);
+  {
+    // INVARIANT: Share one pass across the fragment and any pattern subtrees traversed inside it,
+    // so each transform reference box is measured once and shares the visit limit.
+    const ScopedTransformReferenceBoxPass referenceBoxPass(registry_);
+    LayoutSystem().cacheAbsoluteTransforms(registry_, trees.back());
+    RenderingContextImpl impl(registry_, verbose, disabledSink);
+    impl.beginFeImageFragment();
+    impl.traverseTree(shadowRoot, &lastEntity);
+  }
 
   registry_.sort<RenderingInstanceComponent>(
       [](const RenderingInstanceComponent& lhs, const RenderingInstanceComponent& rhs) {
@@ -7016,11 +7041,15 @@ bool RenderingContext::instantiateRenderTreeWithPrecomputedTree(
   RenderingContextImpl impl(registry_, verbose, warningSink, initialContext,
                             /*ignoreNonrenderable=*/false, shouldCancel ? &shouldCancel : nullptr,
                             isolatedSpine);
-  // INVARIANT: Compute these transforms together. The traversal asks for one after the other, and
-  // would measure the content of nested groups again for each.
-  LayoutSystem().cacheAbsoluteTransforms(registry_,
-                                         DrawnBoxDependentEntities(registry_, instanceRoot));
-  impl.traverseTree(rootEntity);
+  {
+    // INVARIANT: Compute these transforms together and keep the pass open during traversal so
+    // offscreen pattern and mask subtrees (including in an external `<use>`) reuse measured boxes
+    // and share the visit limit.
+    const ScopedTransformReferenceBoxPass referenceBoxPass(registry_);
+    LayoutSystem().cacheAbsoluteTransforms(registry_,
+                                           DrawnBoxDependentEntities(registry_, instanceRoot));
+    impl.traverseTree(rootEntity);
+  }
   if (impl.wasCancelled()) {
     invalidateRenderTree();
     StyleSystem::discardComputedStylesForFullRestyle(registry_);

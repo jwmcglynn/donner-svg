@@ -51,6 +51,15 @@ enum class RectMatch {
 void ForgetMissingFallbackFontReport(Registry& registry);
 
 /**
+ * Let the next render-tree preparation of the document report an exceeded transform reference box
+ * visit limit again, for a caller that discarded an earlier report. The report is otherwise made
+ * once per document.
+ *
+ * @param registry Document registry.
+ */
+void ForgetTransformReferenceBoxLimitReport(Registry& registry);
+
+/**
  * Whether \p entity is a same-document `<use>` left unexpanded because it sits in a `<defs>`
  * reached only through `<g>` ancestors. Inside an external use's instance, the walk stops at the
  * installed instance root, so a definition use is expanded while that instance presents it.
