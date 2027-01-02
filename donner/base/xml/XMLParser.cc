@@ -2343,6 +2343,10 @@ private:
            entity == "apos";
   }
 
+  static ParseDiagnostic InvalidPseudoAttributes() {
+    return ParseDiagnostic::Error("Invalid pseudo-attributes", FileOffset::Offset(0));
+  }
+
   /// W3C `xml-stylesheet` PseudoAttValue forbids literal `<` and unknown/custom entity references.
   static bool HasValidPseudoAttrRawValue(std::string_view rawValue) {
     if (rawValue.find('<') != std::string_view::npos) {
@@ -2361,28 +2365,29 @@ private:
   }
 
 public:
-  std::optional<std::vector<XMLParser::XMLPseudoAttribute>> parsePseudoAttributes(
+  ParseResult<std::vector<XMLParser::XMLPseudoAttribute>> parsePseudoAttributes(
       std::size_t maxAttributes) {
     std::vector<XMLParser::XMLPseudoAttribute> result;
     skipWhitespace(remaining_);
     while (!remaining_.empty()) {
       if (result.size() >= maxAttributes) {
-        return std::nullopt;
+        return ParseDiagnostic::Error("Too many pseudo-attributes", FileOffset::Offset(0),
+                                      DiagnosticKind::AttributeLimit);
       }
       ParseResult<std::optional<ParsedAttribute>> maybeAttr = parseNextAttribute();
       if (maybeAttr.hasError() || !maybeAttr.result().has_value()) {
-        return std::nullopt;
+        return InvalidPseudoAttributes();
       }
       const ParsedAttribute& attr = maybeAttr.result().value();
       const std::size_t valStart = attr.valueRange.start.offset.value_or(0);
       const std::size_t valEnd = attr.valueRange.end.offset.value_or(valStart);
       if (!attr.name.namespacePrefix.empty() ||
           !HasValidPseudoAttrRawValue(str_.substr(valStart, valEnd - valStart))) {
-        return std::nullopt;
+        return InvalidPseudoAttributes();
       }
       const RcString attrName(attr.name.name);
       if (HasPseudoAttributeName(result, attrName)) {
-        return std::nullopt;
+        return InvalidPseudoAttributes();
       }
       result.push_back(XMLParser::XMLPseudoAttribute{.name = attrName, .value = attr.value});
 
@@ -2390,7 +2395,7 @@ public:
       skipWhitespace(remaining_);
       if (!remaining_.empty() && remaining_.size() == remainingBeforeWs) {
         // SPEC: XML Stylesheet 1.0, section 3 (PseudoAtts): whitespace separates pseudo-attributes.
-        return std::nullopt;
+        return InvalidPseudoAttributes();
       }
     }
     return result;
@@ -2425,10 +2430,10 @@ std::optional<RcString> DeclaredEncoding(std::string_view source) {
   std::string_view data = source.substr(0, tag->closeStart);
   std::ignore = ConsumeText(data, "<?xml");
   const auto attributes = XMLParser::ParsePseudoAttributes(data);
-  if (!attributes.has_value()) {
+  if (attributes.hasError()) {
     return std::nullopt;
   }
-  for (const XMLParser::XMLPseudoAttribute& attribute : *attributes) {
+  for (const XMLParser::XMLPseudoAttribute& attribute : attributes.result()) {
     if (attribute.name == "encoding") {
       return attribute.value;
     }
@@ -2489,12 +2494,16 @@ ParseResult<XMLDocument> XMLParser::Parse(std::string_view str, ParseWarningSink
   return parser.parse();
 }
 
-std::optional<std::vector<XMLParser::XMLPseudoAttribute>> XMLParser::ParsePseudoAttributes(
+ParseResult<std::vector<XMLParser::XMLPseudoAttribute>> XMLParser::ParsePseudoAttributes(
     std::string_view data, std::size_t maxAttributes) {
   Options options;
   options.parseCustomEntities = false;
-  if (data.size() > options.maximumInputSize || ValidateXmlSource(data).has_value()) {
-    return std::nullopt;
+  if (data.size() > options.maximumInputSize) {
+    return ParseDiagnostic::Error("XML source exceeds maximum input size", FileOffset::Offset(0),
+                                  DiagnosticKind::SourceSizeLimit);
+  }
+  if (auto diagnostic = ValidateXmlSource(data)) {
+    return std::move(*diagnostic);
   }
   XMLParserImpl parser(data, options, XMLSourceEncoding::Utf8);
   return parser.parsePseudoAttributes(maxAttributes);

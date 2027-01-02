@@ -172,9 +172,8 @@ private:
                                                            bool hasPendingMutations);
 
 /**
- * Return true when selected-layer prewarm can wait for the viewport to settle.
+ * Return true when the next render can wait for the viewport to settle.
  *
- * @param selectedEntity Selected compositable entity, or entt::null.
  * @param hasActiveDrag True while a drag preview is active.
  * @param currentVersion Current document frame version.
  * @param displayedDocVersion Document frame version currently presented.
@@ -185,10 +184,11 @@ private:
  * @param needsOverviewInfill True when a bounded viewport still needs overview coverage.
  * @param pendingSelectedLayerRasterization True when selected-layer pixels are known stale.
  */
-[[nodiscard]] bool ShouldDeferSelectedViewportRefresh(
-    Entity selectedEntity, bool hasActiveDrag, std::uint64_t currentVersion,
-    std::uint64_t displayedDocVersion, bool hasCachedPresentation, bool rasterViewportSettled,
-    bool needsOverviewInfill, bool pendingSelectedLayerRasterization);
+[[nodiscard]] bool ShouldDeferViewportRefresh(bool hasActiveDrag, std::uint64_t currentVersion,
+                                              std::uint64_t displayedDocVersion,
+                                              bool hasCachedPresentation,
+                                              bool rasterViewportSettled, bool needsOverviewInfill,
+                                              bool pendingSelectedLayerRasterization);
 
 /**
  * Return true when selected-layer overdraw should replace the base raster viewport.
@@ -598,8 +598,8 @@ private:
     bool forceRasterization = false;
   };
   CanvasCommitPlan prepareCanvasCommit(const EditorRasterViewport& rasterViewport,
-                                       Vector2i actualDocumentCanvas, bool hasActiveDrag,
-                                       bool pendingCanvasSelectionPress);
+                                       Vector2i actualDocumentCanvas, bool hasSelection,
+                                       bool hasActiveDrag, bool pendingCanvasSelectionPress);
   /// Whether this translation release can wait for the visible render before refreshing overview.
   /// @param app Current document and its capture identity.
   /// @param viewport Camera of the release request.
@@ -613,7 +613,7 @@ private:
                               const EditorRasterViewport& rasterViewport, bool hasActiveDrag,
                               const GlTextureCache* textures, bool willCommitCanvas,
                               SelectedRenderDemand& selection);
-  bool canPostViewportRender(bool selectedViewportDeferred, bool needsOverviewInfill,
+  bool canPostViewportRender(bool viewportRefreshDeferred, bool needsOverviewInfill,
                              bool captureNeeded, bool supersedeInFlight);
   void prepareSelectedRenderSchedule(EditorApp& app, const ViewportState& viewport,
                                      const GlTextureCache* textures,
@@ -688,7 +688,7 @@ private:
   [[nodiscard]] bool preparePixelCaptureRequest(const EditorApp& app, const ViewportState& viewport,
                                                 DocumentPixelCaptureIdentity* desired);
   [[nodiscard]] bool pixelCaptureBlocksViewportDefer(bool captureNeeded) const;
-  [[nodiscard]] bool shouldDeferViewportRender(bool selectedViewportDeferred,
+  [[nodiscard]] bool shouldDeferViewportRender(bool viewportRefreshDeferred,
                                                bool needsOverviewInfill, bool captureNeeded) const;
   [[nodiscard]] bool shouldCapturePixelsForRequest(
       bool requestOverviewInfill, bool activeDrag,
@@ -701,7 +701,7 @@ private:
   void noteCanvasSizeCommit(const EditorApp& app, const ViewportState& viewport,
                             DocumentPixelCaptureIdentity* desired, bool* captureNeeded,
                             bool* forcePresentationRefresh);
-  void noteSelectedViewportDeferral(bool deferred);
+  void noteViewportDeferral(bool deferred);
   void updateCanvasCommitWakes(bool wouldChange, bool firstCommit, bool deferForActiveDrag);
   [[nodiscard]] Entity selectedCompositedEntity(EditorApp& app) const;
   [[nodiscard]] bool activeDragNeedsRenderedPresentation(
@@ -811,9 +811,10 @@ private:
   Vector2i pendingCanvasSize_ = Vector2i::Zero();
   std::chrono::steady_clock::time_point pendingCanvasSizeSince_{};
   /// Most recent raster viewport requested by `maybeRequestRender`.
-  /// Used to debounce high-zoom viewport refreshes while the presenter
-  /// transforms already-cached composited textures during live zoom/pan.
+  /// Used to debounce viewport refreshes while the presenter transforms already-cached
+  /// composited textures during a live zoom, and with a selection also during a live pan.
   std::optional<EditorRasterViewport> pendingRasterViewport_;
+  /// Time of the last camera change that the next render waits for. Unset until there is one.
   std::chrono::steady_clock::time_point pendingRasterViewportSince_{};
   /// Document version represented by the published full-document overview.
   std::uint64_t overviewDocVersion_ = 0;

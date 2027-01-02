@@ -41,6 +41,7 @@
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGTextContentElement.h"
+#include "donner/svg/SVGTextElement.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/RendererGeode.h"
 #include "donner/svg/renderer/RendererInterface.h"
@@ -854,6 +855,75 @@ TEST_F(GeodeGlyphInstancingTest, DashedTextStrokeExpansionIsChargedAsItIsProduce
       << "Expansion stops once the expanded strokes exhaust the frame budget.";
   EXPECT_THAT(frame.counters.strokeOutlinePoints * sizeof(Vector2d), testing::Lt(4 * kFrameBytes))
       << "Expanded stroke points stay within a few times the frame budget.";
+}
+
+/// A dashed glyph that is much larger than the view draws the dashes in view, and the shape after
+/// it is drawn. The view shows the middle of the left edge of an "l", which has tens of thousands
+/// of dashes, 4 pixels long with gaps of 4 pixels.
+TEST_F(GeodeGlyphInstancingTest, VeryLargeDashedGlyphDrawsTheDashesInView) {
+  const auto source = [](const Box2d& view) {
+    return std::format(R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="{} {} {} {}">
+        <text font-family="Noto Sans" font-size="200000" fill="none" stroke="red" stroke-width="20"
+              stroke-dasharray="4">l</text>
+        <rect x="{}" y="{}" width="40" height="200" fill="blue"/></svg>)svg",
+                       view.topLeft.x, view.topLeft.y, view.width(), view.height(), view.topLeft.x,
+                       view.topLeft.y);
+  };
+  SVGDocument measured = parse(source(Box2d({0, 0}, {200, 200})));
+  const std::optional<SVGElement> text = measured.querySelector("text");
+  ASSERT_THAT(text.has_value(), testing::IsTrue());
+  const Box2d ink = text->cast<SVGTextElement>().inkBoundingBox();
+  ASSERT_THAT(ink.height(), testing::Gt(100000.0))
+      << "Premise: the glyph is far larger than the view";
+  const Vector2d edge(ink.topLeft.x, 0.5 * (ink.topLeft.y + ink.bottomRight.y));
+  SVGDocument document = parse(source(Box2d(edge - Vector2d(100, 100), edge + Vector2d(100, 100))));
+  RendererGeode renderer(sharedDevice());
+  for (int i = 0; i < 2; ++i) {
+    SCOPED_TRACE(i);
+    const Frame frame = render(renderer, document);
+    EXPECT_THAT(renderer.resourceStats().geometryBudgetRejected, testing::IsFalse());
+    EXPECT_THAT(frame.counters.strokeOutlinePoints, testing::Lt(1000u))
+        << "The outline holds only the dashes around the view.";
+    EXPECT_THAT(PixelAt(frame.bitmap, 20, 100), test::RgbaEq(0, 0, 255, 255)) << "the later shape";
+    int opaque = 0;
+    int empty = 0;
+    for (int y = 0; y < 200; ++y) {
+      const int alpha = PixelAt(frame.bitmap, 95, y)[3];
+      opaque += alpha == 255;
+      empty += alpha == 0;
+    }
+    // Each dash and each gap has at least three whole pixels.
+    EXPECT_THAT(opaque, testing::AllOf(testing::Ge(72), testing::Le(104)));
+    EXPECT_THAT(empty, testing::AllOf(testing::Ge(72), testing::Le(104)));
+  }
+}
+
+/// A glyph stroke that one encode cannot hold is drawn in tiles, and looks like the whole one.
+TEST_F(GeodeGlyphInstancingTest, GlyphStrokePastTheEncoderLimitIsDrawnInTiles) {
+  constexpr std::string_view kSource =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"><text x="40" y="150"
+          font-family="Noto Sans" font-size="150" fill="none" stroke="red" stroke-opacity="0.5"
+          stroke-width="6" stroke-dasharray="0.3">e</text>
+          <rect x="180" width="20" height="200" fill="blue"/></svg>)svg";
+  SVGDocument wholeDocument = parse(kSource);
+  RendererGeode whole(sharedDevice());
+  const Frame expected = render(whole, wholeDocument);
+  ASSERT_THAT(CountNonTransparentPixels(expected.bitmap), testing::Gt(5000))
+      << "Premise: the rect has 4000 pixels, and the stroke is drawn too";
+  const RendererResourceStats wholeStats = whole.resourceStats();
+
+  SVGDocument document = parse(kSource);
+  RendererGeode renderer(sharedDevice());
+  renderer.setPathEncoderItemLimitForTesting(wholeStats.geometryItems * 2 / 5);
+  for (int i = 0; i < 2; ++i) {
+    SCOPED_TRACE(i);
+    const Frame frame = render(renderer, document);
+    EXPECT_THAT(renderer.resourceStats().geometryBudgetRejected, testing::IsFalse());
+    EXPECT_THAT(renderer.resourceStats().geometryDraws, testing::Gt(wholeStats.geometryDraws + 1u));
+    editor::tests::CompareBitmapToBitmap(frame.bitmap, expected.bitmap,
+                                         "tiled_glyph_stroke_" + std::to_string(i),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
 }
 
 /// A stroke whose bounds touch only the union of a group's bounds, not any one member's, joins

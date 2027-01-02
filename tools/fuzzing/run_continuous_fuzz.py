@@ -58,8 +58,10 @@ class FuzzerTarget:
     name: str
     # Path to the built binary (populated after build)
     binary_path: Optional[Path] = None
-    # In-tree corpus directory (populated during discovery)
+    # In-tree corpus directory (fallback when declared corpus files are unavailable)
     corpus_dir: Optional[Path] = None
+    # Explicit corpus files declared by the target's Bazel `corpus` attribute
+    corpus_files: list[Path] = field(default_factory=list)
 
 
 @dataclass
@@ -142,6 +144,117 @@ def parse_bazel_query_output(
     return results
 
 
+def _label_to_path(repo_root: Path, label: str) -> Optional[Path]:
+    """Convert an in-repo Bazel source-file label like //pkg:rel/file to a Path."""
+    if not label.startswith("//") or ":" not in label:
+        return None
+    package, rel = label[2:].split(":", 1)
+    return repo_root / package / rel if package else repo_root / rel
+
+
+def _extract_rule_entry(target: object) -> Optional[tuple[str, dict]]:
+    """Extract (label, rule summary) from one streamed_jsonproto target object."""
+    rule = target.get("rule") if isinstance(target, dict) else None
+    if not isinstance(rule, dict) or not rule.get("name"):
+        return None
+    attrs = {
+        attr["name"]: attr
+        for attr in rule.get("attribute", [])
+        if isinstance(attr, dict) and "name" in attr
+    }
+    entry = {
+        "class": rule.get("ruleClass", ""),
+        "binary": attrs.get("binary", {}).get("stringValue"),
+        "corpus": attrs.get("corpus", {}).get("stringValue"),
+        "srcs": [s for s in attrs.get("srcs", {}).get("stringListValue", []) if s],
+    }
+    return rule["name"], entry
+
+
+def _parse_rules_jsonproto(jsonproto_output: str) -> dict[str, dict]:
+    """Parse streamed_jsonproto lines into a dictionary from label to rule summary."""
+    rules: dict[str, dict] = {}
+    for line in jsonproto_output.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            target = json.loads(line)
+        except json.JSONDecodeError:
+            return {}
+        extracted = _extract_rule_entry(target)
+        if extracted is not None:
+            label, entry = extracted
+            rules[label] = entry
+    return rules
+
+
+def _expand_corpus_labels(
+    repo_root: Path, rules: dict[str, dict], root_label: str
+) -> list[Path]:
+    """Follow filegroup srcs from root_label and return sorted existing corpus file paths."""
+    files: set[Path] = set()
+    visited: set[str] = set()
+    pending = [root_label]
+    while pending:
+        label = pending.pop()
+        if label in visited:
+            continue
+        visited.add(label)
+        rule = rules.get(label)
+        if rule is not None and rule["class"] == "filegroup":
+            pending.extend(rule["srcs"])
+            continue
+        path = _label_to_path(repo_root, label)
+        if path is not None and path.is_file():
+            files.add(path)
+    return sorted(files)
+
+
+def parse_declared_corpora_jsonproto(
+    repo_root: Path, jsonproto_output: str
+) -> dict[str, list[Path]]:
+    """Parse `bazel query --output=streamed_jsonproto` output into binary -> corpus files."""
+    rules = _parse_rules_jsonproto(jsonproto_output)
+    resolved: dict[str, list[Path]] = {}
+    for rule in rules.values():
+        if rule["class"] != "_fuzzer_soak_test":
+            continue
+        binary_label = rule["binary"]
+        corpus_label = rule["corpus"]
+        if not binary_label or not corpus_label:
+            continue
+        files = _expand_corpus_labels(repo_root, rules, corpus_label)
+        if files:
+            resolved[binary_label] = files
+    return resolved
+
+
+def discover_declared_corpora(repo_root: Path) -> dict[str, list[Path]]:
+    """Query Bazel for the declared corpus files of all fuzzer soak targets."""
+    query = (
+        'let s = kind("_fuzzer_soak_test rule", attr(tags, "fuzz_target", //...)) in '
+        '$s + deps(labels(corpus, $s))'
+    )
+    result = subprocess.run(
+        ["bazel", "query", query, "--output=streamed_jsonproto"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        print(
+            "WARNING: The query for the declared corpus files failed. Fuzzers use only the corpus "
+            f"directory with their name:\n{result.stderr}",
+            file=sys.stderr,
+        )
+        return {}
+    corpora = parse_declared_corpora_jsonproto(repo_root, result.stdout)
+    if not corpora:
+        print("WARNING: No fuzzer declares corpus files.", file=sys.stderr)
+    return corpora
+
+
 def discover_targets(repo_root: Path, name_filter: Optional[str] = None) -> list[FuzzerTarget]:
     """Discover fuzzer targets via Bazel query."""
     print("Discovering fuzzer targets...")
@@ -159,9 +272,12 @@ def discover_targets(repo_root: Path, name_filter: Optional[str] = None) -> list
         print(f"ERROR: bazel query failed:\n{result.stderr}", file=sys.stderr)
         sys.exit(1)
 
+    declared_corpora = discover_declared_corpora(repo_root)
+
     targets = []
     for label, name in parse_bazel_query_output(result.stdout, name_filter):
         target = FuzzerTarget(label=label, name=name)
+        target.corpus_files = declared_corpora.get(label, [])
         target.corpus_dir = find_corpus_dir(repo_root, label, name)
         targets.append(target)
 
@@ -202,11 +318,11 @@ def find_corpus_dir(repo_root: Path, label: str, name: str) -> Optional[Path]:
 # ---------------------------------------------------------------------------
 
 def build_targets(repo_root: Path, targets: list[FuzzerTarget]) -> bool:
-    """Build all fuzzer targets with --config=asan-fuzzer."""
+    """Build all fuzzer targets with --config=asan-fuzzer and --config=text-full."""
     labels = [t.label for t in targets]
     print(f"Building {len(labels)} fuzzer targets...")
     result = subprocess.run(
-        ["bazel", "build", "--config=asan-fuzzer"] + labels,
+        ["bazel", "build", "--config=asan-fuzzer", "--config=text-full"] + labels,
         cwd=repo_root,
     )
     if result.returncode != 0:
@@ -259,26 +375,57 @@ def parse_stats_line(line: str) -> Optional[dict]:
     return result if result else None
 
 
+def fuzzer_runfiles_env(
+    binary_path: Path, base_env: Optional[dict[str, str]] = None
+) -> dict[str, str]:
+    """Build the subprocess environment with RUNFILES_DIR set for a Bazel-built fuzzer binary."""
+    env = dict(os.environ if base_env is None else base_env)
+    runfiles_dir = Path(f"{binary_path}.runfiles")
+    if runfiles_dir.is_dir():
+        env["RUNFILES_DIR"] = str(runfiles_dir)
+        env["TEST_SRCDIR"] = str(runfiles_dir)
+    else:
+        manifest = Path(f"{binary_path}.runfiles_manifest")
+        if manifest.is_file():
+            env["RUNFILES_MANIFEST_FILE"] = str(manifest)
+    return env
+
+
+def _copy_seed_files(files: list[Path], dest_dir: Path) -> None:
+    """Copy seed files into dest_dir, disambiguating colliding basenames."""
+    for index, src in enumerate(files):
+        if not src.is_file():
+            continue
+        dest = dest_dir / src.name
+        if dest.exists():
+            dest = dest_dir / f"{index}_{src.name}"
+        shutil.copy2(src, dest)
+
+
+def _copy_new_dir_files(src_dir: Optional[Path], dest_dir: Path) -> None:
+    """Copy regular files from src_dir into dest_dir without overwriting existing files."""
+    if not src_dir or not src_dir.is_dir():
+        return
+    for src in src_dir.iterdir():
+        if not src.is_file():
+            continue
+        dest = dest_dir / src.name
+        if not dest.exists():
+            shutil.copy2(src, dest)
+
+
 def _seed_corpus(target: FuzzerTarget, work_corpus: Path,
                   persistent_corpus_dir: Optional[Path]) -> None:
-    """Seed the working corpus directory from in-tree and persistent sources."""
-    # Seed from in-tree corpus
-    if target.corpus_dir and target.corpus_dir.is_dir():
-        for f in target.corpus_dir.iterdir():
-            if f.is_file():
-                dest = work_corpus / f.name
-                if not dest.exists():
-                    shutil.copy2(f, dest)
+    """Seed the working corpus directory from declared target corpus, in-tree, and persistent sources."""
+    # Seed from declared target corpus files when available, else in-tree corpus directory
+    if target.corpus_files:
+        _copy_seed_files(target.corpus_files, work_corpus)
+    else:
+        _copy_new_dir_files(target.corpus_dir, work_corpus)
 
     # Seed from persistent corpus if available
     if persistent_corpus_dir and persistent_corpus_dir.is_dir():
-        persistent = persistent_corpus_dir / target.name
-        if persistent.is_dir():
-            for f in persistent.iterdir():
-                if f.is_file():
-                    dest = work_corpus / f.name
-                    if not dest.exists():
-                        shutil.copy2(f, dest)
+        _copy_new_dir_files(persistent_corpus_dir / target.name, work_corpus)
 
 
 def _collect_crashes(crash_dir: Path) -> list[str]:
@@ -293,6 +440,126 @@ def _collect_crashes(crash_dir: Path) -> list[str]:
         ):
             crash_files.append(str(f))
     return crash_files
+
+
+def _effective_fuzzer_time(fuzzer_time: int, global_deadline: float) -> Optional[int]:
+    """Return the time budget for one fuzzer, or None if the global deadline has passed."""
+    if global_deadline <= 0:
+        return fuzzer_time
+    remaining = int(global_deadline - time.monotonic())
+    if remaining <= 0:
+        return None
+    return min(fuzzer_time, remaining)
+
+
+def _record_stats_line(
+    stats: FuzzerStats,
+    line: str,
+    last_cov: int,
+    last_cov_increase_time: float,
+) -> tuple[int, float]:
+    """Update fuzzer stats from one stderr line and return updated coverage plateau state."""
+    parsed = parse_stats_line(line)
+    if not parsed:
+        return last_cov, last_cov_increase_time
+    if "total_execs" in parsed:
+        stats.total_execs = parsed["total_execs"]
+    if "coverage" in parsed:
+        cov = parsed["coverage"]
+        stats.peak_coverage = max(stats.peak_coverage, cov)
+        stats.corpus_size = parsed.get("corpus_size", stats.corpus_size)
+        stats.peak_features = max(stats.peak_features, parsed.get("features", 0))
+        if cov > last_cov:
+            last_cov = cov
+            last_cov_increase_time = time.monotonic()
+    if "execs_per_sec" in parsed:
+        stats.execs_per_sec = parsed["execs_per_sec"]
+    if parsed.get("final_stat_key") == "number_of_executed_units":
+        stats.total_execs = parsed["final_stat_value"]
+    return last_cov, last_cov_increase_time
+
+
+def _stop_reason(
+    plateau_timeout: int,
+    last_cov: int,
+    last_cov_increase_time: float,
+    global_deadline: float,
+) -> Optional[str]:
+    """Return an early-stop reason if the global deadline or coverage plateau was reached."""
+    now = time.monotonic()
+    if global_deadline > 0 and now >= global_deadline:
+        return "deadline"
+    if plateau_timeout > 0 and last_cov > 0 and now - last_cov_increase_time >= plateau_timeout:
+        return f"plateau ({int(now - last_cov_increase_time)}s)"
+    return None
+
+
+def _consume_stderr_chunk(
+    stderr_fd: int,
+    buf: bytes,
+    log_fh,
+    stats: FuzzerStats,
+    last_cov: int,
+    last_cov_increase_time: float,
+) -> tuple[bytes, int, float, bool]:
+    """Read available stderr bytes, log complete lines, and return updated state and EOF flag."""
+    chunk = os.read(stderr_fd, 65536)
+    if not chunk:
+        return buf, last_cov, last_cov_increase_time, True
+    buf += chunk
+    while b"\n" in buf:
+        line_bytes, buf = buf.split(b"\n", 1)
+        line = line_bytes.decode("utf-8", errors="replace")
+        log_fh.write(line + "\n")
+        last_cov, last_cov_increase_time = _record_stats_line(
+            stats, line, last_cov, last_cov_increase_time
+        )
+    return buf, last_cov, last_cov_increase_time, False
+
+
+def _monitor_fuzzer_process(
+    proc: subprocess.Popen,
+    log_fh,
+    stats: FuzzerStats,
+    start_time: float,
+    plateau_timeout: int,
+    global_deadline: float,
+) -> None:
+    """Stream fuzzer stderr to log_fh while tracking stats, coverage plateau, and deadline."""
+    stderr_fd = proc.stderr.fileno()
+    buf = b""
+    last_cov = 0
+    last_cov_increase_time = start_time
+
+    while True:
+        # Wait up to 2s for output, then check timeouts regardless
+        if select.select([stderr_fd], [], [], 2.0)[0]:
+            buf, last_cov, last_cov_increase_time, eof = _consume_stderr_chunk(
+                stderr_fd, buf, log_fh, stats, last_cov, last_cov_increase_time
+            )
+            if eof:
+                proc.wait()
+                break
+
+        reason = _stop_reason(plateau_timeout, last_cov, last_cov_increase_time, global_deadline)
+        if reason is not None:
+            stats.exit_reason = reason
+            proc.terminate()
+            proc.wait(timeout=10)
+            break
+
+    if buf:
+        log_fh.write(buf.decode("utf-8", errors="replace"))
+
+
+def _finalize_exit_reason(stats: FuzzerStats, returncode: int) -> None:
+    """Update stats.exit_reason from process exit code when the run completed normally."""
+    if stats.exit_reason != "completed" or returncode == 0:
+        return
+    if stats.crashes_found > 0:
+        stats.exit_reason = "crash"
+    else:
+        stats.exit_reason = f"error (exit code {returncode})"
 
 
 def run_fuzzer(
@@ -323,19 +590,10 @@ def run_fuzzer(
         stats.exit_reason = "no_binary"
         return stats
 
-    # Check global deadline before starting
-    if global_deadline > 0 and time.monotonic() >= global_deadline:
+    effective_time = _effective_fuzzer_time(fuzzer_time, global_deadline)
+    if effective_time is None:
         stats.exit_reason = "deadline"
         return stats
-
-    # If global deadline would cut this fuzzer short, reduce its time budget
-    effective_time = fuzzer_time
-    if global_deadline > 0:
-        remaining = int(global_deadline - time.monotonic())
-        if remaining <= 0:
-            stats.exit_reason = "deadline"
-            return stats
-        effective_time = min(fuzzer_time, remaining)
 
     # Set up directories
     work_corpus = output_dir / target.name / "corpus"
@@ -358,96 +616,24 @@ def run_fuzzer(
 
     start_time = time.monotonic()
 
-    # Coverage plateau tracking
-    last_cov = 0
-    last_cov_increase_time = start_time
-
     with open(log_file, "w") as log_fh:
         proc = subprocess.Popen(
             cmd,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             cwd=output_dir / target.name,
+            env=fuzzer_runfiles_env(target.binary_path),
         )
-
-        # Use os-level fd for non-blocking reads with select() so we can
-        # check plateau/deadline timeouts even when libFuzzer is quiet.
-        stderr_fd = proc.stderr.fileno()
-        buf = b""
-        terminated = False
-
-        while not terminated:
-            # Wait up to 2s for output, then check timeouts regardless
-            ready = select.select([stderr_fd], [], [], 2.0)[0]
-            if ready:
-                chunk = os.read(stderr_fd, 65536)
-                if not chunk:
-                    break  # EOF
-                buf += chunk
-                # Process complete lines
-                while b"\n" in buf:
-                    line_bytes, buf = buf.split(b"\n", 1)
-                    line = line_bytes.decode("utf-8", errors="replace")
-                    log_fh.write(line + "\n")
-
-                    parsed = parse_stats_line(line)
-                    if parsed:
-                        if "total_execs" in parsed:
-                            stats.total_execs = parsed["total_execs"]
-                        if "coverage" in parsed:
-                            cov = parsed["coverage"]
-                            stats.peak_coverage = max(stats.peak_coverage, cov)
-                            stats.corpus_size = parsed.get(
-                                "corpus_size", stats.corpus_size
-                            )
-                            stats.peak_features = max(
-                                stats.peak_features,
-                                parsed.get("features", 0),
-                            )
-                            if cov > last_cov:
-                                last_cov = cov
-                                last_cov_increase_time = time.monotonic()
-                        if "execs_per_sec" in parsed:
-                            stats.execs_per_sec = parsed["execs_per_sec"]
-                        if parsed.get("final_stat_key") == "number_of_executed_units":
-                            stats.total_execs = parsed["final_stat_value"]
-
-            # Plateau detection (checked every iteration, not just on stats lines)
-            if (
-                plateau_timeout > 0
-                and last_cov > 0
-                and time.monotonic() - last_cov_increase_time >= plateau_timeout
-            ):
-                stats.exit_reason = f"plateau ({int(time.monotonic() - last_cov_increase_time)}s)"
-                proc.terminate()
-                proc.wait(timeout=10)
-                terminated = True
-
-            # Global deadline check
-            if global_deadline > 0 and time.monotonic() >= global_deadline:
-                stats.exit_reason = "deadline"
-                proc.terminate()
-                proc.wait(timeout=10)
-                terminated = True
-
-        # Process any remaining buffered data
-        if buf:
-            log_fh.write(buf.decode("utf-8", errors="replace"))
-
-        if not terminated:
-            proc.wait()
+        _monitor_fuzzer_process(
+            proc, log_fh, stats, start_time, plateau_timeout, global_deadline
+        )
 
     stats.duration_secs = time.monotonic() - start_time
 
     # Collect crash artifacts
     stats.crash_files = _collect_crashes(crash_dir)
     stats.crashes_found = len(stats.crash_files)
-
-    if stats.exit_reason == "completed":
-        if proc.returncode != 0 and stats.crashes_found > 0:
-            stats.exit_reason = "crash"
-        elif proc.returncode != 0:
-            stats.exit_reason = f"error (exit code {proc.returncode})"
+    _finalize_exit_reason(stats, proc.returncode)
 
     return stats
 
@@ -527,7 +713,8 @@ def write_run_report(all_stats: list[FuzzerStats], output_dir: Path, total_durat
 # Main
 # ---------------------------------------------------------------------------
 
-def main() -> None:
+def _parse_args() -> argparse.Namespace:
+    """Parse CLI arguments for the continuous fuzzing runner."""
     parser = argparse.ArgumentParser(
         description="Continuous fuzzing runner for Donner",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -597,43 +784,22 @@ def main() -> None:
         action="store_true",
         help="Discover and build targets but don't run fuzzers",
     )
-    args = parser.parse_args()
+    return parser.parse_args()
 
-    # Set up output directory
-    if args.output_dir:
-        output_dir = Path(args.output_dir)
-    else:
-        timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        output_dir = STATE_DIR / "runs" / timestamp
-    output_dir.mkdir(parents=True, exist_ok=True)
 
-    persistent_corpus_dir = STATE_DIR / "corpus"
+def _format_corpus_info(target: FuzzerTarget) -> str:
+    """Format a target's corpus summary suffix for startup logging."""
+    if target.corpus_files:
+        return f" (corpus: {len(target.corpus_files)} files)"
+    if target.corpus_dir:
+        return f" (corpus: {target.corpus_dir})"
+    return " (no corpus)"
 
-    # Discover targets
-    targets = discover_targets(REPO_ROOT, name_filter=args.filter)
-    if not targets:
-        print("No fuzzer targets found.", file=sys.stderr)
-        sys.exit(1)
-    print(f"Found {len(targets)} fuzzer target(s):")
-    for t in targets:
-        corpus_info = f" (corpus: {t.corpus_dir})" if t.corpus_dir else " (no corpus)"
-        print(f"  {t.name}{corpus_info}")
 
-    # Build
-    if not build_targets(REPO_ROOT, targets):
-        sys.exit(1)
-
-    if args.dry_run:
-        print("\nDry run complete. Would run the following fuzzers:")
-        for t in targets:
-            print(f"  {t.name} -> {t.binary_path}")
-        return
-
-    # Compute global deadline
-    global_deadline = 0.0
-    if args.max_total_time > 0:
-        global_deadline = time.monotonic() + args.max_total_time
-
+def _print_run_banner(
+    targets: list[FuzzerTarget], args: argparse.Namespace, output_dir: Path
+) -> None:
+    """Print the run configuration banner before launching fuzzers."""
     workers = max(1, args.workers)
     mode = "sequentially" if workers == 1 else f"with {workers} workers"
     plateau_info = (
@@ -652,8 +818,17 @@ def main() -> None:
     )
     print(f"Output directory: {output_dir}\n")
 
+
+def _run_targets(
+    targets: list[FuzzerTarget],
+    output_dir: Path,
+    args: argparse.Namespace,
+    persistent_corpus_dir: Path,
+    global_deadline: float,
+) -> list[FuzzerStats]:
+    """Run all fuzzer targets sequentially or in a thread pool and return sorted stats."""
+    workers = max(1, args.workers)
     all_stats = []
-    total_start = time.monotonic()
     completed_count = 0
     print_lock = threading.Lock()
 
@@ -690,6 +865,71 @@ def main() -> None:
 
     # Sort results by name for consistent display
     all_stats.sort(key=lambda s: s.name)
+    return all_stats
+
+
+def _run_post_minimization(targets: list[FuzzerTarget], output_dir: Path) -> None:
+    """Run corpus minimization across all targets after fuzzing completes."""
+    print("\n--- Post-run corpus minimization ---")
+    from manage_corpus import minimize_target, _log_corpus_stats, PERSISTENT_CORPUS_DIR
+    PERSISTENT_CORPUS_DIR.mkdir(parents=True, exist_ok=True)
+    min_results = []
+    for target in targets:
+        run_corpus = output_dir / target.name / "corpus"
+        print(f"  {target.name}...", end=" ", flush=True)
+        result = minimize_target(target, run_corpus, PERSISTENT_CORPUS_DIR)
+        min_results.append(result)
+        if result["status"] == "ok":
+            print(f"{result['before_run'] + result['before_persistent']} -> {result['after']}")
+        else:
+            print(result["status"])
+    _log_corpus_stats(min_results)
+    total_after = sum(r["after"] for r in min_results)
+    print(f"  Persistent corpus: {total_after} total minimized inputs")
+
+
+def main() -> None:
+    args = _parse_args()
+
+    # Set up output directory
+    if args.output_dir:
+        output_dir = Path(args.output_dir)
+    else:
+        timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        output_dir = STATE_DIR / "runs" / timestamp
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    persistent_corpus_dir = STATE_DIR / "corpus"
+
+    # Discover targets
+    targets = discover_targets(REPO_ROOT, name_filter=args.filter)
+    if not targets:
+        print("No fuzzer targets found.", file=sys.stderr)
+        sys.exit(1)
+    print(f"Found {len(targets)} fuzzer target(s):")
+    for t in targets:
+        print(f"  {t.name}{_format_corpus_info(t)}")
+
+    # Build
+    if not build_targets(REPO_ROOT, targets):
+        sys.exit(1)
+
+    if args.dry_run:
+        print("\nDry run complete. Would run the following fuzzers:")
+        for t in targets:
+            print(f"  {t.name} -> {t.binary_path}")
+        return
+
+    # Compute global deadline
+    global_deadline = (
+        time.monotonic() + args.max_total_time if args.max_total_time > 0 else 0.0
+    )
+    _print_run_banner(targets, args, output_dir)
+
+    total_start = time.monotonic()
+    all_stats = _run_targets(
+        targets, output_dir, args, persistent_corpus_dir, global_deadline
+    )
     total_duration = time.monotonic() - total_start
 
     # Summary
@@ -698,22 +938,7 @@ def main() -> None:
 
     # Post-run corpus minimization
     if args.minimize:
-        print("\n--- Post-run corpus minimization ---")
-        from manage_corpus import minimize_target, _log_corpus_stats, PERSISTENT_CORPUS_DIR
-        PERSISTENT_CORPUS_DIR.mkdir(parents=True, exist_ok=True)
-        min_results = []
-        for target in targets:
-            run_corpus = output_dir / target.name / "corpus"
-            print(f"  {target.name}...", end=" ", flush=True)
-            result = minimize_target(target, run_corpus, PERSISTENT_CORPUS_DIR)
-            min_results.append(result)
-            if result["status"] == "ok":
-                print(f"{result['before_run'] + result['before_persistent']} -> {result['after']}")
-            else:
-                print(result["status"])
-        _log_corpus_stats(min_results)
-        total_after = sum(r["after"] for r in min_results)
-        print(f"  Persistent corpus: {total_after} total minimized inputs")
+        _run_post_minimization(targets, output_dir)
 
 
 if __name__ == "__main__":

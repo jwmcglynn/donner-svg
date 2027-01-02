@@ -426,6 +426,37 @@ private:
   StyleCascadeCounters& counters_;
 };
 
+/// Warns that a limit refused style work, if \p refused is set and this draw has not warned yet.
+void ReportRefusedStyleWork(StyleResourceBudget& budget, bool refused,
+                            ParseWarningSink& warningSink) {
+  if (refused && budget.reportLimitWarning(warningSink)) {
+    warningSink.add(ParseDiagnostic::Warning(
+        "CSS rules exceed the style work limit; some elements lack styles", FileOffset::Offset(0)));
+  }
+}
+
+/// Warns at its end if a limit refused style work for the first time during its life.
+class FirstRefusalReport {
+public:
+  FirstRefusalReport(Registry& registry UTILS_LIFETIME_BOUND,
+                     ParseWarningSink& warningSink UTILS_LIFETIME_BOUND)
+      : budget_(GetStyleResourceBudget(registry)),
+        warningSink_(warningSink),
+        wasRejected_(budget_.rejected()) {}
+  ~FirstRefusalReport() {
+    // INVARIANT: Ignore later refusals. A query can compute more styles after a draw that warned,
+    // and the next draw must not warn again.
+    ReportRefusedStyleWork(budget_, !wasRejected_ && budget_.rejected(), warningSink_);
+  }
+  FirstRefusalReport(const FirstRefusalReport&) = delete;
+  FirstRefusalReport& operator=(const FirstRefusalReport&) = delete;
+
+private:
+  StyleResourceBudget& budget_;
+  ParseWarningSink& warningSink_;
+  bool wasRejected_;
+};
+
 /// The ancestor filter of one style pass, or none while the registry holds
 /// \ref UnfilteredCascadeForTesting. Adds the filter's disables to the counters when the pass
 /// ends, from any return path.
@@ -1553,7 +1584,7 @@ private:
         [&](std::size_t i, css::VariableSubstitutionResult value) {
           const bool isOverLimit = value.status == css::VariableSubstitutionStatus::LimitExceeded;
           record.isRefused |= isOverLimit;
-          if (isOverLimit && pass.budget.reportVariableLimitWarning()) {
+          if (isOverLimit && pass.budget.reportLimitWarning(warnings)) {
             warnings.add(ParseDiagnostic::Error("CSS variable substitution limit exceeded",
                                                 FileOffset::Offset(0)));
           }
@@ -3194,9 +3225,12 @@ const ComputedStyleComponent& StyleSystem::computeStyle(EntityHandle handle,
     return *existing;
   }
   EnsureFontSizeStates(registry);
+  const FirstRefusalReport refusalReport(registry, warningSink);
   SerialCascade cascade(registry, warningSink, nullptr, false);
   if (!alreadyComputed) {
     cascade.compute(handle.entity());
+    StyleResourceBudget& budget = GetStyleResourceBudget(registry);
+    ReportRefusedStyleWork(budget, budget.rejected(), warningSink);
   }
   if (IsTextElement(registry, handle.entity()) &&
       !registry.all_of<ShadowEntityComponent>(handle.entity()) &&
@@ -4348,7 +4382,7 @@ void StyleSystem::resolveRelativeFontProperties(const Registry& registry, Entity
         return pass.budget.reserveGeneratedDeclarationWork(count, bytes);
       });
   record.isRefused |= exhaustedAt.has_value();
-  if (exhaustedAt && pass.budget.reportVariableLimitWarning()) {
+  if (exhaustedAt && pass.budget.reportLimitWarning(warnings)) {
     warnings.add(ParseDiagnostic::Warning("CSS variable expansion exceeds the style work limit",
                                           *exhaustedAt));
   }
@@ -6164,7 +6198,7 @@ void ResolvePseudoPendingVariables(ComputedStyle& rawRecord, StyleSystem::Cascad
       [&](std::size_t count, std::size_t bytes) {
         return pass.budget.reserveGeneratedDeclarationWork(count, bytes);
       });
-  if (exhaustedAt && pass.budget.reportVariableLimitWarning()) {
+  if (exhaustedAt && pass.budget.reportLimitWarning(warningSink)) {
     warningSink.add(ParseDiagnostic::Warning("CSS variable expansion exceeds the style work limit",
                                              *exhaustedAt));
   }
@@ -6378,7 +6412,7 @@ bool HasNonEmptyPathDataString(std::string_view d) {
 const PropertyRegistry* EnsureReferencedShapeStyle(EntityHandle handle) {
   const auto* computed = handle.try_get<ComputedStyleComponent>();
   if ((!computed || !computed->style) && !GetStyleResourceBudget(*handle.registry()).rejected()) {
-    ParseWarningSink sink;
+    ParseWarningSink sink = ParseWarningSink::Disabled();
     StyleSystem().computeStyle(handle, sink);
     computed = handle.try_get<ComputedStyleComponent>();
   }
@@ -7004,7 +7038,7 @@ bool ResolveOccurrencePseudoVariables(
   ComputedStyle tempRecord;
   tempRecord.properties = rawLayer;
   tempRecord.customProperties = currentCustomProperties;
-  ParseWarningSink localWarnings;
+  ParseWarningSink localWarnings = ParseWarningSink::Disabled();
   if (!ResolvePseudoVariables(tempRecord, styleBudget, metrics, /*layers=*/nullptr,
                               localWarnings)) {
     return false;
@@ -7299,7 +7333,7 @@ std::shared_ptr<const CustomPropertyMap> ReplayOccurrenceCustomPropertyChain(
       .cache = tempCache,
       .layers = layers,
   };
-  ParseWarningSink localWarnings;
+  ParseWarningSink localWarnings = ParseWarningSink::Disabled();
   for (const Entity descEntity : chain) {
     if (!styleBudget.reserveRuleElementMatch()) {
       return nullptr;
@@ -7382,6 +7416,7 @@ void StyleSystem::computeTextPseudoStylesForEntity(Registry& registry, Entity en
     registry.remove<ComputedTextPseudoStylesComponent>(entity);
     return;
   }
+  const FirstRefusalReport refusalReport(registry, warningSink);
   const std::shared_ptr<const DocumentLayerOrder> layers = DocumentLayerOrder::Build(registry);
   ComputeTextPseudoStylesForEntityWithLayers(registry, entity, layers, warningSink);
 }
@@ -7463,7 +7498,7 @@ void StyleSystem::computeAllStyles(Registry& registry, ParseWarningSink& warning
   StyleCascadeMetrics& metrics = GetStyleCascadeMetrics(registry);
   const StyleTimeScope timeScope(metrics);
   auto& styleBudget = GetStyleResourceBudget(registry);
-  styleBudget.reset();
+  styleBudget.resetWork();
   const PassRejectionCount rejectionCount(styleBudget, metrics.counters);
   const auto* renderState = registry.ctx().find<RenderTreeState>();
   const bool hasBeenBuilt = renderState != nullptr && renderState->hasBeenBuilt;
@@ -7486,6 +7521,7 @@ void StyleSystem::computeAllStyles(Registry& registry, ParseWarningSink& warning
   }
 
   ComputeAllTextPseudoStyles(registry, warningSink);
+  ReportRefusedStyleWork(styleBudget, styleBudget.rejected(), warningSink);
   synchronizeDocumentFontFaces(registry);
 }
 
@@ -7537,6 +7573,9 @@ void StyleSystem::discardComputedStyles(Registry& registry) {
     viewportState->present.store(false, std::memory_order_relaxed);
     viewportState->needsOwnerReplay.store(false, std::memory_order_relaxed);
   }
+  if (auto* budget = registry.ctx().find<StyleResourceBudget>()) {
+    budget->forgetUnreportedLimit();
+  }
   registry.clear<ComputedTextPseudoStylesComponent>();
   MatchedPropertiesCache::discardComputedStyles(registry);
 }
@@ -7573,7 +7612,23 @@ void StyleSystem::preparePendingStylesForPublicQuery(Registry& registry) {
   state->preRenderTextGeometryCurrent = false;
 }
 
+void StyleSystem::beginDraw(Registry& registry) {
+  if (auto* budget = registry.ctx().find<StyleResourceBudget>()) {
+    budget->allowLimitWarning();
+  }
+}
+
+void StyleSystem::reportUnreportedLimit(Registry& registry, ParseWarningSink& warningSink) {
+  auto* budget = registry.ctx().find<StyleResourceBudget>();
+  if (budget && warningSink.isEnabled()) {
+    ReportRefusedStyleWork(*budget, budget->isLimitUnreported(), warningSink);
+  }
+}
+
 void StyleSystem::discardComputedStylesForFullRestyle(Registry& registry) {
+  // INVARIANT: The warnings of a selective pass are dropped if the draw starts again with a full
+  // pass, so the full pass must warn again.
+  beginDraw(registry);
   StyleCascadeMetrics& metrics = GetStyleCascadeMetrics(registry);
   const StyleTimeScope timeScope(metrics);
   ++metrics.counters.fullClears;
@@ -7582,6 +7637,7 @@ void StyleSystem::discardComputedStylesForFullRestyle(Registry& registry) {
 
 void StyleSystem::computeStylesFor(Registry& registry, std::span<const Entity> entities,
                                    ParseWarningSink& warningSink) {
+  const FirstRefusalReport refusalReport(registry, warningSink);
   SerialCascade cascade(registry, warningSink, nullptr, true, true);
   const StyleTimeScope timeScope(GetStyleCascadeMetrics(registry));
   for (Entity entity : entities) {
