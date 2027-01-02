@@ -1947,9 +1947,9 @@ TEST_F(UnselectedCameraTest, ZoomThatEndsDuringARenderStillGetsItsOwnRender) {
   RenderWorker& worker = coordinator_.renderWorker();
   for (const bool asksWhileBusy : {false, true}) {
     SCOPED_TRACE(asksWhileBusy ? "asks while busy" : "asks after the render");
-    // Hold the next render until the zoom has gone on, also if it is cancelled before that.
-    worker.setReplayRenderDelayIgnoresCancellationForTesting(true);
-    worker.setReplayRenderDelayForTesting(tests::kUnelapsedDelay);
+    // Hold the next render until the zoom has gone on, and before it locks the document. A request
+    // reads the size of the document, so it would wait for a render that holds the lock.
+    worker.setReplayDocumentAccessBlockedForTesting(true);
     zoomBy(1.2);
     requestRender();
     advance(kSettleDelay);
@@ -1960,8 +1960,7 @@ TEST_F(UnselectedCameraTest, ZoomThatEndsDuringARenderStillGetsItsOwnRender) {
     if (asksWhileBusy) {
       EXPECT_THAT(requestRender(), testing::IsFalse());
     }
-    worker.setReplayRenderDelayForTesting(std::chrono::milliseconds(0));
-    worker.setReplayRenderDelayIgnoresCancellationForTesting(false);
+    worker.setReplayDocumentAccessBlockedForTesting(false);
     finishRender();
     EXPECT_THAT(finishedRendersInFrame(), testing::Eq(0));
 
