@@ -708,9 +708,7 @@ bool TryRelayoutSymbol(Registry& registry, const ExternalUseRetainedState& state
   layoutSystem.invalidate(EntityHandle(registry, root), /*viewportChanged=*/true);
   registry.emplace_or_replace<ComputedShadowSizedElementComponent>(root, *viewport);
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
-  for (const Entity entity : elements) {
-    layoutSystem.recomputeInvalidatedLayout(EntityHandle(registry, entity), disabledSink);
-  }
+  layoutSystem.recomputeInvalidatedLayout(registry, elements, disabledSink);
   if (!ShapeSystem().recomputeStyledPaths(registry, elements, disabledSink)) {
     return false;
   }

@@ -94,9 +94,7 @@ The `scripting` setting is on by default in Bazel modules that depend on Donner,
 build and in Donner Tiny. Without it, a program that uses Donner contains no script engine. With
 it, parsing a document runs the document's scripts, unless the application sets
 `SVGParser::Options::runScripts` to false. Scripts never run in the secure processing modes, in SVG
-images, or in the document that the user edits in the editor, whose Preview runs them in a copy. An
-application that parses SVG images itself, on another thread, has to set `runScripts` to false for
-them.
+images, or in the document that the user edits in the editor, whose Preview runs them in a copy.
 
 A script is as untrusted as the rest of the document. It gets the DOM of its own document and the
 JavaScript language, and nothing else: no files, network, processes, modules, real time, or other

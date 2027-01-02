@@ -266,6 +266,8 @@ struct RenderTreeState {
     /// Elements visited to find out whether an id or a style sheet was lost to a limit, and names
     /// looked up in style sheets to find out which properties an element lost with its attributes.
     uint64_t lostValueVisits = 0;
+    /// Times the content of an element was measured for the reference box of its transform.
+    uint64_t transformReferenceBoxes = 0;
   };
 
   /// Work counters for this document.
