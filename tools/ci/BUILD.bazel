@@ -564,6 +564,17 @@ py_test(
     ],
 )
 
+# The time limit and server thread dump of the query that lists the Perf targets.
+py_test(
+    name = "bazel_stall_dump_tests",
+    srcs = ["bazel_stall_dump_tests.py"],
+    data = ["bazel_stall_dump.py"],
+    deps = [
+        "//tools:test_timing",
+        "@rules_python//python/runfiles",
+    ],
+)
+
 # Run-admission decisions (duplicate push, docs-only pull request) for the workflows'
 # gatekeeper jobs.
 py_test(
