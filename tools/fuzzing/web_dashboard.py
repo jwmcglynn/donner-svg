@@ -26,6 +26,7 @@ from dashboard import (
     load_corpus_history,
     load_known_crashes,
     load_run_reports,
+    split_run_name,
 )
 from run_continuous_fuzz import STATE_DIR
 
@@ -194,7 +195,10 @@ def render_coverage_trends(reports: list[dict]) -> str:
         for f in r.get("fuzzers", []):
             all_fuzzers.add(f["name"])
 
-    run_names = [r["_name"][-8:] for r in reversed(reports)]
+    run_names = []
+    for report in reversed(reports):
+        run_time, configuration = split_run_name(report["_name"])
+        run_names.append(run_time if configuration == "default" else f"{run_time} {configuration}")
     header_cols = "".join(f"<th>{html.escape(n)}</th>" for n in run_names)
 
     rows = ""
