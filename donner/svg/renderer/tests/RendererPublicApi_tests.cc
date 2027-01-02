@@ -17,6 +17,7 @@
 #include <numbers>
 #include <optional>
 #include <source_location>
+#include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -12311,6 +12312,34 @@ TEST(RendererPublicApiTest, MultiLayerMaskCompositeWorksThroughRendererFacade) {
 }
 
 }  // namespace
+
+/// A picture of an element has no caller that reads the warnings. The next draw must give them.
+TEST(RendererPublicApiTest, PictureOfAnElementKeepsTheStyleLimitWarning) {
+  for (const bool list : {false, true}) {
+    SCOPED_TRACE(list ? "renderElements" : "renderElement");
+    SVGDocument document = instantiateSubtree(R"svg(
+      <style>rect { fill: red; stroke: blue }</style>
+      <rect id="target" width="10" height="10"/>
+    )svg");
+    components::StyleResourceBudget::Limits limits;
+    limits.declarationApplications = 1;
+    document.registry().ctx().erase<components::StyleResourceBudget>();
+    document.registry().ctx().emplace<components::StyleResourceBudget>(limits);
+    const SVGElement target = document.querySelector("#target").value();
+    Renderer renderer;
+    if (list) {
+      std::ignore = renderer.renderElements(std::span(&target, 1), Vector2i(8, 8));
+    } else {
+      std::ignore = renderer.renderElement(target, Vector2i(8, 8));
+    }
+
+    ParseWarningSink warnings;
+    renderer.draw(document, warnings);
+    EXPECT_THAT(
+        WarningReasons(warnings),
+        testing::ElementsAre("CSS rules exceed the style work limit; some elements lack styles"));
+  }
+}
 
 TEST(RendererPublicApiTest, RotatedMaskRegionIntersectsOpaqueOverlapsOnce) {
   const auto single = RenderRotatedMaskContent(

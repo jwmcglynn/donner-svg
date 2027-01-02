@@ -253,6 +253,63 @@ TEST_F(RenderingContextTest, TextDocumentReportsMissingFallbackFontOnce) {
       "no @font-face, provider or system font is not rendered;$");
 }
 
+/// Each use of a pattern, mask or marker gets styled copies of its content after the style passes.
+TEST_F(RenderingContextTest, StyleLimitReachedByCopiesOfPaintContentWarnsOnce) {
+  const std::pair<std::string_view, std::string_view> kSources[] = {
+      {"pattern", R"svg(<pattern id="p" width="1" height="1"><rect/><rect/><rect/></pattern>
+         <circle r="1" fill="url(#p)"/><circle r="2" fill="url(#p)"/>)svg"},
+      {"mask", R"svg(<mask id="m"><rect/><rect/><rect/></mask>
+         <circle r="1" mask="url(#m)"/><circle r="2" mask="url(#m)"/>)svg"},
+      {"marker in a mask", R"svg(<marker id="k"><rect/><rect/><rect/></marker>
+         <mask id="m"><path d="M0 0H1" marker-start="url(#k)" marker-end="url(#k)"/></mask>
+         <circle r="1" mask="url(#m)"/>)svg"},
+  };
+  for (const auto& [name, source] : kSources) {
+    SCOPED_TRACE(name);
+    const std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
+        <style>rect { width: 1px; height: 1px }</style>)svg" +
+                            std::string(source) + "</svg>";
+    auto unlimited = ParseSVG(svg);
+    ParseWarningSink noWarnings;
+    RenderingContext(unlimited.registry()).instantiateRenderTree(false, noWarnings);
+    EXPECT_THAT(noWarnings.warnings(), testing::IsEmpty());
+
+    // One declaration less than the last style pass and the copies after it need together.
+    StyleResourceBudget::Limits limits;
+    limits.declarationApplications =
+        unlimited.registry().ctx().get<StyleResourceBudget>().declarationApplications() - 1;
+
+    auto passOnly = ParseSVG(svg);
+    passOnly.registry().ctx().emplace<StyleResourceBudget>(limits);
+    StyleSystem().computeAllStyles(passOnly.registry(), noWarnings);
+    EXPECT_THAT(passOnly.registry().ctx().get<StyleResourceBudget>().rejected(), testing::IsFalse())
+        << "The style pass alone stays within the limit";
+
+    for (const bool isPassRefused : {false, true}) {
+      SCOPED_TRACE(isPassRefused ? "pass and copies refused" : "only copies refused");
+      if (isPassRefused) {
+        limits.declarationApplications = 1;
+      }
+      auto document = ParseSVG(svg);
+      Registry& registry = document.registry();
+      registry.ctx().emplace<StyleResourceBudget>(limits);
+      RenderingContext ctx(registry);
+      ParseWarningSink first;
+      ctx.instantiateRenderTree(false, first);
+      ASSERT_THAT(registry.ctx().get<StyleResourceBudget>().rejected(), testing::IsTrue());
+      EXPECT_THAT(
+          first.warnings(),
+          ElementsAre(testing::Field(
+              &ParseDiagnostic::reason,
+              Eq(RcString("CSS rules exceed the style work limit; some elements lack styles")))));
+
+      ParseWarningSink second;
+      ctx.instantiateRenderTree(false, second);
+      EXPECT_THAT(second.warnings(), testing::IsEmpty());
+    }
+  }
+}
+
 TEST_F(RenderingContextTest, InstantiateRenderTreeVerbose) {
   auto document = ParseSVG(R"(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
