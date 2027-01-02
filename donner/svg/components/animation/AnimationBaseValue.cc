@@ -1411,6 +1411,29 @@ bool ReadsAnimatedMath(Registry& registry, Entity target, std::string_view attri
           registry.all_of<SizedElementComponent>(target));
 }
 
+/// Returns the length of 100% for \p attribute, or `std::nullopt` if it refers to the viewport.
+/// \p context must have the font metrics of \p target.
+std::optional<double> PercentageBasis(const Registry& registry, Entity target,
+                                      std::string_view attribute,
+                                      const AnimationValueContext& context) {
+  // SPEC: CSS Inline 3, line-height, and CSS Text Decoration 4, text-decoration-thickness and
+  // text-underline-offset: percentages refer to 1em.
+  if (attribute == "line-height" || attribute == "text-decoration-thickness" ||
+      attribute == "text-underline-offset") {
+    return context.fontMetrics.fontSize;
+  }
+  if (attribute != "text-indent") {
+    return std::nullopt;
+  }
+  // SPEC: CSS Text 3, section 8.1: percentages refer to the inline size of the block container.
+  // Text without `inline-size` has no wrapping area, and layout uses 0 for it.
+  const auto* style = registry.try_get<ComputedStyleComponent>(target);
+  const std::optional<Lengthd> inlineSize =
+      style && style->properties() ? style->properties()->inlineSize.get() : std::nullopt;
+  return inlineSize ? inlineSize->toPixels(context.viewBox, context.fontMetrics, Lengthd::Extent::X)
+                    : 0.0;
+}
+
 AnimationValueContext AnimationContextFor(Registry& registry, Entity target,
                                           std::string_view attribute,
                                           AnimationResourceBudget& budget) {
@@ -1435,6 +1458,7 @@ AnimationValueContext AnimationContextFor(Registry& registry, Entity target,
     result.fontMetrics.viewportSize = Vector2d(*document.canvasSize);
   }
   ConfigureAnimationStyleContext(registry, target, result);
+  result.percentageBasis = PercentageBasis(registry, target, attribute, result);
   return result;
 }
 

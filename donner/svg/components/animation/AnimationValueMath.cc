@@ -306,6 +306,9 @@ double ResolveAnimationLength(const Lengthd& length, const AnimationValueContext
   if (context.percentageNumbers && length.unit == Lengthd::Unit::Percent) {
     return length.value / 100;
   }
+  if (context.percentageBasis && length.unit == Lengthd::Unit::Percent) {
+    return length.value * *context.percentageBasis / 100;
+  }
   if (!context.mappedLengths) {
     return length.toPixels(context.viewBox, context.fontMetrics, context.extent);
   }

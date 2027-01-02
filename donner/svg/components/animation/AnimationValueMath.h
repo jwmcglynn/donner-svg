@@ -77,7 +77,9 @@ struct AnimationValueContext {
   bool keepFontUnits = false;
   /// Set when a font-metric unit is resolved while `FontMetricsProvider` is absent.
   bool* usedFallbackFontMetrics = nullptr;
-  Lengthd::Extent extent = Lengthd::Extent::Mixed;   ///< Percentage reference axis.
+  Lengthd::Extent extent = Lengthd::Extent::Mixed;  ///< Percentage reference axis.
+  /// Length of 100% in user units, if percentages do not refer to the viewport.
+  std::optional<double> percentageBasis;
   css::RGBA currentColor = css::RGBA::RGB(0, 0, 0);  ///< Resolved currentColor.
   /// Used color scheme of the target, which selects the values of system colors.
   css::ColorScheme colorScheme = css::ColorScheme::Light;
