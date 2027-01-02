@@ -31,8 +31,9 @@ prefix for the renderer that produced them: `donner-` for a Donner rendering, `r
 rendering (of the corpus file or of an independent scene), `firefox-` for a Firefox rendering, and
 the `geode/` subdirectory for goldens only the Geode comparison uses. The
 [golden README](../../donner/svg/renderer/testdata/golden/README.md) records each one's renderer
-and evidence. `resvg-tspan-with-absolute-position.png`, `resvg-with-underline.png` and
-`resvg-complex-transform.png` predate the rule and their renderer is not recorded. The rationale for each is
+and evidence. `resvg-tspan-with-absolute-position.png` and `resvg-complex-transform.png` predate the
+rule and their renderer is not recorded. `resvg-with-underline.png` predates it too, and is a Donner
+rendering. The rationale for each is
 the `.withReason("…")` argument chained onto the override in
 [`resvg_test_suite.cc`](../../donner/svg/renderer/tests/resvg_test_suite.cc) — grep
 the test name there to find it inline.
