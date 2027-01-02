@@ -6800,4 +6800,84 @@ TEST(PropertyRegistry, StrokeDasharrayAcceptsCommentsBetweenSpaces) {
   }
 }
 
+TEST(PropertyRegistry, FilterRejectsQuotedUrlWithExtraTokens) {
+  for (const std::string_view invalid : {
+           "url(\"#a\" extra)",
+           "url('#a' extra)",
+           "url(\"#a\" \"#b\")",
+           "url(\"#a\", \"#b\")",
+           "blur(1px) url(\"#a\" extra)",
+           "url(\"#a\" extra) blur(1px)",
+       }) {
+    SCOPED_TRACE(invalid);
+    PropertyRegistry registry;
+    registry.parseStyle("filter: invert(1)");
+    const css::Declaration declaration =
+        css::CSS::ParseStyleAttribute("filter: " + std::string(invalid)).at(0);
+    EXPECT_THAT(registry.parseProperty(declaration, css::Specificity::StyleAttribute()),
+                Optional(ParseErrorIs("Invalid filter value")))
+        << "input=" << invalid;
+    ASSERT_TRUE(registry.filter.isSpecified()) << "input=" << invalid;
+    EXPECT_THAT(*registry.filter.getStoredValue(), testing::ElementsAre(FilterInvertIs(1.0)))
+        << "input=" << invalid;
+
+    PropertyRegistry presentation;
+    EXPECT_THAT(presentation.parsePresentationAttribute("filter", invalid),
+                ParseErrorIs("Invalid filter value"))
+        << "attribute input=" << invalid;
+    EXPECT_FALSE(presentation.filter.isSpecified()) << "attribute input=" << invalid;
+  }
+
+  for (const std::string_view valid : {"url( \"#a\" )", "url( /* */ \"#a\" /* */ )"}) {
+    SCOPED_TRACE(valid);
+    PropertyRegistry registry;
+    const css::Declaration declaration =
+        css::CSS::ParseStyleAttribute("filter: " + std::string(valid)).at(0);
+    EXPECT_THAT(registry.parseProperty(declaration, css::Specificity::StyleAttribute()),
+                testing::Eq(std::nullopt))
+        << "input=" << valid;
+    ASSERT_TRUE(registry.filter.isSpecified()) << "input=" << valid;
+    EXPECT_THAT(*registry.filter.getStoredValue(), testing::ElementsAre(FilterReferenceIs("#a")))
+        << "input=" << valid;
+  }
+}
+
+TEST(PropertyRegistry, StrokeDasharrayRejectsTrailingCommaInCssAndAttribute) {
+  // SVG 2, section 13.5.7 (stroke-dasharray): "<dasharray> = [ [ <length-percentage> | <number> ]+
+  // ]#". SVG 2, section 6.6 (Presentation attributes): "These are attributes whose name matches (or
+  // is similar to) a given CSS property and whose value is parsed as a value of that property." CSS
+  // Values and Units Level 4, section 2.2 (#mult-comma): "A hash mark (#) indicates that the
+  // preceding type, word, or group occurs one or more times, separated by comma tokens (which may
+  // optionally be surrounded by white space and/or comments)."
+  // Both CSS declarations and presentation attributes therefore reject a trailing comma.
+  for (const std::string_view invalid : {
+           "5,",
+           "5, ",
+           "5 ,",
+           "5, 10,",
+           "5 10,",
+           "5, 10 /* */ , /* */",
+       }) {
+    SCOPED_TRACE(invalid);
+    PropertyRegistry registry;
+    registry.parseStyle("stroke-dasharray: 2 4");
+    const css::Declaration declaration =
+        css::CSS::ParseStyleAttribute("stroke-dasharray: " + std::string(invalid)).at(0);
+    EXPECT_THAT(registry.parseProperty(declaration, css::Specificity::StyleAttribute()),
+                Optional(ParseErrorIs("Unexpected token in dasharray")))
+        << "css input=" << invalid;
+    ASSERT_TRUE(registry.strokeDasharray.isSpecified()) << "css input=" << invalid;
+    EXPECT_THAT(*registry.strokeDasharray.getStoredValue(),
+                StrokeDasharrayIs(std::vector<Lengthd>{Lengthd(2, Lengthd::Unit::None),
+                                                       Lengthd(4, Lengthd::Unit::None)}))
+        << "css input=" << invalid;
+
+    PropertyRegistry presentation;
+    EXPECT_THAT(presentation.parsePresentationAttribute("stroke-dasharray", invalid),
+                ParseErrorIs("Unexpected token in dasharray"))
+        << "attribute input=" << invalid;
+    EXPECT_FALSE(presentation.strokeDasharray.isSpecified()) << "attribute input=" << invalid;
+  }
+}
+
 }  // namespace donner::svg
