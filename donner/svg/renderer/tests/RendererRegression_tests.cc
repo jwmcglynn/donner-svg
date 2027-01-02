@@ -19209,16 +19209,21 @@ SVGDocument DocumentWithMask(std::string_view maskContent) {
   return ParseSvg(SourceWithMask(maskContent));
 }
 
-/// Draws \p document three times with one renderer, and expects \p expected in the middle. The
+/// Draws \p document three times with \p renderer, and expects \p expected in the middle. The
 /// later frames draw from what the renderer kept of the first.
-void ExpectMiddlePixelInEachFrame(SVGDocument& document, const std::array<uint8_t, 4>& expected) {
-  const std::unique_ptr<RendererInterface> renderer =
-      CreateRendererInstance(ActiveRendererBackend());
+void ExpectMiddlePixelInEachFrame(RendererInterface& renderer, SVGDocument& document,
+                                  const std::array<uint8_t, 4>& expected) {
   for (int frame = 0; frame < 3; ++frame) {
     SCOPED_TRACE(testing::Message() << "frame=" << frame);
-    renderer->draw(document);
-    EXPECT_THAT(PixelAt(renderer->takeSnapshot(), 32, 32), testing::ElementsAreArray(expected));
+    renderer.draw(document);
+    EXPECT_THAT(PixelAt(renderer.takeSnapshot(), 32, 32), testing::ElementsAreArray(expected));
   }
+}
+
+/// The same with a renderer of its own.
+void ExpectMiddlePixelInEachFrame(SVGDocument& document, const std::array<uint8_t, 4>& expected) {
+  ExpectMiddlePixelInEachFrame(*CreateRendererInstance(ActiveRendererBackend()), document,
+                               expected);
 }
 
 /// Draws \p document, whose mask has a black box at the right, three times with one renderer.
@@ -22156,6 +22161,9 @@ TEST_F(RendererRegressionTests, MaskWithATextPastTheLimitOfFontQueriesDoesNotSho
     std::string content;
     std::array<uint8_t, 4> expected;
   };
+  // One renderer for all documents, because a new one on the GPU takes longer than the frames.
+  const std::unique_ptr<RendererInterface> renderer =
+      CreateRendererInstance(ActiveRendererBackend());
   for (const Case& c : {
            Case{"two letters", 40, text("BC"), kHidden},
            Case{"second letter in a part", 40, text("B<tspan>C</tspan>"), kHidden},
@@ -22176,7 +22184,7 @@ TEST_F(RendererRegressionTests, MaskWithATextPastTheLimitOfFontQueriesDoesNotSho
     SVGDocument document =
         DocumentWithMask(R"svg(<rect width="64" height="64" fill="white"/>)svg" + c.content);
     AddFacesBeforeYellowtail(document, c.faces);
-    ExpectMiddlePixelInEachFrame(document, c.expected);
+    ExpectMiddlePixelInEachFrame(*renderer, document, c.expected);
   }
 }
 
