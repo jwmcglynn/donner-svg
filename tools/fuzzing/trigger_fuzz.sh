@@ -76,7 +76,8 @@ for arg in "$@"; do
         --force) FORCE=1 ;;
         --dry-run) DRY_RUN=1 ;;
         --help|-h)
-            head -28 "$0" | grep '^#' | sed 's/^# \?//'
+            # The comment at the top of this file.
+            sed -n '1d; /^#/!q; s/^# \{0,1\}//p' "$0"
             exit 0
             ;;
     esac
@@ -196,16 +197,17 @@ get_cpu_steal_pct() {
     sleep 1
     line2=$(head -1 /proc/stat 2>/dev/null) || { echo 0; return; }
 
-    # Parse the two samples and compute steal delta / total delta
+    # Parse the two samples and compute steal delta / total delta. The times of
+    # guests stand after the steal time and are already part of user and nice.
     echo "$line1
 $line2" | awk '
     NR==1 {
-        for (i=2; i<=NF; i++) total1 += $i
-        steal1 = $10  # steal is the 9th value after "cpu", field 10
+        for (i=2; i<=9; i++) total1 += $i
+        steal1 = $9  # steal is the 8th value after "cpu", field 9
     }
     NR==2 {
-        for (i=2; i<=NF; i++) total2 += $i
-        steal2 = $10
+        for (i=2; i<=9; i++) total2 += $i
+        steal2 = $9
         dt = total2 - total1
         ds = steal2 - steal1
         if (dt > 0) printf "%d\n", (ds * 100) / dt
