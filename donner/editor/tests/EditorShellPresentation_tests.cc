@@ -340,16 +340,23 @@ ImVec2 PaintWidgetPoint(const EditorShell& shell, const ImVec2& offset) {
       static_cast<float>(centerY) - internal::kToolPalettePaintWidgetHeight * 0.5f + offset.y);
 }
 
-/// Runs frames until several in a row have no render that runs, is requested or has a wake time.
+/// Runs frames until the viewport is latched and no render runs, is requested or has a wake time.
 /// Returns how many renders the frames asked for.
 int RunFramesUntilRendersEnd(gui::EditorWindow& window, EditorShell& shell) {
-  constexpr int kQuietFrames = 4;
+  // INVARIANT: EditorShell::runFrame() handles input, menus and render-poll results before
+  // applyDeferredRenderRequest(), so any render a click or menu action asked for shows up in
+  // RenderRequestsPosted, HasPendingRenderWorkForIdleStats or ViewportRenderWake by the end of
+  // that same frame (0 quiet frames); 0 + 1 = 1 quiet frame after ViewportInitialized confirms no
+  // follow-up render was queued.
+  constexpr int kQuietFrames = 1;
   int renders = 0;
   int quietFrames = 0;
   for (const tests::HangGuard guard; guard.active();) {
     RunShellFrame(window, shell);
-    renders += EditorShellTestAccess::RenderRequestsPosted(shell);
-    const bool quiet = !EditorShellTestAccess::InteractionWorkerBusyForStats(shell) &&
+    const int posted = EditorShellTestAccess::RenderRequestsPosted(shell);
+    renders += posted;
+    const bool quiet = EditorShellTestAccess::ViewportInitialized(shell) && posted == 0 &&
+                       !EditorShellTestAccess::InteractionWorkerBusyForStats(shell) &&
                        !EditorShellTestAccess::HasPendingRenderWorkForIdleStats(shell) &&
                        !EditorShellTestAccess::ViewportRenderWake(shell);
     quietFrames = quiet ? quietFrames + 1 : 0;
@@ -385,8 +392,8 @@ AuthoringPaint CurrentPaint(const EditorShell& shell) {
 TEST(EditorShellTest, EyedropperFollowsTheActiveSwatchThroughStrokeNoneAndFill) {
   gui::EditorWindow window(TestWindowOptions({
       .title = "Eyedropper and paint swatches test",
-      .initialWidth = 1600,
-      .initialHeight = 900,
+      .initialWidth = 1024,
+      .initialHeight = 540,
       .forceOffscreenRenderTarget = true,
       .enableFramebufferReadback = true,
   }));
@@ -397,6 +404,7 @@ TEST(EditorShellTest, EyedropperFollowsTheActiveSwatchThroughStrokeNoneAndFill) 
 <rect x="120" width="120" height="120" fill="#e2543a"/></svg>)";
   EditorShell shell(window, OptionsWithSource(kTwoColors));
   ASSERT_THAT(shell.valid(), testing::IsTrue());
+  EditorShellTestAccess::SetSourcePaneWidth(shell, internal::kMinSourcePaneWidth);
   EditorShellTestAccess::SetSourcePaneVisible(shell, true);
   RunFramesUntilRendersEnd(window, shell);
   ASSERT_THAT(EditorShellTestAccess::AdaptiveUiLayout(shell).showPaintControls, testing::IsTrue());
@@ -416,7 +424,6 @@ TEST(EditorShellTest, EyedropperFollowsTheActiveSwatchThroughStrokeNoneAndFill) 
     EXPECT_THAT(app.canUndo(), testing::IsFalse());
   };
   const auto clickWidget = [&](const ImVec2& offset) {
-    RunFramesUntilRendersEnd(window, shell);
     const ImVec2 point = PaintWidgetPoint(shell, offset);
     int renders = 0;
     for (const bool down : {false, true, false}) {
@@ -450,6 +457,7 @@ TEST(EditorShellTest, EyedropperFollowsTheActiveSwatchThroughStrokeNoneAndFill) 
   ASSERT_THAT(EditorShellTestAccess::ActiveToolIsEyedropper(shell), testing::IsTrue());
   sampleAt(Vector2d(60.0, 80.0));
   expectPaint({.strokeIsActive = true, .fill = fill, .stroke = "#53c4f1"});
+  RunFramesUntilRendersEnd(window, shell);
 
   clickWidget(kNone);
   expectPaint({.strokeIsActive = true, .fill = fill, .stroke = "none"});
@@ -472,16 +480,16 @@ TEST(EditorShellTest, EyedropperFollowsTheActiveSwatchThroughStrokeNoneAndFill) 
 TEST(EditorShellTest, ViewOverlaysShowTileLabelsAndTriangleEdgesAndRestoreTheDocument) {
   gui::EditorWindow window(TestWindowOptions({
       .title = "View overlays test",
-      .initialWidth = 1600,
-      .initialHeight = 900,
+      .initialWidth = 800,
+      .initialHeight = 540,
       .forceOffscreenRenderTarget = true,
       .enableFramebufferReadback = true,
   }));
   ASSERT_THAT(window.valid(), testing::IsTrue());
   constexpr std::string_view kRoundedRect =
-      R"(<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400">
-<rect width="640" height="400" fill="#ffffff"/>
-<rect x="32" y="32" width="180" height="120" rx="20" fill="#2d6ee6"/></svg>)";
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="140">
+<rect width="200" height="140" fill="#ffffff"/>
+<rect x="24" y="28" width="144" height="96" rx="16" fill="#2d6ee6"/></svg>)";
   EditorShell shell(window, OptionsWithSource(kRoundedRect));
   ASSERT_THAT(shell.valid(), testing::IsTrue());
   RunFramesUntilRendersEnd(window, shell);
@@ -511,8 +519,8 @@ TEST(EditorShellTest, ViewOverlaysShowTileLabelsAndTriangleEdgesAndRestoreTheDoc
   const MenuBarActions tileOverlay{.toggleCompositorTileOverlay = true};
   const MenuBarActions geometryOverlay{.toggleGeometryDebugOverlay = true};
 
-  const Box2d document = Box2d::FromXYWH(0.0, 0.0, 640.0, 400.0);
-  const Box2d insideTheRect = Box2d::FromXYWH(74.0, 114.0, 12.0, 12.0);
+  const Box2d document = Box2d::FromXYWH(0.0, 0.0, 200.0, 140.0);
+  const Box2d insideTheRect = Box2d::FromXYWH(52.0, 96.0, 12.0, 12.0);
   // The label starts 4 by 3 pixels inside the tile, which begins at the corner of the document.
   const double pixel = 1.0 / shell.viewportForReadback().pixelsPerDocUnit();
   const Box2d tileLabel(Vector2d(6.0, 4.0) * pixel, Vector2d(40.0, 14.0) * pixel);
@@ -529,8 +537,8 @@ TEST(EditorShellTest, ViewOverlaysShowTileLabelsAndTriangleEdgesAndRestoreTheDoc
   // slightly outwards.
   EXPECT_THAT(toggle(geometryOverlay), testing::Ge(1)) << "the geometry overlay needs a new render";
   const svg::RendererBitmap triangles = capture();
-  expectDifferent(triangles, plain, Box2d::FromXYWH(119.0, 89.0, 6.0, 6.0), "shared_triangle_edge");
-  expectDifferent(triangles, plain, Box2d::FromXYWH(208.0, 88.0, 8.0, 8.0), "outer_triangle_edge");
+  expectDifferent(triangles, plain, Box2d::FromXYWH(93.0, 73.0, 6.0, 6.0), "shared_triangle_edge");
+  expectDifferent(triangles, plain, Box2d::FromXYWH(164.0, 72.0, 8.0, 8.0), "outer_triangle_edge");
   expectSame(triangles, plain, insideTheRect, "between_triangle_edges");
   EXPECT_THAT(toggle(geometryOverlay), testing::Ge(1)) << "the document needs a new render";
   expectSame(capture(), plain, document, "geometry_overlay_off");
