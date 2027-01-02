@@ -60,9 +60,11 @@ JSValue ScriptListItems::create(JSContext* context, ListItemKind kind, ScriptLis
   // object, which counts. A math function can be much larger than that, so setValue() counts it.
   const Lengthd value = std::exchange(item.value, Lengthd());
   item.items = this;
-  auto* const created = new ScriptListItem(std::move(item));
-  JS_SetOpaque(object, created);
-  setValue(context, *created, value);
+  auto owned = std::make_unique<ScriptListItem>(std::move(item));
+  ScriptListItem& created = *owned;
+  items_.emplace(&created, std::move(owned));
+  JS_SetOpaque(object, &created);
+  setValue(context, created, value);
   return object;
 }
 
@@ -76,12 +78,18 @@ void ScriptListItems::setValue(JSContext* context, ScriptListItem& item, const L
   }
 }
 
+void ScriptListItems::releaseAll() {
+  items_.clear();
+  mathBytes_ = 0;
+}
+
 void ScriptListItems::Finalize(JSRuntime* runtime, JSValueConst value) {
   JSClassID classId = 0;
   if (auto* const item = static_cast<ScriptListItem*>(JS_GetAnyOpaque(value, &classId))) {
     JS_FreeValueRT(runtime, item->listObject);
-    item->items->mathBytes_ -= MathBytes(item->value);
-    delete item;
+    ScriptListItems& items = *item->items;
+    items.mathBytes_ -= MathBytes(item->value);
+    items.items_.erase(item);
   }
 }
 

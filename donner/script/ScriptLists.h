@@ -4,7 +4,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "donner/base/Length.h"
@@ -80,6 +82,9 @@ public:
    */
   void setValue(JSContext* context, ScriptListItem& item, const Lengthd& value);
 
+  /// Forget all items after the engine freed all objects.
+  void releaseAll();
+
   /// Get the item of an object, or null if \p value is something else.
   ScriptListItem* find(JSValueConst value, ListItemKind kind) const {
     return static_cast<ScriptListItem*>(JS_GetOpaque(value, classOf(kind)));
@@ -92,6 +97,9 @@ private:
   static void Mark(JSRuntime* runtime, JSValueConst value, JS_MarkFunc* mark);
 
   std::array<JSClassID, kListItemKindCount> classes_ = {};
+  /// All items. The engine frees its objects without their finalizers when it ends, so the objects
+  /// cannot own the items.
+  std::unordered_map<const ScriptListItem*, std::unique_ptr<ScriptListItem>> items_;
   std::size_t mathBytes_ = 0;  ///< Memory of the math functions in the values of all items.
 };
 
